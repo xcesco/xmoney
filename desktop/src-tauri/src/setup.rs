@@ -209,18 +209,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("jre/bin")).unwrap();
         std::fs::write(dir.join("mny-helper.jar"), b"jar").unwrap();
-        let java = dir.join("jre/bin/java");
+        // The binary name differs per platform (java.exe on Windows) —
+        // stage the one `resolve` looks for, or the Windows run falls
+        // back to PATH `java` (the GH runner caught exactly that).
+        let java = dir.join("jre/bin").join(if cfg!(windows) { "java.exe" } else { "java" });
         std::fs::write(&java, b"fake").unwrap();
         let helper = HelperLocations::resolve(Some(&dir));
         assert_eq!(helper.helper_jar, dir.join("mny-helper.jar"));
         assert_eq!(helper.lib_dir, dir);
-        // The binary name differs per platform (java.exe on Windows).
-        let expected = if cfg!(windows) {
-            dir.join("jre/bin/java.exe")
-        } else {
-            java.clone()
-        };
-        assert_eq!(Path::new(&helper.java_bin), expected);
+        assert_eq!(Path::new(&helper.java_bin), java);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
