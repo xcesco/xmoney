@@ -11,6 +11,17 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+/// The width of one import-lineage namespace (issue #1): the ETL run
+/// of lineage `k` writes owned `source_id = source_handle + k *
+/// LINEAGE_STEP`, so a second file whose handles overlap the first's
+/// (or the legacy source's) lands in its own range instead of
+/// silently replacing rows. Offset `0` is reserved for the
+/// legacy/first source (the `data/money.sqlite` bind and the
+/// generated-source volume), which is never recorded in
+/// `import_lineage`. One million comfortably exceeds any Money-era
+/// handle (the reference file peaks around 13k).
+pub const LINEAGE_STEP: i64 = 1_000_000;
+
 /// Rows upserted into one owned table by an ETL run.
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
 pub struct EtlTableMigration {

@@ -1004,3 +1004,68 @@ warning line.
   runtime); `rust:1-bookworm` cargo runs stay green because the
   Java-dependent tests gate on a JRE probe. The Windows edition
   (issue #2) reuses the same jar + JRE via Tauri resources.
+
+## ADR-027 — Import lineage: numeric namespacing per `.mny` import, replay by fingerprint (issue #1)
+
+- **Status**: accepted (2026-12-28, issue #1)
+- **Context**: issue #1 requires *safe repeat imports*: importing a
+  second `.mny` file (or re-importing the same one) must never
+  silently replace what an earlier import wrote, and two files whose
+  handles overlap (every Money export starts its handles low, so
+  overlap is the norm) must coexist. The owned tables key provenance
+  on `source_id` = the source handle, which is exactly the column a
+  second import would collide on. ADR-016/018/019/022 policies
+  (re-sync, monotonic flags, seed-once) all assume **one** source per
+  table; they must keep working per import instead.
+- **Decision**:
+  - **Numeric namespacing**: the ETL gains `run_with_offset(source,
+    owned, index)` — every source handle is written as
+    `handle + index * LINEAGE_STEP` (`LINEAGE_STEP = 1_000_000`,
+    `xmoney-core::etl`; one million comfortably exceeds any
+    Money-era handle — the reference file peaks around 13k). Index
+    `0` is reserved for the legacy/first source (`data/money.sqlite`
+    and the generated-source volume) and is never recorded in
+    `import_lineage`; each recorded import claims the next index
+    (`MAX(lineage_index) + 1`, starting at 1). Overlapping handles
+    across files land in disjoint ranges — a re-import is an upsert
+    inside its own namespace, never a silent replace.
+  - **Migration `0010_import_lineage`** (schema version 10): the
+    `import_lineage` bookkeeping table — `lineage_index` (UNIQUE),
+    `tag`, `fingerprint` (SHA-256 of the `.mny` bytes, indexed: a
+    replay of the same file is detected before re-running),
+    `filename`, `source_path` (the per-job generated source SQLite,
+    server-side detail), `counts_json` (per-table upserted rows) and
+    `imported_at` (SQLite's clock, the Task 014 backup pattern). No
+    existing table changes.
+  - **Uniformly range-filtered reconcile**: the ETL reconcile stops
+    special-casing `WHERE source_id IS NOT NULL` and range-filters
+    every owned-side count/aggregate to the run's namespace
+    (`source_id >= lo AND source_id < hi`, `lo = index * STEP`); a
+    NULL `source_id` fails both bounds, so the provenance-aware
+    checks (Tasks 006–012) keep their exact semantics at index 0.
+    Tables without a handle column derive the namespace through
+    their FKs (`investment_details` via its transaction, `fx_rates`
+    via its currency); `sic_codes` stays unfiltered — it is keyed by
+    the SIC code alone and the last import wins a shared code. The
+    shared annual-aggregation SQL splits into
+    `ANNUAL_AGGREGATES_HEAD`/`TAIL` consts (the endpoint variant
+    stays `ANNUAL_AGGREGATES_SQL`); the reconcile builds its
+    namespace variant between the two pieces. Per-account balances
+    rebase by `- lo` so the check keys stay the raw source handles.
+  - **Replay**: the fingerprint (`sha256_file` of the uploaded
+    bytes) makes a re-upload of the same file detectable — the
+    service skips the export or re-runs into the recorded namespace
+    (the upsert converges either way); local edits are reconciled
+    explicitly by the same per-namespace reconcile the issue asks
+    for, and the backup-before-modify rule (Task 014) covers the
+    owned volume before any import writes.
+- **Consequences**: the ETL is namespace-parameterised end to end
+  (all 15 families offset every handle bind, FK-subquery parameter
+  included; the recurrence group keys stay raw handles — the offset
+  is applied at the owned-side binds). Re-running index 0 still
+  converges exactly as before (pinned by the pre-existing ETL
+  tests); two namespaces coexist and each reconciles its own rows
+  (pinned by `lineages_coexist_and_reconcile_their_own_namespace`
+  against the committed golden export). The Windows edition
+  (issue #2) reuses the same mechanism: every import claims its own
+  namespace on the same owned database.

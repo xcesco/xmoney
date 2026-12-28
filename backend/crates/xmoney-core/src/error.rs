@@ -29,6 +29,19 @@ pub enum Error {
     /// source database is absent. Maps to HTTP 409 — the state is
     /// resolvable by importing a `.mny` file.
     SourceMissing(String),
+    /// The `.mny` password is wrong — or the file stores one and none
+    /// was supplied (issue #1). Maps to HTTP 422: the client can retry
+    /// with a fix.
+    WrongPassword(String),
+    /// The `.mny` file is truncated or otherwise unreadable (issue
+    /// #1). Maps to HTTP 422.
+    CorruptFile(String),
+    /// The `.mny` file is not a supported Access/Money format (issue
+    /// #1). Maps to HTTP 422.
+    UnsupportedFormat(String),
+    /// The Java helper — or its transport — failed (issue #1). Maps
+    /// to HTTP 500: an infrastructure failure, not a client error.
+    HelperFailed(String),
 }
 
 impl Error {
@@ -43,6 +56,10 @@ impl Error {
             Error::Conflict(_) => "in_use",
             Error::Database(_) => "database_error",
             Error::SourceMissing(_) => "source_missing",
+            Error::WrongPassword(_) => "wrong_password",
+            Error::CorruptFile(_) => "corrupt_file",
+            Error::UnsupportedFormat(_) => "unsupported_format",
+            Error::HelperFailed(_) => "helper_failed",
         }
     }
 }
@@ -58,6 +75,10 @@ impl fmt::Display for Error {
             Error::Conflict(m) => write!(f, "in use: {m}"),
             Error::Database(m) => write!(f, "database error: {m}"),
             Error::SourceMissing(m) => write!(f, "no Money source available: {m}"),
+            Error::WrongPassword(m) => write!(f, "wrong password: {m}"),
+            Error::CorruptFile(m) => write!(f, "corrupt file: {m}"),
+            Error::UnsupportedFormat(m) => write!(f, "unsupported format: {m}"),
+            Error::HelperFailed(m) => write!(f, "money helper failed: {m}"),
         }
     }
 }

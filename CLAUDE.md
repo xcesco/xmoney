@@ -915,3 +915,32 @@ retention (`XMONEY_BACKUP_KEEP`, default 10), the three
 Settings «Backup» card (list, «Esegui backup», per-row «Ripristina»
 through D11). No migration. **The roadmap (Tasks 001–016) is
 complete.**
+## Backend pitfalls (issue #1 — import crate & lineage, commit D)
+
+- `xmoney-import` is a **workspace member + workspace dependency** —
+  `cargo test -p xmone-import` fails (the `xmone-` spelling trap,
+  again); it is `xmoney-import`.
+- rusqlite 0.44's `Value` variant is **`Value::Blob`**, not `Binary`
+  (the `source_builder` conv/pk_key match arms).
+- The lineage namespace shift is `index * LINEAGE_STEP` on **both**
+  sides: `run_with_offset` computes `shift = offset * LINEAGE_STEP`
+  for the upsert binds while `reconcile` range-filters
+  `[offset*STEP, (offset+1)*STEP)`. Passing the raw index to the
+  upserts collides namespace 1 with handle+1 (caught by
+  `lineages_coexist_and_reconcile_their_own_namespace`).
+- The reconcile row-count filter is **per table**: tables without a
+  handle column derive the namespace through FKs
+  (`investment_details` via its transaction, `fx_rates` via its
+  currency); `sic_codes` stays unfiltered (keyed by the SIC code —
+  last import wins a shared code).
+- `conv()` in `source_builder.rs` receives the **SQL type**
+  (post-`sqlite_type` mapping): `{"$hex"}` decodes on `"BLOB"`,
+  never on the Jet type `"BINARY"`.
+- `ANNUAL_AGGREGATES_SQL_MIGRATED` is **gone** (issue #1): the
+  reconcile variant is built as
+  `format!("{ANNUAL_AGGREGATES_HEAD} AND t.source_id >= {lo} AND
+  t.source_id < {hi}{ANNUAL_AGGREGATES_TAIL}")` from the two
+  pub(crate) consts; only the endpoint keeps the concat! variant.
+- Schema-version probes to bump together with every migration (the
+  recurring trap): `owned.rs` tests, `api.rs` `owned_info_endpoint`,
+  `smoke.sh`, `tests/e2e/app.spec.ts` — commit D took 9 → 10.

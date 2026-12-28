@@ -4,6 +4,7 @@
 //! Each test gets its own fresh owned database in the temp directory;
 //! the fixture is the shared, immutable source.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use xmoney_core::EtlReport;
@@ -13,18 +14,41 @@ use xmoney_persistence::{OwnedDatabase, SqliteDatabase};
 /// Locates `tests/fixtures/money_test.sqlite` by walking up from this
 /// crate's manifest directory (same convention as `persistence.rs`).
 fn fixture_path() -> PathBuf {
+    walk_up_fixture("tests/fixtures/money_test.sqlite")
+}
+
+/// Locates a repo-level fixture path by walking up from the manifest
+/// directory.
+fn walk_up_fixture(relative: &str) -> PathBuf {
     let mut dir = Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")));
     while let Some(d) = dir {
-        let candidate = d.join("tests/fixtures/money_test.sqlite");
+        let candidate = d.join(relative);
         if candidate.exists() {
             return candidate;
         }
         dir = d.parent().map(|p| p.to_path_buf());
     }
     panic!(
-        "money_test.sqlite fixture not found above {}",
+        "{relative} fixture not found above {}",
         env!("CARGO_MANIFEST_DIR")
     )
+}
+
+/// Issue #1: builds the fixture source database from the committed
+/// golden export (`tests/fixtures/money_test_export/`) through the
+/// import crate's source builder — the same path an uploaded `.mny`
+/// follows once the Java helper has exported it.
+fn built_source(tag: &str) -> SqliteDatabase {
+    let dir = std::env::temp_dir().join("xmone-etl-tests");
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let db = dir.join(format!("built-{tag}-{}.sqlite", std::process::id()));
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", db.display()));
+    }
+    let export = walk_up_fixture("tests/fixtures/money_test_export");
+    let report = xmoney_import::source_builder::build(&export, &db).expect("build source");
+    assert!(report.issues.is_empty(), "build issues: {:?}", report.issues);
+    SqliteDatabase::new(&db).expect("built source must open")
 }
 
 /// A fresh owned database path (file removed first, so parallel tests
@@ -505,4 +529,117 @@ fn migrates_payee_hidden_and_sic_mappings() {
             (6012, "Stipendio".to_string()),
         ]
     );
+}
+
+/// Issue #1 (ADR-027): two imports whose handles overlap live in
+/// separate lineage namespaces — the second run's rows never replace
+/// the first's, each run reconciles **its own** namespace (balances
+/// rebase by `-lo`, the row counts range-filter), and a re-run of
+/// offset 0 still converges. The source is the built golden export:
+/// the same 18 tables / 51 rows an uploaded `.mny` produces.
+#[test]
+fn lineages_coexist_and_reconcile_their_own_namespace() {
+    let owned = fresh_owned("lineage");
+    let source = built_source("lineage");
+
+    // 1. First import at offset 0 (the legacy namespace).
+    let first =
+        xmoney_persistence::run_etl_with_offset(&source, &owned, 0).expect("etl at offset 0");
+    assert!(
+        first.ok,
+        "failing checks: {:?}",
+        first.checks.iter().filter(|c| !c.ok).collect::<Vec<_>>()
+    );
+    assert_eq!(migrated_map(&first), EXPECTED_ROWS);
+
+    // 2. Record the lineage (index 1) and run the same file again in
+    //    its namespace — an identical-overlap "second file".
+    let counts: BTreeMap<String, i64> = first
+        .migrated
+        .iter()
+        .map(|m| (m.table.clone(), m.rows))
+        .collect();
+    let lineage = owned
+        .record_lineage(
+            "money_test.mny",
+            "golden-fingerprint",
+            Some("money_test.mny"),
+            "/jobs/1/source.sqlite",
+            &counts,
+        )
+        .expect("record lineage");
+    assert_eq!(lineage.lineage_index, 1);
+
+    let second = xmoney_persistence::run_etl_with_offset(&source, &owned, lineage.lineage_index)
+        .expect("etl at lineage 1");
+    assert!(
+        second.ok,
+        "failing checks: {:?}",
+        second.checks.iter().filter(|c| !c.ok).collect::<Vec<_>>()
+    );
+    assert_eq!(migrated_map(&second), EXPECTED_ROWS);
+
+    // 3. Both namespaces coexist: 14 transactions, none replacing the
+    //    other, and namespace 1's ids are the handles + STEP.
+    let conn = owned.connect().unwrap();
+    let n: i64 = conn
+        .query_row("SELECT COUNT(*) FROM transactions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 14, "both namespaces keep their rows");
+    let mut stmt = conn
+        .prepare(
+            "SELECT source_id FROM transactions WHERE source_id >= ?1 ORDER BY source_id",
+        )
+        .unwrap();
+    let rows = stmt
+        .query_map([xmoney_core::etl::LINEAGE_STEP], |r| r.get::<_, i64>(0))
+        .unwrap();
+    let ns1: Vec<i64> = rows.map(|r| r.unwrap()).collect();
+    assert_eq!(
+        ns1,
+        (1000..=1006)
+            .map(|h| h + xmoney_core::etl::LINEAGE_STEP)
+            .collect::<Vec<_>>()
+    );
+
+    // 4. Transfer pairs resolve inside their own namespace.
+    let legs: Vec<(i64, i64, i64)> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT x.source_id, f.source_id, t.source_id FROM transfers x \
+                 JOIN transactions f ON f.id = x.from_transaction_id \
+                 JOIN transactions t ON t.id = x.to_transaction_id \
+                 ORDER BY x.source_id",
+            )
+            .unwrap();
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap();
+        rows.map(|r| r.unwrap()).collect()
+    };
+    let step = xmoney_core::etl::LINEAGE_STEP;
+    assert_eq!(legs.len(), 4);
+    for (x, from, to) in &legs {
+        let lo = if *x < step { 0 } else { step };
+        let hi = lo + step;
+        assert!(
+            lo <= *from && *from < hi && lo <= *to && *to < hi,
+            "leg {from}->{to} outside the namespace of {x}"
+        );
+    }
+    assert!(legs.contains(&(1001, 1001, 1002)));
+    assert!(legs.contains(&(1005, 1005, 1006)));
+    assert!(legs.contains(&(1001 + step, 1001 + step, 1002 + step)));
+    assert!(legs.contains(&(1005 + step, 1005 + step, 1006 + step)));
+
+    // 5. Re-running offset 0 still converges (idempotence per
+    //    namespace) and the other namespace is untouched.
+    let third =
+        xmoney_persistence::run_etl_with_offset(&source, &owned, 0).expect("re-run offset 0");
+    assert!(third.ok);
+    assert_eq!(migrated_map(&third), EXPECTED_ROWS);
+    let n: i64 = conn
+        .query_row("SELECT COUNT(*) FROM transactions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 14, "the re-run replaced, never duplicated");
 }

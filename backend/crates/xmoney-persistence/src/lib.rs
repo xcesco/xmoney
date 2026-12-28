@@ -24,6 +24,7 @@ pub mod owned;
 pub mod records;
 
 pub use etl::run as run_etl;
+pub use etl::run_with_offset as run_etl_with_offset;
 pub use owned::OwnedDatabase;
 
 use std::path::{Path, PathBuf};

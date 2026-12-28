@@ -523,9 +523,9 @@ async fn domain_master_data_endpoints() {
 async fn owned_info_endpoint() {
     let (status, body) = get(test_app(), "/api/v1/owned/info").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["schema_version"], 9);
+    assert_eq!(body["schema_version"], 10);
     let migrations = body["migrations"].as_array().unwrap();
-    assert_eq!(migrations.len(), 9);
+    assert_eq!(migrations.len(), 10);
     assert_eq!(migrations[0]["name"], "0001_init");
     assert_eq!(migrations[1]["name"], "0002_accounts_write");
     assert_eq!(migrations[2]["name"], "0003_transaction_status");
@@ -534,6 +534,8 @@ async fn owned_info_endpoint() {
     assert_eq!(migrations[5]["name"], "0006_recurrences");
     assert_eq!(migrations[6]["name"], "0007_budgets_write");
     assert_eq!(migrations[7]["name"], "0008_investments");
+    assert_eq!(migrations[8]["name"], "0009_currencies_write");
+    assert_eq!(migrations[9]["name"], "0010_import_lineage");
     assert!(body["migrations"][0]["applied_at"].as_str().is_some());
     let tables = body["tables"].as_array().expect("tables array");
     let transactions = tables

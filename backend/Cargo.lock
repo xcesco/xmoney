@@ -1330,12 +1330,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "xmoney-import"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "xmoney-core",
+]
+
+[[package]]
 name = "xmoney-persistence"
 version = "0.1.0"
 dependencies = [
  "rusqlite",
  "serde_json",
  "xmoney-core",
+ "xmoney-import",
 ]
 
 [[package]]

@@ -51,6 +51,33 @@ pub struct OwnedInfo {
     pub tables: Vec<OwnedTableInfo>,
 }
 
+/// One recorded `.mny` import (issue #1): the import lineage. Each
+/// import claims a numeric namespace (`lineage_index`, offset `0`
+/// reserved for the legacy source) and the ETL stores every row it
+/// upserts from that file with `source_id = source_handle + index *
+/// LINEAGE_STEP`, so overlapping handles between files (or a re-import
+/// of the same file) never collide or silently replace rows.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct ImportLineage {
+    /// Owned-table autoincrement id.
+    pub id: i64,
+    /// Namespace index: the offset multiplier applied to source handles.
+    pub lineage_index: i64,
+    /// Free-form user label (e.g. the file's original name).
+    pub tag: String,
+    /// SHA-256 of the imported `.mny` bytes — a replay of the same
+    /// file is detected by this fingerprint.
+    pub fingerprint: String,
+    /// The uploaded file name, when known.
+    pub filename: Option<String>,
+    /// Where the generated per-job source SQLite lives (never exposed).
+    pub source_path: String,
+    /// Per-table upserted row counts as a JSON object.
+    pub counts_json: String,
+    /// UTC timestamp (`YYYY-MM-DD HH:MM:SS`) of the recording.
+    pub imported_at: String,
+}
+
 /// The kind of an account (Task 006). XMoney's own classification: the
 /// source `ACCT.at` enum is degenerate (63×0, 1×2, 3×5) and uninterpreted
 /// in the dictionary, so the ETL seeds the kind from it best-effort and

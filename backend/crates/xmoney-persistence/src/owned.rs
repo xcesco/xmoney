@@ -27,7 +27,7 @@ use xmoney_core::owned::{
     OccurrenceQuery, OccurrenceStatus, OwnedAccess, OwnedAccount, OwnedBudget, OwnedBudgetItem,
     OwnedCategory, OwnedCurrency, OwnedInfo, OwnedInvestmentTransaction, OwnedMigrationInfo,
     OwnedOccurrence, OwnedPayee, OwnedPosition, OwnedPriceObservation, OwnedRecurrence,
-    OwnedSecurity, OwnedTableInfo, OwnedTransaction, OwnedTransactionPage,
+    OwnedSecurity, OwnedTableInfo, OwnedTransaction, OwnedTransactionPage, ImportLineage,
     OwnedTransactionQuery, OwnedTransferLink, PayeeInput, PortfolioGroup, PortfolioItem,
     PortfolioQuery, PortfolioValuation, PositionInput, PriceObservationInput,
     PriceObservationQuery, QuoteStatus, ProjectionItem, ProjectionQuery, RecurrenceFrequency,
@@ -51,7 +51,10 @@ use crate::map_err;
 ///
 /// The head/tail split feeds two variants: the endpoint reports every
 /// transaction (user-created included), the ETL reconcile reports only
-/// the migrated ones (`_MIGRATED`) — a recorded occurrence (Task 010)
+/// the migrated ones — range-filtered to the lineage's source-handle
+/// namespace (issue #1: `t.source_id >= lo AND t.source_id < hi`
+/// replaces the old `IS NOT NULL`, which NULL rows fail like any other
+/// predicate) between the two pieces. A recorded occurrence (Task 010)
 /// has no source counterpart and must not break the parity checks.
 /// Edit the pieces once, never inline a copy. (`concat!` takes literals
 /// only, so the shared pieces are macros, not consts.)
@@ -83,13 +86,11 @@ pub(crate) const ANNUAL_AGGREGATES_SQL: &str = concat!(
     annual_aggregates_tail!()
 );
 
-/// The reconcile variant: only migrated transactions (`source_id` set),
-/// mirroring the `WHERE source_id IS NOT NULL` row-count filters.
-pub(crate) const ANNUAL_AGGREGATES_SQL_MIGRATED: &str = concat!(
-    annual_aggregates_head!(),
-    " AND t.source_id IS NOT NULL",
-    annual_aggregates_tail!()
-);
+/// The reconcile pieces (issue #1): the ETL builds the variant with a
+/// lineage-range predicate between head and tail
+/// (`format!("{HEAD} AND t.source_id >= {lo} AND t.source_id < {hi}{TAIL}")`).
+pub(crate) const ANNUAL_AGGREGATES_HEAD: &str = annual_aggregates_head!();
+pub(crate) const ANNUAL_AGGREGATES_TAIL: &str = annual_aggregates_tail!();
 
 /// A schema migration: stable name, monotonically increasing version and
 /// the DDL/DML to apply. Add new entries at the end — never edit applied
@@ -146,6 +147,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 9,
         name: "0009_currencies_write",
         sql: include_str!("migrations/0009_currencies_write.sql"),
+    },
+    Migration {
+        version: 10,
+        name: "0010_import_lineage",
+        sql: include_str!("migrations/0010_import_lineage.sql"),
     },
 ];
 
@@ -224,6 +230,135 @@ impl OwnedDatabase {
         let mut conn = self.connect()?;
         conn.restore(rusqlite::MAIN_DB, src, rusqlite::backup::NO_PROGRESS)
             .map_err(map_err)
+    }
+
+    /// The next free lineage index: `MAX(lineage_index) + 1` over the
+    /// recorded imports (an empty table yields `1` — offset `0` is
+    /// reserved for the legacy/first source and is never recorded).
+    /// Exposed for the import service to plan a run before writing.
+    pub fn next_lineage_index(&self) -> Result<i64> {
+        let conn = self.connect()?;
+        conn.query_row(
+            "SELECT COALESCE(MAX(lineage_index), 0) + 1 FROM import_lineage",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(map_err)
+    }
+
+    /// Records a completed import (issue #1): claims the next lineage
+    /// index inside one transaction and stores the fingerprint, the
+    /// per-table counts and the SQLite-clock timestamp. Returns the
+    /// recorded row.
+    pub fn record_lineage(
+        &self,
+        tag: &str,
+        fingerprint: &str,
+        filename: Option<&str>,
+        source_path: &str,
+        counts: &BTreeMap<String, i64>,
+    ) -> Result<ImportLineage> {
+        let counts_json = serde_json::to_string(counts).map_err(|e| {
+            Error::Database(format!("cannot encode import counts: {e}"))
+        })?;
+        let mut conn = self.connect()?;
+        let tx = conn.transaction().map_err(map_err)?;
+        let index: i64 = tx
+            .query_row(
+                "SELECT COALESCE(MAX(lineage_index), 0) + 1 FROM import_lineage",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(map_err)?;
+        tx.execute(
+            "INSERT INTO import_lineage
+                 (lineage_index, tag, fingerprint, filename, source_path, counts_json, imported_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, strftime('%Y-%m-%d %H:%M:%S', 'now'))",
+            params![index, tag, fingerprint, filename, source_path, counts_json],
+        )
+        .map_err(map_err)?;
+        let id: i64 = tx
+            .query_row("SELECT last_insert_rowid()", [], |r| r.get(0))
+            .map_err(map_err)?;
+        tx.commit().map_err(map_err)?;
+        Ok(ImportLineage {
+            id,
+            lineage_index: index,
+            tag: tag.to_string(),
+            fingerprint: fingerprint.to_string(),
+            filename: filename.map(str::to_string),
+            source_path: source_path.to_string(),
+            counts_json,
+            imported_at: self.lineage_timestamp(&conn)?,
+        })
+    }
+
+    /// Reads back the timestamp SQLite wrote (kept in the returned model
+    /// rather than re-formatted in Rust — same clock as the backups).
+    fn lineage_timestamp(&self, conn: &Connection) -> Result<String> {
+        conn.query_row(
+            "SELECT imported_at FROM import_lineage ORDER BY id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(map_err)
+    }
+
+    /// Every recorded import, newest first.
+    pub fn list_lineages(&self) -> Result<Vec<ImportLineage>> {
+        let conn = self.connect()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, lineage_index, tag, fingerprint, filename, source_path,
+                        counts_json, imported_at
+                 FROM import_lineage ORDER BY lineage_index DESC",
+            )
+            .map_err(map_err)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(ImportLineage {
+                    id: r.get(0)?,
+                    lineage_index: r.get(1)?,
+                    tag: r.get(2)?,
+                    fingerprint: r.get(3)?,
+                    filename: r.get(4)?,
+                    source_path: r.get(5)?,
+                    counts_json: r.get(6)?,
+                    imported_at: r.get(7)?,
+                })
+            })
+            .map_err(map_err)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(map_err)
+    }
+
+    /// The lineage whose fingerprint matches (a replay of the same
+    /// `.mny` bytes), newest first when several runs shared the file.
+    pub fn lineage_by_fingerprint(&self, fingerprint: &str) -> Result<Option<ImportLineage>> {
+        let conn = self.connect()?;
+        conn.query_row(
+            "SELECT id, lineage_index, tag, fingerprint, filename, source_path,
+                    counts_json, imported_at
+             FROM import_lineage WHERE fingerprint = ?1
+             ORDER BY lineage_index DESC LIMIT 1",
+            params![fingerprint],
+            |r| {
+                Ok(ImportLineage {
+                    id: r.get(0)?,
+                    lineage_index: r.get(1)?,
+                    tag: r.get(2)?,
+                    fingerprint: r.get(3)?,
+                    filename: r.get(4)?,
+                    source_path: r.get(5)?,
+                    counts_json: r.get(6)?,
+                    imported_at: r.get(7)?,
+                })
+            },
+        )
+        .map(Some)
+        .or_else(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            other => Err(map_err(other)),
+        })
     }
 
     /// Applies every migration whose version is not yet recorded, each in
@@ -2850,8 +2985,8 @@ mod tests {
         assert!(path.exists(), "database file must be created");
         assert_eq!(owned.path(), path);
         let info = owned.info().expect("info");
-        assert_eq!(info.schema_version, 9);
-        assert_eq!(info.migrations.len(), 9);
+        assert_eq!(info.schema_version, 10);
+        assert_eq!(info.migrations.len(), 10);
         assert_eq!(info.migrations[0].name, "0001_init");
         assert_eq!(info.migrations[1].name, "0002_accounts_write");
         assert_eq!(info.migrations[2].name, "0003_transaction_status");
@@ -2861,6 +2996,7 @@ mod tests {
         assert_eq!(info.migrations[6].name, "0007_budgets_write");
         assert_eq!(info.migrations[7].name, "0008_investments");
         assert_eq!(info.migrations[8].name, "0009_currencies_write");
+        assert_eq!(info.migrations[9].name, "0010_import_lineage");
         let names: Vec<&str> = info.tables.iter().map(|t| t.name.as_str()).collect();
         for expected in [
             "accounts",
@@ -2869,6 +3005,7 @@ mod tests {
             "categories",
             "currencies",
             "fx_rates",
+            "import_lineage",
             "investment_details",
             "payees",
             "positions",
@@ -2895,8 +3032,8 @@ mod tests {
         drop(first);
         let second = OwnedDatabase::open(&path).expect("second open");
         let info = second.info().expect("info");
-        assert_eq!(info.schema_version, 9);
-        assert_eq!(info.migrations.len(), 9, "migrations must not re-apply");
+        assert_eq!(info.schema_version, 10);
+        assert_eq!(info.migrations.len(), 10, "migrations must not re-apply");
         assert_eq!(info.migrations[0].applied_at, applied);
         cleanup(&path);
     }
@@ -3123,7 +3260,7 @@ mod tests {
         assert_eq!(count("transactions"), 2);
         assert_eq!(count("transfers"), 1);
         assert_eq!(count("transaction_splits"), 0);
-        assert_eq!(count("schema_migrations"), 9);
+        assert_eq!(count("schema_migrations"), 10);
         cleanup(&path);
     }
 
@@ -3571,7 +3708,7 @@ mod tests {
         // fail on the FK, and the row (with its balance) must survive.
         let owned = OwnedDatabase::open(&path).expect("0002 over populated v1");
         let info = owned.info().expect("info");
-        assert_eq!(info.schema_version, 9, "0002…0009 all apply");
+        assert_eq!(info.schema_version, 10, "0002…0010 all apply");
         let accounts = owned.accounts().expect("accounts");
         assert_eq!(accounts.len(), 1);
         assert_eq!(accounts[0].name, "Conto test");
@@ -3626,7 +3763,7 @@ mod tests {
 
         let owned = OwnedDatabase::open(&path).expect("0007 over populated v6");
         let info = owned.info().expect("info");
-        assert_eq!(info.schema_version, 9);
+        assert_eq!(info.schema_version, 10);
         let budgets = owned.budgets().expect("budgets");
         assert_eq!(budgets.len(), 1, "the seeded budget survived");
         assert_eq!(budgets[0].name.as_deref(), Some("Vecchio budget"));
@@ -4055,6 +4192,54 @@ mod tests {
         let fetched = db.accounts().expect("accounts");
         assert_eq!(fetched[0].balance, Amount::from_currency_units(30.25));
         assert_eq!(fetched[0].transactions, 1);
+
+        cleanup(&path);
+    }
+
+    /// 0010 (issue #1): the lineage bookkeeping — sequential indexes
+    /// starting at 1 (offset 0 is the legacy source), fingerprint
+    /// lookup, newest-first listing and JSON-encoded counts.
+    #[test]
+    fn lineage_records_claim_sequential_indexes() {
+        let path = temp_path("lineage");
+        let owned = OwnedDatabase::open(&path).expect("open");
+
+        // Empty table: the first claim is index 1, never 0.
+        assert_eq!(owned.next_lineage_index().expect("next index"), 1);
+        assert!(owned.list_lineages().expect("list").is_empty());
+        assert!(owned
+            .lineage_by_fingerprint("deadbeef")
+            .expect("lookup")
+            .is_none());
+
+        let mut counts = BTreeMap::new();
+        counts.insert("transactions".to_string(), 7_i64);
+        counts.insert("accounts".to_string(), 4_i64);
+        let first = owned
+            .record_lineage("papa.mny", "aaa", Some("papa.mny"), "/jobs/1/source.sqlite", &counts)
+            .expect("record first");
+        assert_eq!(first.lineage_index, 1);
+        assert_eq!(first.tag, "papa.mny");
+        assert_eq!(first.filename.as_deref(), Some("papa.mny"));
+        assert!(first.imported_at.contains('-'), "SQLite-clock timestamp");
+
+        let second = owned
+            .record_lineage("second.mny", "bbb", None, "/jobs/2/source.sqlite", &counts)
+            .expect("record second");
+        assert_eq!(second.lineage_index, 2, "MAX + 1");
+
+        assert_eq!(owned.next_lineage_index().expect("next index"), 3);
+
+        let listed = owned.list_lineages().expect("list");
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].lineage_index, 2, "newest first");
+
+        let by_fp = owned.lineage_by_fingerprint("aaa").expect("lookup").expect("found");
+        assert_eq!(by_fp.id, first.id);
+        let decoded: serde_json::Value =
+            serde_json::from_str(&by_fp.counts_json).expect("counts json");
+        assert_eq!(decoded["transactions"], 7);
+        assert_eq!(decoded["accounts"], 4);
 
         cleanup(&path);
     }

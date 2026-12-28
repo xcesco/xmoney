@@ -13,3 +13,4 @@ rusqlite = { version = "0.44", features = ["bundled", "backup"] }
 
 [dev-dependencies]
 xmoney-core = { workspace = true }
+xmoney-import = { workspace = true }

@@ -61,6 +61,13 @@ impl ErrorResponse {
             // Issue #1: a source-bound view/operation without a Money
             // source — resolvable by importing a `.mny` file.
             "source_missing" => StatusCode::CONFLICT,
+            // Issue #1: the `.mny` probe/import verdicts the client can
+            // act on (retry with another password, pick another file).
+            "wrong_password" | "corrupt_file" | "unsupported_format" => {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
+            // `helper_failed` (and anything unmapped) stays 500: an
+            // infrastructure failure, not a client error.
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
