@@ -35,8 +35,9 @@ describe('App shell', () => {
   it('renders the sidebar with the full navigation', () => {
     const { root, fixture } = render();
     expect(root.querySelector('[data-testid="sidebar"]')).toBeTruthy();
-    // 9 main sections + database explorer + UI gallery (dev mode).
-    expect(root.querySelectorAll('.nav-item').length).toBe(11);
+    // 9 main sections + import (issue #1) + database explorer + UI
+    // gallery (dev mode).
+    expect(root.querySelectorAll('.nav-item').length).toBe(12);
   });
 
   it('carries no global search in the top bar', () => {

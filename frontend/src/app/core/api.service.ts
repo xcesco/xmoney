@@ -57,6 +57,10 @@ import {
   PortfolioValuation,
   PositionInput,
   PriceObservationInput,
+  ImportPreview,
+  ImportConfirmOutput,
+  ImportJobView,
+  ImportLineage,
 } from './models';
 
 const API_BASE = '/api/v1';
@@ -518,5 +522,47 @@ export class ApiService {
       `${API_BASE}/owned/backups/${encodeURIComponent(name)}/restore`,
       {},
     );
+  }
+
+  // -- Money import (issue #1 — ADR-028) ------------------------------------
+
+  /** Uploads a `.mny` file (multipart) and previews the import job.
+   * The password is optional (protected files need it); it travels as
+   * its own multipart part and never reaches disk on the server. */
+  importPreview(file: File, password?: string): Observable<ImportPreview> {
+    const form = new FormData();
+    form.append('file', file, file.name);
+    if (password !== undefined && password !== '') {
+      form.append('password', password);
+    }
+    return this.http.post<ImportPreview>(`${API_BASE}/owned/import`, form);
+  }
+
+  /** One job's status and preview (the progress poll). */
+  importJob(id: string): Observable<ImportJobView> {
+    return this.http.get<ImportJobView>(
+      `${API_BASE}/owned/import/${encodeURIComponent(id)}`,
+    );
+  }
+
+  /** Confirms a previewed job: namespaced ETL, lineage, source promotion. */
+  confirmImport(id: string): Observable<ImportConfirmOutput> {
+    return this.http.post<ImportConfirmOutput>(
+      `${API_BASE}/owned/import/${encodeURIComponent(id)}/confirm`,
+      {},
+    );
+  }
+
+  /** Cancels a previewed job and frees its staging directory. */
+  cancelImport(id: string): Observable<ImportJobView> {
+    return this.http.post<ImportJobView>(
+      `${API_BASE}/owned/import/${encodeURIComponent(id)}/cancel`,
+      {},
+    );
+  }
+
+  /** Every recorded import (the lineage table), newest first. */
+  importLineages(): Observable<ImportLineage[]> {
+    return this.http.get<ImportLineage[]>(`${API_BASE}/owned/imports`);
   }
 }

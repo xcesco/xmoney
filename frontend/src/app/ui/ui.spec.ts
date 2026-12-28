@@ -114,6 +114,19 @@ describe('UI components', () => {
       expect(amount.textContent).not.toContain('€');
     });
 
+    it('falls back to a plain decimal for a non-ISO currency code', () => {
+      // A Money file can carry custom 4-character codes (the fixture's
+      // 'TEST'): Intl.NumberFormat throws a RangeError — the component
+      // must not break the computed.
+      const fixture = TestBed.createComponent(AmountComponent);
+      fixture.componentRef.setInput('value', 1439.75);
+      fixture.componentRef.setInput('currency', 'TEST');
+      fixture.detectChanges();
+      const amount = fixture.nativeElement.querySelector('[data-testid="xm-amount"]');
+      // regroup() still swaps the separator for the apostrophe.
+      expect(amount.textContent?.trim()).toBe("1'439,75");
+    });
+
     it('groups thousands with an apostrophe, even for 4-digit amounts', () => {
       // it-IT's CLDR pattern leaves 4-digit integers ungrouped
       // ("7392,68"); the component opts into useGrouping: true and

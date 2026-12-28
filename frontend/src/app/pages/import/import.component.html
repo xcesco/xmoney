@@ -1,0 +1,276 @@
+<section class="page" data-testid="import-page">
+  <header class="page-header">
+    <h1>{{ settings.t('import.title') }}</h1>
+    <p class="page-subtitle">{{ settings.t('import.subtitle') }}</p>
+  </header>
+
+  <div class="import-layout">
+    <!-- The upload card: file + optional password + preview action -->
+    <mat-card class="import-card" data-testid="import-card">
+      <mat-card-header>
+        <mat-card-title>{{ settings.t('import.file') }}</mat-card-title>
+      </mat-card-header>
+      <mat-card-content>
+        <label class="file-picker" data-testid="file-picker">
+          <input
+            type="file"
+            accept=".mny"
+            data-testid="file-input"
+            (change)="onFileChange($event)"
+          />
+          <span class="material-symbols-outlined" aria-hidden="true">upload_file</span>
+          <span class="file-picker__label" data-testid="file-name">
+            @if (file(); as chosen) {
+              {{ chosen.name }}
+            } @else {
+              {{ settings.t('import.chooseFile') }}
+            }
+          </span>
+        </label>
+
+        <mat-form-field class="password-field" subscriptSizing="dynamic">
+          <mat-label>{{ settings.t('import.password') }}</mat-label>
+          <input
+            matInput
+            type="password"
+            autocomplete="off"
+            data-testid="password-input"
+            [value]="password()"
+            (input)="onPasswordInput($event)"
+          />
+          <mat-hint>{{ settings.t('import.passwordHint') }}</mat-hint>
+        </mat-form-field>
+
+        @if (file() === null) {
+          <p class="hint" data-testid="import-no-file">{{ settings.t('import.noFile') }}</p>
+        }
+
+        <div class="import-actions">
+          <button
+            mat-flat-button
+            color="primary"
+            type="button"
+            data-testid="preview-button"
+            [disabled]="file() === null || previewing() || confirming()"
+            (click)="previewFile()"
+          >
+            @if (previewing()) {
+              <mat-progress-spinner mode="indeterminate" diameter="18" />
+            }
+            {{ previewing() ? settings.t('import.previewing') : settings.t('import.preview') }}
+          </button>
+          @if (jobStatus(); as status) {
+            <span class="status-chip" [attr.data-status]="status" data-testid="job-status">
+              {{ statusLabel(status) }}
+            </span>
+          }
+        </div>
+
+        @if (error(); as message) {
+          <p class="import-error" role="alert" data-testid="import-error">{{ message }}</p>
+        }
+      </mat-card-content>
+    </mat-card>
+
+    <!-- The preview card: everything the user sees before confirming -->
+    @if (preview(); as p) {
+      <mat-card class="import-card" data-testid="preview-card">
+        <mat-card-header>
+          <mat-card-title>{{ settings.t('import.previewTitle') }}</mat-card-title>
+        </mat-card-header>
+        <mat-card-content>
+          @if (p.conflict; as conflict) {
+            <div class="conflict-banner" role="status" data-testid="preview-conflict">
+              <strong>{{ settings.t('import.conflictTitle') }}</strong>
+              {{
+                settings.t('import.conflictMessage', {
+                  short: shortFingerprint(p.fingerprint),
+                  index: conflict.lineage_index.toString(),
+                  tag: conflict.tag,
+                  at: conflict.imported_at
+                })
+              }}
+            </div>
+          }
+
+          <dl class="preview-facts" data-testid="preview-facts">
+            <div>
+              <dt>{{ settings.t('import.size') }}</dt>
+              <dd data-testid="preview-bytes">{{ formatBytes(p.bytes) }}</dd>
+            </div>
+            <div>
+              <dt>{{ settings.t('import.engine') }}</dt>
+              <dd>{{ p.format.engine }}</dd>
+            </div>
+            <div>
+              <dt>{{ settings.t('import.family') }}</dt>
+              <dd>{{ p.format.family }}</dd>
+            </div>
+            <div>
+              <dt>{{ settings.t('import.format') }}</dt>
+              <dd data-testid="preview-format">
+                {{ p.format.format }} — {{ p.format.format_family }}
+              </dd>
+            </div>
+            @if (p.format.product; as product) {
+              <div>
+                <dt>{{ settings.t('import.product') }}</dt>
+                <dd>{{ product }}</dd>
+              </div>
+            }
+            <div>
+              <dt>{{ settings.t('import.protected') }}</dt>
+              <dd data-testid="preview-protected">{{ p.format.password_protected }}</dd>
+            </div>
+            <div>
+              <dt>{{ settings.t('import.tables') }}</dt>
+              <dd data-testid="preview-table-count">{{ p.table_count }}</dd>
+            </div>
+            <div>
+              <dt>{{ settings.t('import.rows') }}</dt>
+              <dd data-testid="preview-row-count">{{ p.row_count }}</dd>
+            </div>
+            <div>
+              <dt>{{ settings.t('import.fingerprint') }}</dt>
+              <dd class="fingerprint">{{ p.fingerprint }}</dd>
+            </div>
+            <div>
+              <dt>{{ settings.t('import.job') }}</dt>
+              <dd class="fingerprint">{{ p.job_id }}</dd>
+            </div>
+          </dl>
+
+          <h3 class="preview-section">{{ settings.t('import.balances') }}</h3>
+          <table class="preview-table" data-testid="preview-balances">
+            <thead>
+              <tr>
+                <th>{{ settings.t('accounts.col.currency') }}</th>
+                <th>{{ settings.t('accounts.col.balance') }}</th>
+                <th>{{ settings.t('import.balanceTransactions') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (balance of p.balances; track $index) {
+                <tr [attr.data-currency]="balance.currency ?? ''">
+                  <td>{{ balance.currency ?? '—' }}</td>
+                  <td>
+                    <xm-amount [value]="balance.total" [currency]="balance.currency" />
+                  </td>
+                  <td>{{ balance.transactions }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+
+          <h3 class="preview-section">{{ settings.t('import.tableRows') }}</h3>
+          <div class="table-scroll">
+            <table class="preview-table" data-testid="preview-tables">
+              <thead>
+                <tr>
+                  <th>{{ settings.t('explorer.tableList') }}</th>
+                  <th>{{ settings.t('import.rows') }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (table of p.tables; track table.name) {
+                  <tr [attr.data-table]="table.name">
+                    <td>
+                      {{ table.name }}
+                      @if (table.system) {
+                        <span class="status-chip" data-tone="system">
+                          {{ settings.t('import.systemTable') }}
+                        </span>
+                      }
+                    </td>
+                    <td>{{ table.rows }}</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+
+          @if (p.warnings.length > 0) {
+            <h3 class="preview-section">{{ settings.t('import.warnings') }}</h3>
+            <ul class="preview-list" data-testid="preview-warnings">
+              @for (warning of p.warnings; track $index) {
+                <li>{{ warning }}</li>
+              }
+            </ul>
+          }
+
+          @if (p.skipped.length > 0) {
+            <h3 class="preview-section">{{ settings.t('import.skipped') }}</h3>
+            <ul class="preview-list" data-testid="preview-skipped">
+              @for (skipped of p.skipped; track $index) {
+                <li>{{ skipped }}</li>
+              }
+            </ul>
+          }
+
+          <div class="import-actions">
+            <button
+              mat-flat-button
+              color="primary"
+              type="button"
+              data-testid="confirm-button"
+              [disabled]="confirming() || cancelling()"
+              (click)="confirmPreview()"
+            >
+              @if (confirming()) {
+                <mat-progress-spinner mode="indeterminate" diameter="18" />
+              }
+              {{ confirming() ? settings.t('import.confirming') : settings.t('import.confirm') }}
+            </button>
+            <button
+              mat-stroked-button
+              type="button"
+              data-testid="cancel-job-button"
+              [disabled]="cancelling()"
+              (click)="cancelJob()"
+            >
+              {{ settings.t('import.cancelJob') }}
+            </button>
+          </div>
+        </mat-card-content>
+      </mat-card>
+    }
+
+    <!-- The lineage card: every recorded import -->
+    <mat-card class="import-card" data-testid="lineage-card">
+      <mat-card-header>
+        <mat-card-title>{{ settings.t('import.lineages') }}</mat-card-title>
+      </mat-card-header>
+      <mat-card-content>
+        <p class="hint">{{ settings.t('import.lineagesHint') }}</p>
+        @if (lineages().length === 0) {
+          <p class="hint" data-testid="lineage-empty">{{ settings.t('import.lineagesEmpty') }}</p>
+        } @else {
+          <div class="table-scroll">
+            <table class="preview-table lineage-table" data-testid="lineage-table">
+              <thead>
+                <tr>
+                  <th>{{ settings.t('import.col.lineage') }}</th>
+                  <th>{{ settings.t('import.col.tag') }}</th>
+                  <th>{{ settings.t('import.col.file') }}</th>
+                  <th>{{ settings.t('import.col.rows') }}</th>
+                  <th>{{ settings.t('import.col.at') }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (lineage of lineages(); track lineage.id) {
+                  <tr [attr.data-lineage]="lineage.lineage_index">
+                    <td>{{ lineage.lineage_index }}</td>
+                    <td>{{ lineage.tag }}</td>
+                    <td>{{ lineage.filename ?? '—' }}</td>
+                    <td>{{ countsTotal(lineage) }}</td>
+                    <td>{{ lineage.imported_at }}</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        }
+      </mat-card-content>
+    </mat-card>
+  </div>
+</section>

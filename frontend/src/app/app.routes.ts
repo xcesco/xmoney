@@ -82,6 +82,12 @@ export const routes: Routes = [
       import('./pages/categories/categories.component').then((m) => m.CategoriesComponent),
   },
   {
+    path: 'import',
+    canActivate: [authGuard],
+    title: 'XMoney — Importa dati / Import data',
+    loadComponent: () => import('./pages/import/import.component').then((m) => m.ImportComponent),
+  },
+  {
     path: 'explorer',
     canActivate: [authGuard],
     title: 'XMoney — Database explorer',

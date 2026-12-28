@@ -177,6 +177,8 @@ describe('OverviewComponent', () => {
     expect(root.querySelector('[data-testid="db-total-records"]')).toBeNull();
     expect(root.querySelector('[data-testid="first-run-entry"]')).toBeTruthy();
     expect(root.querySelector('[data-testid="first-run-accounts"]')).toBeTruthy();
+    // Issue #1: the first-run card also shortcuts to the import page.
+    expect(root.querySelector('[data-testid="first-run-import"]')).toBeTruthy();
   });
 
   it('shows an error card when the API fails', () => {

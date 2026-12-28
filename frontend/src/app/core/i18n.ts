@@ -28,6 +28,7 @@ export const it = {
   'nav.categories': 'Categorie e controparti',
   'nav.explorer': 'Esplora database',
   'nav.gallery': 'UI Gallery',
+  'nav.import': 'Importa dati',
 
   'shell.home': 'Home',
   'shell.breadcrumb': 'Percorso',
@@ -100,6 +101,7 @@ export const it = {
     'XMoney non ha ancora un database Microsoft Money: i conti e i movimenti si inseriscono a mano, e l’import di un file .mny resta disponibile in ogni momento.',
   'overview.sourceAbsent.entry': 'Registra un movimento',
   'overview.sourceAbsent.accounts': 'Gestisci i conti',
+  'overview.sourceAbsent.import': 'Importa un file .mny',
 
   'explorer.title': 'Esplora database',
   'explorer.subtitle': 'Tabelle, struttura e records del database',
@@ -137,6 +139,75 @@ export const it = {
   'settings.backupRestored': 'Database ripristinato.',
   'settings.backupFailed': 'Operazione di backup non riuscita.',
   'settings.version': 'Versione',
+
+  'import.title': 'Importa da Microsoft Money',
+  'import.subtitle':
+    'Carica un file .mny: anteprima completa, conferma e importazione con lineage — il file originale resta immutato.',
+  'import.file': 'File .mny',
+  'import.chooseFile': 'Scegli il file .mny…',
+  'import.changeFile': 'Cambia file…',
+  'import.password': 'Password del file',
+  'import.passwordHint': 'Solo per i file protetti: viaggia nella richiesta, mai su disco.',
+  'import.preview': 'Anteprima',
+  'import.previewing': 'Anteprima in corso…',
+  'import.confirm': 'Importa',
+  'import.confirming': 'Importazione in corso…',
+  'import.cancelJob': 'Annulla job',
+  'import.noFile': 'Scegli prima un file .mny.',
+
+  'import.previewTitle': 'Anteprima dell’import',
+  'import.size': 'Dimensione',
+  'import.engine': 'Motore',
+  'import.family': 'Famiglia',
+  'import.format': 'Formato',
+  'import.product': 'Prodotto',
+  'import.protected': 'Protetto da password',
+  'import.tables': 'Tabelle',
+  'import.rows': 'Righe',
+  'import.tableRows': 'Righe per tabella',
+  'import.systemTable': 'sistema',
+  'import.balances': 'Saldi per valuta',
+  'import.balanceTransactions': 'Movimenti',
+  'import.warnings': 'Avvisi',
+  'import.skipped': 'Contenuti esclusi',
+  'import.conflictTitle': 'File già importato',
+  'import.conflictMessage':
+    'La stessa impronta ({short}) è già stata importata: linea #{index} «{tag}» del {at}. Confermando, l’importazione rientra nella stessa namespace.',
+  'import.fingerprint': 'Impronta SHA-256',
+  'import.job': 'Job',
+
+  'import.confirmQuestion': 'Importare «{name}»?',
+  'import.confirmMessage':
+    'Le righe del file entrano nel database con la propria lineage; i dati esistenti non vengono toccati.',
+
+  'import.status.previewed': 'In anteprima',
+  'import.status.imported': 'Importato',
+  'import.status.cancelled': 'Annullato',
+  'import.status.failed': 'Fallito',
+
+  'import.done': 'Importazione completata.',
+  'import.previewFailed': 'Anteprima non riuscita.',
+  'import.confirmFailed': 'Importazione non riuscita.',
+  'import.jobCancelled': 'Job annullato.',
+  'import.cancelFailed': 'Annullamento non riuscita.',
+
+  'import.err.wrongPassword': 'Password errata: inserisci la password del file e riprova.',
+  'import.err.corruptFile': 'File corrotto o non leggibile.',
+  'import.err.unsupportedFormat': 'Formato del file non supportato.',
+  'import.err.uploadTooLarge': 'File troppo grande: supera il budget di upload.',
+  'import.err.importTimeout': 'Operazione troppo lenta: riprova.',
+  'import.err.helperFailed': 'Il convertitore .mny non è riuscito.',
+  'import.err.unknown': 'Operazione non riuscita.',
+
+  'import.lineages': 'Importazioni registrate',
+  'import.lineagesHint':
+    'Ogni importazione reclama la propria namespace: i file con handle sovrapposti coesistono.',
+  'import.lineagesEmpty': 'Nessuna importazione registrata.',
+  'import.col.lineage': 'Linea',
+  'import.col.tag': 'Etichetta',
+  'import.col.file': 'File',
+  'import.col.rows': 'Righe',
+  'import.col.at': 'Data',
 
   'accounts.title': 'Conti',
   'accounts.subtitle':
@@ -711,6 +782,7 @@ export const en: Record<TranslationKey, string> = {
   'nav.categories': 'Categories & payees',
   'nav.explorer': 'Database explorer',
   'nav.gallery': 'UI Gallery',
+  'nav.import': 'Import data',
 
   'shell.home': 'Home',
   'shell.breadcrumb': 'Breadcrumb',
@@ -783,6 +855,7 @@ export const en: Record<TranslationKey, string> = {
     'XMoney has no Microsoft Money database yet: accounts and transactions are entered by hand, and importing a .mny file stays available at any time.',
   'overview.sourceAbsent.entry': 'Record a transaction',
   'overview.sourceAbsent.accounts': 'Manage accounts',
+  'overview.sourceAbsent.import': 'Import a .mny file',
 
   'explorer.title': 'Database explorer',
   'explorer.subtitle': 'Tables, schema and records of the database',
@@ -820,6 +893,75 @@ export const en: Record<TranslationKey, string> = {
   'settings.backupRestored': 'Database restored.',
   'settings.backupFailed': 'Backup operation failed.',
   'settings.version': 'Version',
+
+  'import.title': 'Import from Microsoft Money',
+  'import.subtitle':
+    'Upload a .mny file: full preview, confirmation and lineage-tracked import — the original file stays untouched.',
+  'import.file': '.mny file',
+  'import.chooseFile': 'Choose the .mny file…',
+  'import.changeFile': 'Change file…',
+  'import.password': 'File password',
+  'import.passwordHint': 'Only for protected files: it travels in the request, never on disk.',
+  'import.preview': 'Preview',
+  'import.previewing': 'Previewing…',
+  'import.confirm': 'Import',
+  'import.confirming': 'Importing…',
+  'import.cancelJob': 'Cancel job',
+  'import.noFile': 'Choose a .mny file first.',
+
+  'import.previewTitle': 'Import preview',
+  'import.size': 'Size',
+  'import.engine': 'Engine',
+  'import.family': 'Family',
+  'import.format': 'Format',
+  'import.product': 'Product',
+  'import.protected': 'Password-protected',
+  'import.tables': 'Tables',
+  'import.rows': 'Rows',
+  'import.tableRows': 'Rows per table',
+  'import.systemTable': 'system',
+  'import.balances': 'Balances by currency',
+  'import.balanceTransactions': 'Transactions',
+  'import.warnings': 'Warnings',
+  'import.skipped': 'Skipped content',
+  'import.conflictTitle': 'File already imported',
+  'import.conflictMessage':
+    'The same fingerprint ({short}) was imported before: lineage #{index} «{tag}» on {at}. Confirming re-imports into the same namespace.',
+  'import.fingerprint': 'SHA-256 fingerprint',
+  'import.job': 'Job',
+
+  'import.confirmQuestion': 'Import «{name}»?',
+  'import.confirmMessage':
+    'The file’s rows enter the database under their own lineage; existing data is left untouched.',
+
+  'import.status.previewed': 'Previewed',
+  'import.status.imported': 'Imported',
+  'import.status.cancelled': 'Cancelled',
+  'import.status.failed': 'Failed',
+
+  'import.done': 'Import completed.',
+  'import.previewFailed': 'Preview failed.',
+  'import.confirmFailed': 'Import failed.',
+  'import.jobCancelled': 'Job cancelled.',
+  'import.cancelFailed': 'Cancel failed.',
+
+  'import.err.wrongPassword': 'Wrong password: enter the file password and retry.',
+  'import.err.corruptFile': 'Corrupt or unreadable file.',
+  'import.err.unsupportedFormat': 'Unsupported file format.',
+  'import.err.uploadTooLarge': 'File too large: it exceeds the upload budget.',
+  'import.err.importTimeout': 'The operation timed out: retry.',
+  'import.err.helperFailed': 'The .mny converter failed.',
+  'import.err.unknown': 'Operation failed.',
+
+  'import.lineages': 'Recorded imports',
+  'import.lineagesHint':
+    'Every import claims its own namespace: files with overlapping handles coexist.',
+  'import.lineagesEmpty': 'No recorded imports.',
+  'import.col.lineage': 'Lineage',
+  'import.col.tag': 'Label',
+  'import.col.file': 'File',
+  'import.col.rows': 'Rows',
+  'import.col.at': 'Date',
 
   'accounts.title': 'Accounts',
   'accounts.subtitle':

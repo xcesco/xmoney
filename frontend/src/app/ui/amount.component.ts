@@ -35,25 +35,32 @@ export class AmountComponent {
     if (value === null) return '—';
     const locale = LOCALES[this.settings.language()];
     const currency = this.currency();
-    if (!currency) {
-      // No currency: decimal only — never attach an invented symbol.
-      return regroup(
-        new Intl.NumberFormat(locale, {
-          style: 'decimal',
-          minimumFractionDigits: 2,
-          maximumFractionDigits: 2,
-          // it-IT's CLDR pattern skips the separator for 4-digit integers
-          // ("7392,68" instead of "7'392,68"); force grouping everywhere.
-          // Boolean true — the 'always' enum is not in the TS lib target.
-          useGrouping: true,
-        }).format(value),
-        locale,
-      );
+    if (currency) {
+      try {
+        return regroup(
+          new Intl.NumberFormat(locale, {
+            style: 'currency',
+            currency,
+            useGrouping: true,
+          }).format(value),
+          locale,
+        );
+      } catch {
+        // A non-ISO code (e.g. a 4-character Money custom code like the
+        // fixture's 'TEST') throws a RangeError — fall back to the plain
+        // decimal instead of breaking the whole computed.
+      }
     }
+    // No currency (or an unusable code): decimal only — never attach an
+    // invented symbol.
     return regroup(
       new Intl.NumberFormat(locale, {
-        style: 'currency',
-        currency,
+        style: 'decimal',
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+        // it-IT's CLDR pattern skips the separator for 4-digit integers
+        // ("7392,68" instead of "7'392,68"); force grouping everywhere.
+        // Boolean true — the 'always' enum is not in the TS lib target.
         useGrouping: true,
       }).format(value),
       locale,

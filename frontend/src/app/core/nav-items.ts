@@ -46,6 +46,9 @@ export const MAIN_NAV_ITEMS: readonly NavItem[] = [
 // pictogram and no palette pictogram — both tool entries use the
 // generic fallback until the package grows them.
 export const TOOLS_NAV_ITEMS: readonly NavItem[] = [
+  // Issue #1: the permanent «import at any time» action (the first-run
+  // card on the dashboard carries the shortcut too).
+  { id: 'import', route: '/import', icon: 'entity:import', labelKey: 'nav.import' },
   { id: 'categories', route: '/categories', icon: 'entity:category', labelKey: 'nav.categories' },
   { id: 'explorer', route: '/explorer', icon: 'navigation:generic', labelKey: 'nav.explorer' },
   { id: 'ui-gallery', route: '/ui-gallery', icon: 'navigation:generic', labelKey: 'nav.gallery', devOnly: true },

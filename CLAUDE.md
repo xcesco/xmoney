@@ -838,6 +838,38 @@ machine/session specifics learned while building Tasks 001–003.
   `temp_dir` keyed by tag + `process::id()` — the Task 006 race
   family).
 
+## Frontend pitfalls (issue #1 — import page, commit F)
+
+- **A nav item moves three counts together**: the e2e sidebar count
+  (`app.spec.ts` `toHaveCount(11)`), the vitest shell count
+  (`app.spec.ts` — dev-only gallery link included, 12) and
+  `nav-items.ts`. Adding «Importa dati» had to touch all three.
+- `xm-icon` has **`entity:import`** (entity catalogue); there is no
+  `navigation:import` — the nav entry uses the entity id.
+- **The live stack's source is a verification artefact**: promoting the
+  fixture during commit E's live check made `XMONEY_GENERATED_DB_PATH`
+  win over the `./data` bind, and the e2e `POST /owned/etl` (always
+  **offset 0**) then re-synced namespace 0 *from the fixture* — six
+  e2e tests failed on fixture data (the 'TEST' 4-character currency,
+  74 securities, a 5th watchlist row). `docker compose down` +
+  `docker volume rm xmoney_xmoney-{source,owned,backups,imports}` +
+  `up -d` restored the real-source baseline (the `./data` bind is a
+  bind mount, never wiped).
+- **`Intl.NumberFormat` throws a RangeError on non-ISO currency codes**
+  (the fixture's 'TEST'): `AmountComponent` now falls back to the plain
+  decimal (same branch as a null currency) — a computed that throws
+  breaks the whole page's change detection (the accounts dialog never
+  closed in e2e because of it).
+- The backup e2e test reads the newest row's name **before** clicking:
+  on a fresh volume the list is empty — guard with `rows.count() > 0`
+  and let `prevNewest` be null.
+- The import page's vitest spec follows the settings-spec pattern:
+  `render()` flushes `GET /owned/imports` + `detectChanges()`, every
+  click/flush is followed by `detectChanges()`, and the
+  afterClosed-scheduled POST/PATCH flushes go inside `vi.waitFor`
+  (the D11 family). `chooseFile()` defines `input.files` and dispatches
+  a change event (happy-dom has no file dialog).
+
 ## Git
 
 - Branch `master`; remote `origin` = `git@github.com:xcesco/xmoney.git`

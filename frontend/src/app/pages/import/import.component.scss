@@ -1,0 +1,195 @@
+// The import page (issue #1): upload card, preview card and the
+// lineage table. Shared page primitives live in styles.scss.
+
+.import-layout {
+  display: flex;
+  flex-direction: column;
+  gap: var(--xmoney-space-4);
+  max-width: 880px;
+}
+
+.import-card {
+  background: var(--xmoney-surface);
+  border: 1px solid var(--xmoney-border);
+}
+
+// -- Upload card ----------------------------------------------------------
+
+.file-picker {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.9rem 1rem;
+  border: 1px dashed var(--xmoney-border-strong);
+  border-radius: var(--xmoney-radius-sm);
+  background: var(--xmoney-bg);
+  cursor: pointer;
+
+  &:focus-within {
+    outline: var(--xmoney-focus-ring);
+    outline-offset: 2px;
+  }
+
+  // The native input keeps its semantics (keyboard + a11y) but hides
+  // behind the label: the visible affordance is the dashed drop area.
+  input[type='file'] {
+    position: absolute;
+    inset: 0;
+    inline-size: 100%;
+    block-size: 100%;
+    opacity: 0;
+    cursor: pointer;
+  }
+
+  .material-symbols-outlined {
+    color: var(--xmoney-text-muted);
+  }
+}
+
+.file-picker__label {
+  font-size: var(--xmoney-text-md-size);
+  overflow-wrap: anywhere;
+}
+
+.password-field {
+  width: 100%;
+  max-width: 380px;
+  margin-top: var(--xmoney-space-3);
+}
+
+.hint {
+  margin: var(--xmoney-space-2) 0 0;
+  font-size: var(--xmoney-text-xs-size);
+  color: var(--xmoney-text-muted);
+}
+
+.import-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--xmoney-space-3);
+  margin-top: var(--xmoney-space-3);
+
+  ::ng-deep mat-progress-spinner {
+    margin-inline-end: 0.5rem;
+  }
+}
+
+.import-error {
+  margin: var(--xmoney-space-3) 0 0;
+  color: var(--xmoney-negative);
+  font-size: var(--xmoney-text-sm-size);
+}
+
+// The terminal job badge reuses the global .status-chip primitive.
+.status-chip[data-status='imported'] {
+  color: var(--xmoney-positive);
+  border-color: color-mix(in srgb, var(--xmoney-positive) 45%, var(--xmoney-border));
+}
+
+.status-chip[data-status='cancelled'] {
+  color: var(--xmoney-text-muted);
+}
+
+.status-chip[data-status='failed'] {
+  color: var(--xmoney-negative);
+  border-color: color-mix(in srgb, var(--xmoney-negative) 45%, var(--xmoney-border));
+}
+
+// -- Preview card -----------------------------------------------------------
+
+.conflict-banner {
+  margin-bottom: var(--xmoney-space-3);
+  padding: 0.6rem 0.8rem;
+  border: 1px solid color-mix(in srgb, var(--xmoney-warning) 45%, var(--xmoney-border));
+  border-radius: var(--xmoney-radius-sm);
+  background: var(--xmoney-bg);
+  font-size: var(--xmoney-text-sm-size);
+
+  strong {
+    display: block;
+    margin-bottom: 0.2rem;
+  }
+}
+
+.preview-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--xmoney-space-2) var(--xmoney-space-4);
+  margin: 0;
+
+  div {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  dt {
+    font-size: var(--xmoney-text-xs-size);
+    color: var(--xmoney-text-muted);
+  }
+
+  dd {
+    margin: 0;
+    font-size: var(--xmoney-text-sm-size);
+    overflow-wrap: anywhere;
+  }
+}
+
+.fingerprint {
+  font-family: ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  font-size: var(--xmoney-text-xs-size);
+}
+
+.preview-section {
+  margin: var(--xmoney-space-4) 0 var(--xmoney-space-2);
+  font-size: var(--xmoney-text-md-size);
+  font-weight: var(--xmoney-weight-semibold);
+}
+
+.preview-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--xmoney-text-sm-size);
+
+  th,
+  td {
+    text-align: left;
+    padding: 0.35rem 0.6rem;
+    border-bottom: 1px solid var(--xmoney-border);
+    vertical-align: top;
+  }
+
+  th {
+    color: var(--xmoney-text-muted);
+    font-weight: var(--xmoney-weight-medium);
+    white-space: nowrap;
+  }
+}
+
+.table-scroll {
+  overflow-x: auto;
+}
+
+.preview-list {
+  margin: 0;
+  padding-inline-start: 1.2rem;
+  font-size: var(--xmoney-text-sm-size);
+  color: var(--xmoney-text-muted);
+
+  li {
+    margin-bottom: 0.2rem;
+    overflow-wrap: anywhere;
+  }
+}
+
+.status-chip[data-tone='system'] {
+  margin-inline-start: 0.4rem;
+  font-size: var(--xmoney-text-xs-size);
+  color: var(--xmoney-text-muted);
+}
+
+.lineage-table td:nth-child(5) {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}

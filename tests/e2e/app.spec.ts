@@ -156,9 +156,12 @@ test.describe('Settings', () => {
     // XMONEY_BACKUP_KEEP (default 10): once the volume hits the cap a
     // new backup replaces the oldest instead of growing the list, so
     // the row count is not a reliable signal — poll the newest row's
-    // name instead (timestamp names sort newest-first).
+    // name instead (timestamp names sort newest-first). A fresh volume
+    // has an empty list: prevNewest is then null and the poll below
+    // waits for the first row to appear.
     const rows = page.locator('[data-testid="backup-list"] .backup-row');
-    const prevNewest = await rows.first().getAttribute('data-name');
+    const prevNewest =
+      (await rows.count()) > 0 ? await rows.first().getAttribute('data-name') : null;
     await page.getByTestId('backup-run').click();
     // Signal write-back and the list re-render lag a frame: poll.
     await expect
@@ -202,10 +205,10 @@ test.describe('Shell (Task 005)', () => {
     await page.goto('/');
     await expect(page.getByTestId('sidebar')).toBeVisible();
     await expect(page.getByTestId('shell-content')).toBeVisible();
-    // 9 main sections (Task 008 added categories) + explorer + UI
-    // gallery route (production build: the gallery *link* is dev-only,
-    // the route always exists).
-    await expect(page.locator('a.nav-item')).toHaveCount(10);
+    // 9 main sections (Task 008 added categories) + import (issue #1)
+    // + explorer; the gallery *link* is dev-only (the route always
+    // exists), so the production sidebar carries 11 items.
+    await expect(page.locator('a.nav-item')).toHaveCount(11);
 
     await page.locator('a[href="/accounts"]').first().click();
     await expect(page).toHaveURL(/\/accounts$/);

@@ -895,3 +895,172 @@ export interface BackupInfo {
   /** RFC 3339 UTC timestamp decoded from the file name. */
   created_at: string;
 }
+
+// -- Import service (issue #1 — ADR-028) --------------------------------------
+//
+// These mirror the Rust schemas in `xmoney-api/src/import.rs` /
+// `xmoney-core` by hand (the models.ts convention): the preview/confirm
+// job lifecycle of the `.mny` upload.
+
+/** The lifecycle state of an import job (the Rust `ImportJobStatus`). */
+export type ImportJobStatus = 'previewed' | 'imported' | 'cancelled' | 'failed';
+
+/** The header facts of the uploaded file (probe + helper verdict). */
+export interface ImportFormatInfo {
+  /** The engine string from the header (e.g. `Standard Jet DB`). */
+  engine: string;
+  /** The raw format version byte. */
+  version: number;
+  /** The classified family (`jet4`, `msisam`, …). */
+  family: string;
+  /** The page size the engine expects. */
+  page_size: number;
+  /** Whether the file stores a password. */
+  password_protected: boolean;
+  /** The format string Jackcess reports (e.g. `V2000`). */
+  format: string;
+  /** The format family Jackcess reports (`JET4`, `MSISAM`, …). */
+  format_family: string;
+  /** The Money product, when the file carries it. */
+  product: string | null;
+}
+
+/** One table's row count from the helper's `inspect`. */
+export interface ImportTableCount {
+  /** Table name. */
+  name: string;
+  /** Rows iterated (the authoritative count). */
+  rows: number;
+  /** Whether the table is a system table (`MSys*`). */
+  system: boolean;
+}
+
+/** One currency's transaction total in the uploaded file. */
+export interface ImportBalance {
+  /** The ISO currency code, or `null` for currency-less transactions. */
+  currency: string | null;
+  /** The summed transaction amount (Money's sign convention). */
+  total: number;
+  /** The number of transactions. */
+  transactions: number;
+}
+
+/** A replay conflict: the same bytes were imported before. */
+export interface ImportConflict {
+  /** The lineage index of the earlier import. */
+  lineage_index: number;
+  /** Its free-form label. */
+  tag: string;
+  /** Its file name, when known. */
+  filename: string | null;
+  /** Its recording timestamp (`YYYY-MM-DD HH:MM:SS` UTC). */
+  imported_at: string;
+}
+
+/** The pre-confirmation preview (the `POST /owned/import` response). */
+export interface ImportPreview {
+  /** The opaque job id — confirm or cancel with it. */
+  job_id: string;
+  /** SHA-256 of the uploaded bytes (the replay fingerprint). */
+  fingerprint: string;
+  /** The uploaded file name, when the client sent one. */
+  filename: string | null;
+  /** Size of the uploaded file in bytes. */
+  bytes: number;
+  /** The format verdict. */
+  format: ImportFormatInfo;
+  /** Per-table row counts. */
+  tables: ImportTableCount[];
+  /** Number of tables. */
+  table_count: number;
+  /** Total row count. */
+  row_count: number;
+  /** Transaction totals grouped by currency. */
+  balances: ImportBalance[];
+  /** Diagnostics that do not lose content. */
+  warnings: string[];
+  /** Content that did not make it into the per-job source. */
+  skipped: string[];
+  /** The earlier import of the identical bytes, when present. */
+  conflict: ImportConflict | null;
+}
+
+/** Rows upserted into one owned table by an ETL run. */
+export interface EtlTableMigration {
+  /** Owned table name (e.g. `transactions`). */
+  table: string;
+  /** Source rows processed into the table. */
+  rows: number;
+}
+
+/** One ETL reconciliation check (source aggregate vs owned recompute). */
+export interface EtlCheck {
+  /** Stable check name (`rows/<table>`, `balance/<id>`, `annual/<y>/<m>`). */
+  name: string;
+  /** Value computed from the source. */
+  source: number;
+  /** Value computed from the owned database. */
+  owned: number;
+  /** Whether the two agree within tolerance. */
+  ok: boolean;
+}
+
+/** The result of one ETL run (Task 004); embedded in the confirm output. */
+export interface EtlReport {
+  /** UTC timestamp of the run. */
+  ran_at: string;
+  /** Rows upserted per owned table, in foreign-key order. */
+  migrated: EtlTableMigration[];
+  /** Reconciliation checks. */
+  checks: EtlCheck[];
+  /** True when every check is within tolerance. */
+  ok: boolean;
+}
+
+/** The confirm verdict (`POST /owned/import/{id}/confirm`). */
+export interface ImportConfirmOutput {
+  /** The job that was confirmed. */
+  job_id: string;
+  /** The claimed lineage index, when the run was recorded. */
+  lineage_index: number | null;
+  /** Whether the built source became the application's Money source. */
+  promoted: boolean;
+  /** Where it was published (`XMONEY_GENERATED_DB_PATH`). */
+  promoted_to: string | null;
+  /** The full ETL report (the UI shows the reconciliation checks). */
+  etl: EtlReport;
+}
+
+/** One job's public view (`GET /owned/import/{id}`). */
+export interface ImportJobView {
+  /** The opaque job id. */
+  id: string;
+  /** The lifecycle state. */
+  status: ImportJobStatus;
+  /** Creation time (Unix seconds). */
+  created_unix: number;
+  /** The failure reason, when the job failed. */
+  error: string | null;
+  /** The preview, while it exists. */
+  preview: ImportPreview | null;
+}
+
+/** One recorded `.mny` import (the lineage table, `GET /owned/imports`). */
+export interface ImportLineage {
+  /** Owned-table autoincrement id. */
+  id: number;
+  /** Namespace index of the import. */
+  lineage_index: number;
+  /** Free-form label (the file's original name). */
+  tag: string;
+  /** SHA-256 of the imported `.mny` bytes. */
+  fingerprint: string;
+  /** The uploaded file name, when known. */
+  filename: string | null;
+  /** Where the generated per-job source SQLite lives. */
+  source_path: string;
+  /** Per-table upserted row counts as a JSON object (string). */
+  counts_json: string;
+  /** UTC timestamp (`YYYY-MM-DD HH:MM:SS`) of the recording. */
+  imported_at: string;
+}
