@@ -1,8 +1,9 @@
 import { HttpClient } from '@angular/common/http';
 import { Injectable, computed, inject } from '@angular/core';
 import { Router } from '@angular/router';
-import { Observable, shareReplay } from 'rxjs';
+import { Observable, of, shareReplay } from 'rxjs';
 
+import { IS_DESKTOP } from './platform';
 import { UiPreferencesService } from './ui-preferences.service';
 
 /** The persisted session record (JSON under `xmoney.session`). */
@@ -41,6 +42,13 @@ export function isSession(value: unknown): value is Session {
  * When the gate is disabled (`/auth/status` → `enabled: false`) the
  * service never asks for a password — the stack stays open exactly
  * like before Task 013.
+ *
+ * **Desktop edition (issue #2)**: XMoney runs under the local OS
+ * user, so there is no gate to probe — `status()` answers
+ * `enabled: false` without a request, `login()` resolves `true`
+ * (the guard lets every route through) and `logout()` is a no-op
+ * (the shell's logout button is gated on `authenticated()` and
+ * stays hidden). No HTTP login probe, no hardcoded credentials.
  */
 @Injectable({ providedIn: 'root' })
 export class AuthService {
@@ -77,7 +85,11 @@ export class AuthService {
   private status$: Observable<AuthStatus> | null = null;
 
   /** Observes the authentication mode (shared, cached). */
-  status() {
+  status(): Observable<AuthStatus> {
+    if (IS_DESKTOP) {
+      // The desktop edition has no gate: answer locally, no request.
+      return of({ enabled: false });
+    }
     this.status$ ??= this.http
       .get<AuthStatus>('/api/v1/auth/status')
       .pipe(shareReplay(1));
@@ -90,6 +102,10 @@ export class AuthService {
    * shows the error); the thrown-network case propagates.
    */
   login(password: string): Promise<boolean> {
+    if (IS_DESKTOP) {
+      // No password to verify: the OS session is the credential.
+      return Promise.resolve(true);
+    }
     return new Promise((resolve, reject) => {
       this.http
         .post<{ token: string; expires_at: number }>('/api/v1/auth/login', { password })
@@ -110,8 +126,11 @@ export class AuthService {
     });
   }
 
-  /** Drops the session and shows the login page. */
+  /** Drops the session and shows the login page (no-op on desktop). */
   logout(): void {
+    if (IS_DESKTOP) {
+      return;
+    }
     this.sessionSignal.set(null);
     void this.router.navigate(['/login']);
   }
