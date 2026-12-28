@@ -870,6 +870,41 @@ machine/session specifics learned while building Tasks 001–003.
   (the D11 family). `chooseFile()` defines `input.files` and dispatches
   a change event (happy-dom has no file dialog).
 
+## Test-pipeline pitfalls (issue #1 — commit G: e2e & smoke determinism)
+
+- **`playwright.config.ts` needs `workers: 1`**: Playwright's default
+  workers parallelise **across spec files** (`fullyParallel: false`
+  only serialises within a file). Two files in parallel race on the
+  stack's stateful volumes — app.spec's backup/restore test rolls the
+  owned DB back in place (wiping a concurrent import lineage or the ETL
+  rows) and import.spec's confirm promotes the source under the running
+  file. First run after adding import.spec: 42/8.
+- **The e2e image COPYs `tests/fixtures/*.mny` to `/fixtures/`**
+  (`docker/tests/Dockerfile`) — the import spec uploads
+  `/fixtures/money_test{,_pw}.mny` via `setInputFiles`. After editing
+  the fixtures, the spec or the capture script:
+  `docker compose --profile e2e build xmoney-e2e` (the stale-image trap
+  again).
+- **`list_lineages` is `ORDER BY lineage_index DESC`** — newest first:
+  the e2e lookup of the latest import takes `.first()`, not `.last()`
+  (49/50 until fixed).
+- **`scripts/e2e.sh` is the clean-install runner** (the acceptance
+  asks for isolated runs): wipes the four stateful volumes, `up -d
+  --wait`, rebuilds the e2e image, runs the suite — then **restores the
+  real-source baseline** (`rm /source/money.sqlite` inside the backend +
+  `restart`), because the import confirm promotes the fixture source
+  and smoke's ETL probes pin the real database's 12,988 transactions.
+  It sources `.env` for the final health probe (the loopback-vs-
+  192.168.1.65 trap). Run as `bash scripts/e2e.sh` (no execute bit).
+- **smoke.sh's `"ok":true` grep was loose**: `EtlReport` serialises the
+  top-level `ok` **last** (`…}],"ok":true}`), so a bare `"ok":true`
+  matches an individual check — the verdict probe now anchors on
+  `],"ok":true`.
+- **A manual `POST /owned/etl` (always offset 0) re-syncs namespace 0
+  from whichever source is promoted** — run while the fixture source is
+  live it mixes fixture-only rows into ns0 (the reconcile then fails
+  against the real counts). The volume wipe inside e2e.sh is the reset.
+
 ## Git
 
 - Branch `master`; remote `origin` = `git@github.com:xcesco/xmoney.git`

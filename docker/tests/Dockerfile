@@ -10,6 +10,9 @@ COPY tests/e2e/package.json tests/e2e/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 
 COPY tests/e2e/ ./
+# Issue #1: the import e2e uploads the two generated fixtures (plain +
+# password-protected) — they live outside tests/e2e/, so COPY them in.
+COPY tests/fixtures/money_test.mny tests/fixtures/money_test_pw.mny /fixtures/
 RUN npx playwright install --with-deps chromium
 
 ENV BASE_URL=http://xmoney-frontend:8080

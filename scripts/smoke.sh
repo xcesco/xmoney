@@ -226,10 +226,13 @@ inv_txs_json="$(curl -fsS "${BASE}/api/v1/owned/investment-transactions")"
 check "investment transactions carry the ledger amount" \
   env DATA="$inv_txs_json" sh -c 'printf "%s" "$DATA" | grep -q "\"amount\":"'
 # ETL (Task 004): the report is idempotent — run it and verify the
-# reconciliation verdict and the migrated transaction count.
+# reconciliation verdict and the migrated transaction count. The verdict
+# is anchored to `],"ok":true` — the top-level field is the LAST one
+# (EtlReport serialises ran_at/migrated/checks/ok in order), so a bare
+# `"ok":true` would also match an individual check.
 etl_json="$(curl -fsS -X POST "${BASE}/api/v1/owned/etl")"
 check "ETL report ok == true" \
-  sh -c "echo '$etl_json' | grep -q '\"ok\":true'"
+  sh -c "echo '$etl_json' | grep -q '],\"ok\":true'"
 check "ETL migrated every source transaction" \
   sh -c "echo '$etl_json' | grep -q '\"table\":\"transactions\",\"rows\":12988'"
 
@@ -268,6 +271,38 @@ check "POST restore answers 200" test "$code" = "200"
 # the handler's name validation, not the auth guard.
 code="$(curl -s -o /dev/null -w '%{http_code}' -X POST "${BASE}/api/v1/owned/backups/nope.sqlite/restore")"
 check "restore of a bad name 400s" test "$code" = "400"
+
+# Issue #1: the import endpoints through the proxy. The probes preview
+# and cancel only — no confirm, so the smoke run never promotes the
+# fixture-generated source over the real one.
+echo "== import (issue #1) =="
+lineages_json="$(curl -fsS "${BASE}/api/v1/owned/imports")"
+check "GET /api/v1/owned/imports answers a list" \
+  env DATA="$lineages_json" sh -c 'printf "%s" "$DATA" | grep -q "^\["'
+preview_json="$(curl -fsS -X POST -F "file=@tests/fixtures/money_test.mny" "${BASE}/api/v1/owned/import")"
+check "POST /api/v1/owned/import previews the plain fixture" \
+  env DATA="$preview_json" sh -c 'printf "%s" "$DATA" | grep -q "\"job_id\":\"job-"'
+check "the preview reports the fixture's 18 tables" \
+  env DATA="$preview_json" sh -c 'printf "%s" "$DATA" | grep -q "\"table_count\":18"'
+check "the preview reports the fixture's EUR balance" \
+  env DATA="$preview_json" sh -c 'printf "%s" "$DATA" | grep -q -- "-95434.75"'
+job_id="$(env DATA="$preview_json" sh -c 'printf "%s" "$DATA" | grep -o "job-[0-9a-f]*-[0-9]*" | head -1')"
+job_json="$(curl -fsS "${BASE}/api/v1/owned/import/${job_id}")"
+check "GET /api/v1/owned/import/{id} reports previewed" \
+  env DATA="$job_json" sh -c 'printf "%s" "$DATA" | grep -q "\"status\":\"previewed\""'
+code="$(curl -s -o /dev/null -w '%{http_code}' "${BASE}/api/v1/owned/import/nope")"
+check "GET an unknown import 404s" test "$code" = "404"
+code="$(curl -s -o /dev/null -w '%{http_code}' -X POST "${BASE}/api/v1/owned/import/${job_id}/cancel")"
+check "POST cancel answers 200" test "$code" = "200"
+job_after="$(curl -fsS "${BASE}/api/v1/owned/import/${job_id}")"
+check "the cancelled job reports cancelled" \
+  env DATA="$job_after" sh -c 'printf "%s" "$DATA" | grep -q "\"status\":\"cancelled\""'
+pw_json="$(curl -s -X POST -F "file=@tests/fixtures/money_test_pw.mny" --form-string "password=nope" "${BASE}/api/v1/owned/import")"
+check "a wrong password 422s with wrong_password" \
+  env DATA="$pw_json" sh -c 'printf "%s" "$DATA" | grep -q "wrong_password"'
+pw_ok="$(curl -fsS -X POST -F "file=@tests/fixtures/money_test_pw.mny" --form-string "password=money-test" "${BASE}/api/v1/owned/import")"
+check "the right password previews the protected fixture" \
+  env DATA="$pw_ok" sh -c 'printf "%s" "$DATA" | grep -q "\"password_protected\":true"'
 
 echo "== checksum after =="
 sha_after="$(sha256sum "$DB" | cut -d' ' -f1)"
