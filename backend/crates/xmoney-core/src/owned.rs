@@ -104,10 +104,14 @@ impl AccountKind {
 pub struct AccountInput {
     /// Display name (non-empty after trimming).
     pub name: String,
-    /// Currency as a **source handle** (`CRNC.hcrnc`, the same identity
-    /// the domain models and the ETL use), resolved to the owned
-    /// `currencies.id` on write; `None` = no currency. Unknown handles
-    /// are rejected (`invalid_parameter`).
+    /// Currency, resolved to the owned `currencies.id` on write;
+    /// `None` = no currency. Resolution order (issue #1): the value is
+    /// first matched against the **source handle** (`CRNC.hcrnc`, the
+    /// identity the domain models and the ETL use) and then against
+    /// the owned `currencies.id` — the only way to reference a
+    /// currency created inside XMoney (`source_id IS NULL`). A handle
+    /// wins a tie with an owned id. Unknown values are rejected
+    /// (`invalid_parameter`).
     pub currency_id: Option<i64>,
     /// Account kind.
     pub account_kind: AccountKind,
@@ -139,11 +143,18 @@ pub struct OwnedAccount {
     pub name: String,
     /// Currency **source handle** (`CRNC.hcrnc`), when set — the same
     /// identity [`AccountInput::currency_id`] takes, so a read → edit
-    /// round trip needs no translation.
+    /// round trip needs no translation. `None` for an account on an
+    /// XMoney-created currency (see [`Self::currency_owned_id`]).
     pub currency_id: Option<i64>,
     /// ISO code of the currency, denormalised for the UI (never invented:
     /// `None` when the account has no currency).
     pub currency_iso: Option<String>,
+    /// Owned `currencies.id` of the account's currency, when set
+    /// (issue #1): the writable vocabulary — it reaches XMoney-created
+    /// currencies (`source_id IS NULL`), which have no source handle,
+    /// and it is the identity the currency pickers over
+    /// `GET /owned/currencies` hand to [`AccountInput::currency_id`].
+    pub currency_owned_id: Option<i64>,
     /// Account kind.
     pub account_kind: AccountKind,
     /// Financial institution name, when set.
@@ -1390,19 +1401,93 @@ fn days_in_month(year: i64, month: i64) -> i64 {
     }
 }
 
+/// A currency as stored in the owned database (issue #1, empty first
+/// run): `source_id` is nullable — `NULL` marks a row created inside
+/// XMoney (the ETL's `CRNC` family re-syncs only sourced rows).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct OwnedCurrency {
+    /// Owned-database handle.
+    pub id: i64,
+    /// `CRNC.hcrnc` provenance; `None` = created inside XMoney.
+    pub source_id: Option<i64>,
+    /// Display name (`CRNC.szName`).
+    pub name: String,
+    /// ISO code (`CRNC.szIsoCode`), when known.
+    pub iso_code: Option<String>,
+    /// Currency symbol (`CRNC.szSymbol`), when known.
+    pub symbol: Option<String>,
+    /// How many accounts use the currency (delete policy input, same
+    /// family as the categories'/payees' referencing counts).
+    pub account_count: i64,
+}
+
+/// The input of a currency create (issue #1): the name is trimmed and
+/// must be non-empty. No update/delete endpoints yet — a currency is
+/// a ledger-wide identity, and the empty-first-run scope only needs
+/// the *setup* half.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct CurrencyInput {
+    /// Display name (non-empty after trimming).
+    pub name: String,
+    /// ISO code (e.g. `EUR`); stored verbatim, `None` allowed.
+    #[serde(default)]
+    pub iso_code: Option<String>,
+    /// Symbol (e.g. `€`); stored verbatim, `None` allowed.
+    #[serde(default)]
+    pub symbol: Option<String>,
+}
+
+/// The input of a transaction create/update (issue #1, manual entry):
+/// the register's write path. `account_id` is an **owned** handle; the
+/// amount is in the account's currency units with Money's sign
+/// convention (expenses negative); the date is an ISO `YYYY-MM-DD`
+/// (validated like every other date input). `source_id` stays `NULL`
+/// and the status is seeded `uncleared` — the ETL never touches
+/// user-created rows (ADR-016/018 policy).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct TransactionInput {
+    /// Account handle (owned `accounts.id`).
+    pub account_id: i64,
+    /// Category handle (owned `categories.id`), when set.
+    #[serde(default)]
+    pub category_id: Option<i64>,
+    /// Payee handle (owned `payees.id`), when set.
+    #[serde(default)]
+    pub payee_id: Option<i64>,
+    /// ISO date `YYYY-MM-DD`; `None` = undated (sorts last, like the
+    /// source's sentinel row).
+    #[serde(default)]
+    pub date: Option<String>,
+    /// Amount in the account currency (currency units; sign is the
+    /// user's — Money's convention keeps expenses negative).
+    pub amount: Amount,
+    /// Free-text memo, when set.
+    #[serde(default)]
+    pub memo: Option<String>,
+}
+
 /// The owned-database port: implemented by the persistence adapter,
 /// consumed by the API. Migration *application* is a lifecycle operation
 /// on the concrete adapter (performed when it is opened); the port only
 /// reports state and — since Task 006 — manages the account write path,
 /// and since Task 007 the transaction register (filters, status, splits)
 /// and since Task 010 the recurrence family, since Task 011 the
-/// budgets, and since Task 012 the investments & portfolios.
+/// budgets, since Task 012 the investments & portfolios, and since
+/// issue #1 the currencies and the manual transaction entry.
 pub trait OwnedAccess: Send + Sync {
     /// Returns the current snapshot (version, migrations, row counts).
     fn info(&self) -> Result<OwnedInfo>;
 
     /// Every account with its computed balance, ordered by name.
     fn accounts(&self) -> Result<Vec<OwnedAccount>>;
+
+    /// Every currency with its provenance and referencing-account count
+    /// (issue #1): sourced rows first-class, XMoney-created rows
+    /// (`source_id IS NULL`) included.
+    fn owned_currencies(&self) -> Result<Vec<OwnedCurrency>>;
+
+    /// Creates a currency inside XMoney (`source_id` stays `NULL`).
+    fn create_currency(&self, input: &CurrencyInput) -> Result<OwnedCurrency>;
 
     /// Creates an account inside XMoney (`source_id` stays `NULL`).
     fn create_account(&self, input: &AccountInput) -> Result<OwnedAccount>;
@@ -1457,6 +1542,14 @@ pub trait OwnedAccess: Send + Sync {
 
     /// Sets the clearing status of a transaction (Task 007).
     fn set_transaction_status(&self, id: i64, status: TransactionStatus) -> Result<OwnedTransaction>;
+
+    /// Creates a transaction inside XMoney (issue #1, manual entry):
+    /// `source_id` stays `NULL`, the status is seeded `uncleared`.
+    fn create_transaction(&self, input: &TransactionInput) -> Result<OwnedTransaction>;
+
+    /// Replaces the managed fields of a transaction (full replace; the
+    /// status is *not* a managed field here — it has its own endpoint).
+    fn update_transaction(&self, id: i64, input: &TransactionInput) -> Result<OwnedTransaction>;
 
     /// The splits of a transaction, oldest first.
     fn transaction_splits(&self, transaction_id: i64) -> Result<Vec<TransactionSplit>>;

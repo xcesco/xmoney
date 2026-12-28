@@ -58,6 +58,9 @@ impl ErrorResponse {
             "invalid_parameter" => StatusCode::BAD_REQUEST,
             "unauthenticated" => StatusCode::UNAUTHORIZED,
             "auth_disabled" => StatusCode::CONFLICT,
+            // Issue #1: a source-bound view/operation without a Money
+            // source — resolvable by importing a `.mny` file.
+            "source_missing" => StatusCode::CONFLICT,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

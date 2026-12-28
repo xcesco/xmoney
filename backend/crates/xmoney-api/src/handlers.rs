@@ -13,16 +13,18 @@ use xmoney_core::domain::{
 };
 use xmoney_core::owned::{
     AccountInput, AnnualReport, BudgetInput, BudgetItemInput, BudgetVariance, CashFlowProjection,
-    CategoryInput, OccurrenceInput, OccurrenceQuery, OwnedAccess, OwnedAccount, OwnedBudget,
-    OwnedBudgetItem, OwnedCategory, OwnedInfo, OwnedInvestmentTransaction, OwnedOccurrence,
-    OwnedPayee, OwnedPosition, OwnedPriceObservation, OwnedRecurrence, OwnedSecurity,
-    OwnedTransaction, OwnedTransactionPage, OwnedTransactionQuery, PayeeInput, PositionInput,
-    PortfolioQuery, PortfolioValuation, PriceObservationInput, PriceObservationQuery,
-    ProjectionQuery, RecurrenceInput, SicMapping, SplitInput, TransactionSplit, TransactionStatus,
+    CategoryInput, CurrencyInput, OccurrenceInput, OccurrenceQuery, OwnedAccess, OwnedAccount,
+    OwnedBudget, OwnedBudgetItem, OwnedCategory, OwnedCurrency, OwnedInfo,
+    OwnedInvestmentTransaction, OwnedOccurrence, OwnedPayee, OwnedPosition,
+    OwnedPriceObservation, OwnedRecurrence, OwnedSecurity, OwnedTransaction,
+    OwnedTransactionPage, OwnedTransactionQuery, PayeeInput, PositionInput, PortfolioQuery,
+    PortfolioValuation, PriceObservationInput, PriceObservationQuery, ProjectionQuery,
+    RecurrenceInput, SicMapping, SplitInput, TransactionInput, TransactionSplit, TransactionStatus,
 };
 use xmoney_core::EtlReport;
 use xmoney_core::models::{
-    DatabaseInfo, HealthResponse, RecordPage, Relationship, SchemaDump, TableSchema, TableSummary,
+    DatabaseInfo, HealthCheck, HealthResponse, RecordPage, Relationship, SchemaDump, TableSchema,
+    TableSummary,
 };
 use xmoney_core::Error;
 
@@ -70,8 +72,17 @@ pub struct RecordsParams {
     )
 )]
 pub async fn health(State(state): State<AppState>) -> Result<Json<HealthResponse>, ErrorResponse> {
-    let svc = state.service.clone();
-    Ok(Json(blocking(move || svc.health()).await.map_err(api_error)?))
+    // Issue #1's empty first run: with no source the API is still
+    // healthy — the owned database works, the source views report the
+    // absence explicitly instead of failing.
+    match state.service.clone() {
+        Some(svc) => Ok(Json(blocking(move || svc.health()).await.map_err(api_error)?)),
+        None => Ok(Json(HealthResponse::new(vec![HealthCheck {
+            name: "source".into(),
+            ok: true,
+            detail: Some("absent — no Microsoft Money source imported".into()),
+        }]))),
+    }
 }
 
 /// `GET /api/v1/database/info`
@@ -86,7 +97,7 @@ pub async fn health(State(state): State<AppState>) -> Result<Json<HealthResponse
     )
 )]
 pub async fn database_info(State(state): State<AppState>) -> Result<Json<DatabaseInfo>, ErrorResponse> {
-    let svc = state.service.clone();
+    let svc = state.require_service().map_err(api_error)?;
     Ok(Json(blocking(move || svc.database_info()).await.map_err(api_error)?))
 }
 
@@ -101,7 +112,7 @@ pub async fn database_info(State(state): State<AppState>) -> Result<Json<Databas
     )
 )]
 pub async fn database_schema(State(state): State<AppState>) -> Result<Json<SchemaDump>, ErrorResponse> {
-    let svc = state.service.clone();
+    let svc = state.require_service().map_err(api_error)?;
     Ok(Json(blocking(move || svc.schema()).await.map_err(api_error)?))
 }
 
@@ -116,7 +127,7 @@ pub async fn database_schema(State(state): State<AppState>) -> Result<Json<Schem
     )
 )]
 pub async fn database_tables(State(state): State<AppState>) -> Result<Json<Vec<TableSummary>>, ErrorResponse> {
-    let svc = state.service.clone();
+    let svc = state.require_service().map_err(api_error)?;
     Ok(Json(blocking(move || svc.tables()).await.map_err(api_error)?))
 }
 
@@ -136,7 +147,7 @@ pub async fn table_schema(
     State(state): State<AppState>,
     Path(table): Path<String>,
 ) -> Result<Json<TableSchema>, ErrorResponse> {
-    let svc = state.service.clone();
+    let svc = state.require_service().map_err(api_error)?;
     Ok(Json(blocking(move || svc.table_schema(&table)).await.map_err(api_error)?))
 }
 
@@ -167,7 +178,7 @@ pub async fn table_records(
         }
         None => false,
     };
-    let svc = state.service.clone();
+    let svc = state.require_service().map_err(api_error)?;
     Ok(Json(
         blocking(move || {
             svc.records(
@@ -196,7 +207,7 @@ pub async fn table_records(
 pub async fn database_relationships(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<Relationship>>, ErrorResponse> {
-    let svc = state.service.clone();
+    let svc = state.require_service().map_err(api_error)?;
     Ok(Json(blocking(move || svc.relationships()).await.map_err(api_error)?))
 }
 
@@ -260,7 +271,7 @@ pub struct TransfersParams {
     )
 )]
 pub async fn domain_accounts(State(state): State<AppState>) -> Result<Json<Vec<Account>>, ErrorResponse> {
-    let svc = state.domain.clone();
+    let svc = state.require_domain().map_err(api_error)?;
     Ok(Json(blocking(move || svc.accounts()).await.map_err(api_error)?))
 }
 
@@ -280,7 +291,7 @@ pub async fn domain_transactions(
     State(state): State<AppState>,
     Query(params): Query<TransactionsParams>,
 ) -> Result<Json<TransactionPage>, ErrorResponse> {
-    let svc = state.domain.clone();
+    let svc = state.require_domain().map_err(api_error)?;
     Ok(Json(
         blocking(move || {
             svc.query_transactions(
@@ -314,7 +325,7 @@ pub async fn domain_transfers(
     State(state): State<AppState>,
     Query(params): Query<TransfersParams>,
 ) -> Result<Json<TransferPage>, ErrorResponse> {
-    let svc = state.domain.clone();
+    let svc = state.require_domain().map_err(api_error)?;
     Ok(Json(
         blocking(move || svc.query_transfers(params.limit, params.offset))
             .await
@@ -333,7 +344,7 @@ pub async fn domain_transfers(
     )
 )]
 pub async fn domain_categories(State(state): State<AppState>) -> Result<Json<Vec<Category>>, ErrorResponse> {
-    let svc = state.domain.clone();
+    let svc = state.require_domain().map_err(api_error)?;
     Ok(Json(blocking(move || svc.categories()).await.map_err(api_error)?))
 }
 
@@ -348,7 +359,7 @@ pub async fn domain_categories(State(state): State<AppState>) -> Result<Json<Vec
     )
 )]
 pub async fn domain_payees(State(state): State<AppState>) -> Result<Json<Vec<Payee>>, ErrorResponse> {
-    let svc = state.domain.clone();
+    let svc = state.require_domain().map_err(api_error)?;
     Ok(Json(blocking(move || svc.payees()).await.map_err(api_error)?))
 }
 
@@ -363,7 +374,7 @@ pub async fn domain_payees(State(state): State<AppState>) -> Result<Json<Vec<Pay
     )
 )]
 pub async fn domain_currencies(State(state): State<AppState>) -> Result<Json<Vec<Currency>>, ErrorResponse> {
-    let svc = state.domain.clone();
+    let svc = state.require_domain().map_err(api_error)?;
     Ok(Json(blocking(move || svc.currencies()).await.map_err(api_error)?))
 }
 
@@ -378,7 +389,7 @@ pub async fn domain_currencies(State(state): State<AppState>) -> Result<Json<Vec
     )
 )]
 pub async fn domain_securities(State(state): State<AppState>) -> Result<Json<Vec<Security>>, ErrorResponse> {
-    let svc = state.domain.clone();
+    let svc = state.require_domain().map_err(api_error)?;
     Ok(Json(blocking(move || svc.securities()).await.map_err(api_error)?))
 }
 
@@ -393,7 +404,7 @@ pub async fn domain_securities(State(state): State<AppState>) -> Result<Json<Vec
     )
 )]
 pub async fn domain_budgets(State(state): State<AppState>) -> Result<Json<Vec<Budget>>, ErrorResponse> {
-    let svc = state.domain.clone();
+    let svc = state.require_domain().map_err(api_error)?;
     Ok(Json(blocking(move || svc.budgets()).await.map_err(api_error)?))
 }
 /// `GET /api/v1/owned/info` — snapshot of the XMoney-owned database (Task 003).
@@ -430,7 +441,7 @@ pub async fn owned_etl(State(state): State<AppState>) -> Result<Json<EtlReport>,
     // The ETL orchestration lives in `xmoney-persistence` (the only crate
     // that sees both adapters); the handler only triggers it. Both
     // adapters are cloneable path-holders, so this is cheap.
-    let source = state.domain.domain().clone();
+    let source = state.require_domain().map_err(api_error)?.domain().clone();
     let owned = state.owned.clone();
     let report = blocking(move || xmoney_persistence::run_etl(&source, &owned))
         .await
@@ -467,6 +478,51 @@ pub async fn owned_accounts(
 ) -> Result<Json<Vec<OwnedAccount>>, ErrorResponse> {
     let owned = state.owned.clone();
     Ok(Json(blocking(move || owned.accounts()).await.map_err(api_error)?))
+}
+
+/// `GET /api/v1/owned/currencies` — every currency with its provenance
+/// and referencing-account count (issue #1): works with **no source**
+/// (the empty first run's currency setup).
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/currencies",
+    tag = "owned",
+    responses(
+        (status = 200, description = "Currencies ordered by name", body = Vec<OwnedCurrency>),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_currencies(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<OwnedCurrency>>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(blocking(move || owned.owned_currencies()).await.map_err(api_error)?))
+}
+
+/// `POST /api/v1/owned/currencies` — creates a currency inside XMoney
+/// (`source_id` stays `NULL`; an ETL re-sync never touches it).
+#[utoipa::path(
+    post,
+    path = "/api/v1/owned/currencies",
+    tag = "owned",
+    request_body = CurrencyInput,
+    responses(
+        (status = 201, description = "The created currency", body = OwnedCurrency),
+        (status = 400, description = "Invalid input (empty name)", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_currency_create(
+    State(state): State<AppState>,
+    Json(input): Json<CurrencyInput>,
+) -> Result<(StatusCode, Json<OwnedCurrency>), ErrorResponse> {
+    let owned = state.owned.clone();
+    let currency = blocking(move || owned.create_currency(&input))
+        .await
+        .map_err(api_error)?;
+    // Log-safe: the handle only, never the name.
+    tracing::info!(currency_id = currency.id, "currency created");
+    Ok((StatusCode::CREATED, Json(currency)))
 }
 
 /// `POST /api/v1/owned/accounts` — creates an account inside XMoney
@@ -680,6 +736,62 @@ pub async fn owned_transaction_status(
         status = transaction.status.as_str(),
         "transaction status changed"
     );
+    Ok(Json(transaction))
+}
+
+/// `POST /api/v1/owned/transactions` — manual entry (issue #1): a
+/// transaction created inside XMoney (`source_id` stays `NULL`, the
+/// status is seeded `uncleared`). Works with **no source**.
+#[utoipa::path(
+    post,
+    path = "/api/v1/owned/transactions",
+    tag = "owned",
+    request_body = TransactionInput,
+    responses(
+        (status = 201, description = "The created transaction", body = OwnedTransaction),
+        (status = 400, description = "Invalid input (unknown account/category/payee, bad date)", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_transaction_create(
+    State(state): State<AppState>,
+    Json(input): Json<TransactionInput>,
+) -> Result<(StatusCode, Json<OwnedTransaction>), ErrorResponse> {
+    let owned = state.owned.clone();
+    let transaction = blocking(move || owned.create_transaction(&input))
+        .await
+        .map_err(api_error)?;
+    // Log-safe: the handle only, never the money.
+    tracing::info!(transaction_id = transaction.id, "transaction created");
+    Ok((StatusCode::CREATED, Json(transaction)))
+}
+
+/// `PATCH /api/v1/owned/transactions/{id}` — replaces the managed
+/// fields of a transaction (full replace; the status keeps its own
+/// endpoint). Works on user-created and migrated rows alike.
+#[utoipa::path(
+    patch,
+    path = "/api/v1/owned/transactions/{id}",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned transaction handle")),
+    request_body = TransactionInput,
+    responses(
+        (status = 200, description = "The updated transaction", body = OwnedTransaction),
+        (status = 400, description = "Invalid input", body = ErrorResponse),
+        (status = 404, description = "Unknown transaction", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_transaction_update(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<TransactionInput>,
+) -> Result<Json<OwnedTransaction>, ErrorResponse> {
+    let owned = state.owned.clone();
+    let transaction = blocking(move || owned.update_transaction(id, &input))
+        .await
+        .map_err(api_error)?;
+    tracing::info!(transaction_id = transaction.id, "transaction updated");
     Ok(Json(transaction))
 }
 

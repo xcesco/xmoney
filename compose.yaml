@@ -1,10 +1,15 @@
 # XMoney — Docker Compose stack.
 #
 # Services:
-#   xmoney-backend   REST API (Axum + rusqlite), source SQLite mounted
-#                    read-only; the XMoney-owned database (Task 003) lives
-#                    on the writable `xmoney-owned` named volume at /owned,
-#                    its backups (Task 014) on `xmoney-backups` at /backups.
+#   xmoney-backend   REST API (Axum + rusqlite), source SQLite: the
+#                    read-only `./data` bind mount (legacy) unless a
+#                    Microsoft Money import has generated one — the
+#                    import output lives on the writable `xmoney-source`
+#                    named volume at /source and takes precedence (issue
+#                    #1); with neither, the API starts empty. The
+#                    XMoney-owned database (Task 003) lives on the
+#                    writable `xmoney-owned` named volume at /owned, its
+#                    backups (Task 014) on `xmoney-backups` at /backups.
 #                    NOT published on the host: reachable only from the
 #                    frontend through the internal `xmoney` network.
 #   xmoney-frontend  Angular SPA served by unprivileged nginx, which also
@@ -26,6 +31,10 @@ services:
       context: .
       dockerfile: docker/backend/Dockerfile
     environment:
+      # Issue #1: the import-generated source wins when present; the
+      # read-only ./data bind below is the legacy fallback; with neither
+      # the API starts empty (import a .mny file from the UI).
+      XMONEY_GENERATED_DB_PATH: ${XMONEY_GENERATED_DB_PATH:-/source/money.sqlite}
       XMONEY_DB_PATH: ${XMONEY_DB_PATH:-/data/money.sqlite}
       XMONEY_OWN_DB_PATH: ${XMONEY_OWN_DB_PATH:-/owned/xmoney.sqlite}
       XMONEY_PORT: "8080"
@@ -39,6 +48,7 @@ services:
       XMONEY_BACKUP_KEEP: ${XMONEY_BACKUP_KEEP:-10}
     volumes:
       - ./data:/data:ro
+      - xmoney-source:/source
       - xmoney-owned:/owned
       - xmoney-backups:/backups
     expose:
@@ -97,5 +107,6 @@ networks:
 
 volumes:
   xmone-playwright-cache:
+  xmoney-source:
   xmoney-owned:
   xmoney-backups:

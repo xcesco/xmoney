@@ -52,6 +52,10 @@ pub fn build_router(state: AppState) -> Router {
         // non-destructive close/reopen.
         .route("/owned/accounts", get(handlers::owned_accounts))
         .route("/owned/accounts", post(handlers::owned_account_create))
+        // Currencies (issue #1, empty first run): the currency setup
+        // works with no source at all.
+        .route("/owned/currencies", get(handlers::owned_currencies))
+        .route("/owned/currencies", post(handlers::owned_currency_create))
         .route(
             "/owned/accounts/{id}",
             patch(handlers::owned_account_update),
@@ -67,6 +71,12 @@ pub fn build_router(state: AppState) -> Router {
         // Transaction register (Task 007): filtered/paged owned ledger,
         // clearing status, splits and the filter dropdowns.
         .route("/owned/transactions", get(handlers::owned_transactions))
+        // Manual entry (issue #1): create/edit transactions.
+        .route("/owned/transactions", post(handlers::owned_transaction_create))
+        .route(
+            "/owned/transactions/{id}",
+            patch(handlers::owned_transaction_update),
+        )
         .route(
             "/owned/transactions/{id}/status",
             patch(handlers::owned_transaction_status),

@@ -25,13 +25,14 @@ use xmoney_core::owned::{
     AccountInput, AccountKind, add_months, AnnualReport, BudgetInput, BudgetItemInput,
     BudgetVariance, BudgetVarianceItem, CashFlowProjection, CategoryInput, OccurrenceInput,
     OccurrenceQuery, OccurrenceStatus, OwnedAccess, OwnedAccount, OwnedBudget, OwnedBudgetItem,
-    OwnedCategory, OwnedInfo, OwnedInvestmentTransaction, OwnedMigrationInfo, OwnedOccurrence,
-    OwnedPayee, OwnedPosition, OwnedPriceObservation, OwnedRecurrence, OwnedSecurity,
-    OwnedTableInfo, OwnedTransaction, OwnedTransactionPage, OwnedTransactionQuery,
-    OwnedTransferLink, PayeeInput, PortfolioGroup, PortfolioItem, PortfolioQuery,
-    PortfolioValuation, PositionInput, PriceObservationInput, PriceObservationQuery, QuoteStatus,
-    ProjectionItem, ProjectionQuery, RecurrenceFrequency, RecurrenceInput, SecurityQuote,
-    SicMapping, SplitInput, STALE_QUOTE_DAYS, TransactionSplit, TransactionStatus,
+    OwnedCategory, OwnedCurrency, OwnedInfo, OwnedInvestmentTransaction, OwnedMigrationInfo,
+    OwnedOccurrence, OwnedPayee, OwnedPosition, OwnedPriceObservation, OwnedRecurrence,
+    OwnedSecurity, OwnedTableInfo, OwnedTransaction, OwnedTransactionPage,
+    OwnedTransactionQuery, OwnedTransferLink, PayeeInput, PortfolioGroup, PortfolioItem,
+    PortfolioQuery, PortfolioValuation, PositionInput, PriceObservationInput,
+    PriceObservationQuery, QuoteStatus, ProjectionItem, ProjectionQuery, RecurrenceFrequency,
+    RecurrenceInput, SecurityQuote, SicMapping, SplitInput, STALE_QUOTE_DAYS, CurrencyInput,
+    TransactionInput, TransactionSplit, TransactionStatus,
 };
 use xmoney_core::domain::Amount;
 use xmoney_core::repository::normalise_date;
@@ -140,6 +141,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 8,
         name: "0008_investments",
         sql: include_str!("migrations/0008_investments.sql"),
+    },
+    Migration {
+        version: 9,
+        name: "0009_currencies_write",
+        sql: include_str!("migrations/0009_currencies_write.sql"),
     },
 ];
 
@@ -324,18 +330,57 @@ impl OwnedAccess for OwnedDatabase {
         Ok(out)
     }
 
+    fn owned_currencies(&self) -> Result<Vec<OwnedCurrency>> {
+        let conn = self.connect()?;
+        let mut stmt = conn.prepare(CURRENCIES_SELECT).map_err(map_err)?;
+        let rows = stmt
+            .query_map([], |row| currency_from_row(row))
+            .map_err(map_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(map_err)?);
+        }
+        Ok(out)
+    }
+
+    fn create_currency(&self, input: &CurrencyInput) -> Result<OwnedCurrency> {
+        let conn = self.connect()?;
+        let name = input.name.trim();
+        if name.is_empty() {
+            return Err(Error::InvalidParameter("currency name is empty".into()));
+        }
+        conn.execute(
+            "INSERT INTO currencies (id, source_id, name, iso_code, symbol) \
+             VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM currencies), NULL, \
+               ?1, ?2, ?3)",
+            params![
+                name,
+                optional_trim(input.iso_code.as_deref()),
+                optional_trim(input.symbol.as_deref())
+            ],
+        )
+        .map_err(map_err)?;
+        let id: i64 = conn
+            .query_row("SELECT MAX(id) FROM currencies", [], |r| r.get(0))
+            .map_err(map_err)?;
+        fetch_currency(&conn, id)
+    }
+
     fn create_account(&self, input: &AccountInput) -> Result<OwnedAccount> {
         let conn = self.connect()?;
         validate_input(&conn, input)?;
         // The currency is addressed by its **source handle** (the same
-        // identity the ETL and the domain use) and stored as the owned
-        // `currencies.id` through the same subquery the ETL uses.
+        // identity the ETL and the domain use) or by the owned
+        // `currencies.id` (the only way to reference an XMoney-created
+        // currency, issue #1); the handle wins a tie. Stored as the
+        // owned `currencies.id`.
         conn.execute(
             "INSERT INTO accounts \
                (id, source_id, name, currency_id, account_kind, institution, \
                 icon_id, icon_color) \
              VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM accounts), NULL, ?1, \
-               (SELECT id FROM currencies WHERE source_id = ?2), ?3, ?4, \
+               (SELECT id FROM currencies WHERE source_id = ?2 OR id = ?2 \
+                 ORDER BY (source_id = ?2) DESC LIMIT 1), ?3, ?4, \
                ?5, ?6)",
             params![
                 input.name.trim(),
@@ -360,7 +405,9 @@ impl OwnedAccess for OwnedDatabase {
         conn.execute(
             "UPDATE accounts
                 SET name = ?1,
-                    currency_id = (SELECT id FROM currencies WHERE source_id = ?2),
+                    currency_id = (SELECT id FROM currencies
+                                    WHERE source_id = ?2 OR id = ?2
+                                    ORDER BY (source_id = ?2) DESC LIMIT 1),
                     account_kind = ?3, institution = ?4,
                     icon_id = ?5, icon_color = ?6
               WHERE id = ?7",
@@ -663,6 +710,60 @@ impl OwnedAccess for OwnedDatabase {
         conn.execute(
             "UPDATE transactions SET status = ? WHERE id = ?",
             params![status.as_str(), id],
+        )
+        .map_err(map_err)?;
+        fetch_owned_transaction(&conn, id)
+    }
+
+    fn create_transaction(&self, input: &TransactionInput) -> Result<OwnedTransaction> {
+        let conn = self.connect()?;
+        let date = validate_transaction_input(&conn, input)?;
+        // Manual entry (issue #1): `source_id` stays NULL and `status`
+        // is omitted so the DEFAULT 'uncleared' seeds it — the same
+        // policy the occurrence recording and the ETL use.
+        conn.execute(
+            "INSERT INTO transactions \
+               (id, source_id, account_id, category_id, payee_id, date, \
+                amount_minor, vat_minor, memo, security_id, \
+                original_currency_id, original_amount_minor) \
+             VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM transactions), \
+               NULL, ?1, ?2, ?3, ?4, ?5, NULL, ?6, NULL, NULL, NULL)",
+            params![
+                input.account_id,
+                input.category_id,
+                input.payee_id,
+                date,
+                input.amount.minor_units(),
+                optional_trim(input.memo.as_deref())
+            ],
+        )
+        .map_err(map_err)?;
+        let txn_id: i64 = conn
+            .query_row("SELECT MAX(id) FROM transactions", [], |r| r.get(0))
+            .map_err(map_err)?;
+        fetch_owned_transaction(&conn, txn_id)
+    }
+
+    fn update_transaction(&self, id: i64, input: &TransactionInput) -> Result<OwnedTransaction> {
+        let conn = self.connect()?;
+        require_transaction(&conn, id)?;
+        let date = validate_transaction_input(&conn, input)?;
+        // Full replace of the managed fields; `status` is not managed
+        // here (it has its own endpoint, Task 007).
+        conn.execute(
+            "UPDATE transactions \
+                SET account_id = ?1, category_id = ?2, payee_id = ?3, \
+                    date = ?4, amount_minor = ?5, memo = ?6 \
+              WHERE id = ?7",
+            params![
+                input.account_id,
+                input.category_id,
+                input.payee_id,
+                date,
+                input.amount.minor_units(),
+                optional_trim(input.memo.as_deref()),
+                id
+            ],
         )
         .map_err(map_err)?;
         fetch_owned_transaction(&conn, id)
@@ -2003,11 +2104,11 @@ fn months_spanned(start: &str, end: &str) -> i64 {
 const ACCOUNTS_SELECT: &str = "SELECT a.id, a.source_id, a.name, c.source_id, c.iso_code, \
        a.account_kind, a.institution, a.icon_id, a.icon_color, \
        a.closed, a.closed_on, \
-       COALESCE(SUM(t.amount_minor), 0), COUNT(t.id) \
+       COALESCE(SUM(t.amount_minor), 0), COUNT(t.id), c.id \
   FROM accounts a \
   LEFT JOIN currencies c ON c.id = a.currency_id \
   LEFT JOIN transactions t ON t.account_id = a.id \
-  GROUP BY a.id, a.source_id, a.name, c.source_id, c.iso_code, \
+  GROUP BY a.id, a.source_id, a.name, c.source_id, c.iso_code, c.id, \
            a.account_kind, a.institution, a.icon_id, a.icon_color, \
            a.closed, a.closed_on \
   ORDER BY a.name COLLATE NOCASE, a.id";
@@ -2037,6 +2138,7 @@ fn account_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OwnedAccount> {
         closed_on: row.get(10)?,
         balance: Amount(row.get(11)?),
         transactions: row.get(12)?,
+        currency_owned_id: row.get(13)?,
     })
 }
 
@@ -2621,21 +2723,82 @@ fn validate_input(conn: &Connection, input: &AccountInput) -> Result<()> {
     if input.name.trim().is_empty() {
         return Err(Error::InvalidParameter("account name is empty".into()));
     }
-    if let Some(handle) = input.currency_id {
+    if let Some(value) = input.currency_id {
         let known: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM currencies WHERE source_id = ?",
-                params![handle],
+                "SELECT COUNT(*) FROM currencies WHERE source_id = ? OR id = ?",
+                params![value, value],
                 |r| r.get(0),
             )
             .map_err(map_err)?;
         if known == 0 {
             return Err(Error::InvalidParameter(format!(
-                "unknown currency {handle}"
+                "unknown currency {value}"
             )));
         }
     }
     Ok(())
+}
+
+/// Trims an optional free-text field; blank becomes `NULL` (never
+/// stored as an empty string — same policy as the dates).
+fn optional_trim(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// The owned currencies read model (issue #1): provenance `source_id`
+/// and the referencing-account count travel with the row, exactly like
+/// the categories'/payees' referencing counts.
+const CURRENCIES_SELECT: &str = "SELECT c.id, c.source_id, c.name, c.iso_code, c.symbol, \
+       (SELECT COUNT(*) FROM accounts a WHERE a.currency_id = c.id) \
+  FROM currencies c ORDER BY c.name COLLATE NOCASE, c.id";
+
+fn currency_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OwnedCurrency> {
+    Ok(OwnedCurrency {
+        id: row.get(0)?,
+        source_id: row.get(1)?,
+        name: row.get(2)?,
+        iso_code: row.get(3)?,
+        symbol: row.get(4)?,
+        account_count: row.get(5)?,
+    })
+}
+
+fn fetch_currency(conn: &Connection, id: i64) -> Result<OwnedCurrency> {
+    let sql = format!("SELECT * FROM ({CURRENCIES_SELECT}) WHERE id = ?");
+    conn.query_row(&sql, params![id], |row| currency_from_row(row))
+        .map_err(map_err)
+}
+
+/// Validates a manual transaction entry (issue #1) and returns the
+/// normalised date. Unknown account/category/payee handles are
+/// rejected; the date goes through the shared ISO validator.
+fn validate_transaction_input(
+    conn: &Connection,
+    input: &TransactionInput,
+) -> Result<Option<String>> {
+    require_account_ref(conn, input.account_id)?;
+    for (label, table, id) in [
+        ("category", "categories", input.category_id),
+        ("payee", "payees", input.payee_id),
+    ] {
+        if let Some(id) = id {
+            let known: i64 = conn
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM {table} WHERE id = ?"),
+                    params![id],
+                    |r| r.get(0),
+                )
+                .map_err(map_err)?;
+            if known == 0 {
+                return Err(Error::InvalidParameter(format!("unknown {label} {id}")));
+            }
+        }
+    }
+    normalise_date(input.date.clone(), "date")
 }
 
 #[cfg(test)]
@@ -2687,8 +2850,8 @@ mod tests {
         assert!(path.exists(), "database file must be created");
         assert_eq!(owned.path(), path);
         let info = owned.info().expect("info");
-        assert_eq!(info.schema_version, 8);
-        assert_eq!(info.migrations.len(), 8);
+        assert_eq!(info.schema_version, 9);
+        assert_eq!(info.migrations.len(), 9);
         assert_eq!(info.migrations[0].name, "0001_init");
         assert_eq!(info.migrations[1].name, "0002_accounts_write");
         assert_eq!(info.migrations[2].name, "0003_transaction_status");
@@ -2697,6 +2860,7 @@ mod tests {
         assert_eq!(info.migrations[5].name, "0006_recurrences");
         assert_eq!(info.migrations[6].name, "0007_budgets_write");
         assert_eq!(info.migrations[7].name, "0008_investments");
+        assert_eq!(info.migrations[8].name, "0009_currencies_write");
         let names: Vec<&str> = info.tables.iter().map(|t| t.name.as_str()).collect();
         for expected in [
             "accounts",
@@ -2731,8 +2895,8 @@ mod tests {
         drop(first);
         let second = OwnedDatabase::open(&path).expect("second open");
         let info = second.info().expect("info");
-        assert_eq!(info.schema_version, 8);
-        assert_eq!(info.migrations.len(), 8, "migrations must not re-apply");
+        assert_eq!(info.schema_version, 9);
+        assert_eq!(info.migrations.len(), 9, "migrations must not re-apply");
         assert_eq!(info.migrations[0].applied_at, applied);
         cleanup(&path);
     }
@@ -2959,7 +3123,7 @@ mod tests {
         assert_eq!(count("transactions"), 2);
         assert_eq!(count("transfers"), 1);
         assert_eq!(count("transaction_splits"), 0);
-        assert_eq!(count("schema_migrations"), 8);
+        assert_eq!(count("schema_migrations"), 9);
         cleanup(&path);
     }
 
@@ -3407,7 +3571,7 @@ mod tests {
         // fail on the FK, and the row (with its balance) must survive.
         let owned = OwnedDatabase::open(&path).expect("0002 over populated v1");
         let info = owned.info().expect("info");
-        assert_eq!(info.schema_version, 8, "0002…0008 all apply");
+        assert_eq!(info.schema_version, 9, "0002…0009 all apply");
         let accounts = owned.accounts().expect("accounts");
         assert_eq!(accounts.len(), 1);
         assert_eq!(accounts[0].name, "Conto test");
@@ -3462,7 +3626,7 @@ mod tests {
 
         let owned = OwnedDatabase::open(&path).expect("0007 over populated v6");
         let info = owned.info().expect("info");
-        assert_eq!(info.schema_version, 8);
+        assert_eq!(info.schema_version, 9);
         let budgets = owned.budgets().expect("budgets");
         assert_eq!(budgets.len(), 1, "the seeded budget survived");
         assert_eq!(budgets[0].name.as_deref(), Some("Vecchio budget"));
@@ -3747,6 +3911,151 @@ mod tests {
                 },
             ]
         );
+        cleanup(&path);
+    }
+
+    /// Issue #1 (empty first run): the currency setup half and the
+    /// manual transaction entry work on a database with **no source**
+    /// — XMoney-created rows carry `source_id IS NULL`, the currency
+    /// resolution accepts owned ids, and the register write path
+    /// validates like every other input.
+    #[test]
+    fn currency_write_path_and_manual_transactions() {
+        let path = temp_path("currency-setup");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        let db = &owned;
+
+        // Fresh database: no currencies at all.
+        assert!(db.owned_currencies().expect("currencies").is_empty());
+
+        // Create trims the name; blank → invalid_parameter.
+        let euro = db
+            .create_currency(&CurrencyInput {
+                name: "  Euro  ".into(),
+                iso_code: Some(" EUR ".into()),
+                symbol: Some("".into()),
+            })
+            .expect("create currency");
+        assert_eq!(euro.name, "Euro");
+        assert_eq!(euro.iso_code.as_deref(), Some("EUR"));
+        assert_eq!(euro.symbol, None, "blank symbol stores as NULL");
+        assert_eq!(euro.source_id, None);
+        assert_eq!(euro.account_count, 0);
+        assert!(matches!(
+            db.create_currency(&CurrencyInput {
+                name: "   ".into(),
+                iso_code: None,
+                symbol: None
+            }),
+            Err(Error::InvalidParameter(_))
+        ));
+
+        // An account may reference the XMoney-created currency by its
+        // owned id — the only way to reach a `source_id IS NULL` row.
+        let account = db
+            .create_account(&AccountInput {
+                name: "Conto vuoto".into(),
+                currency_id: Some(euro.id),
+                account_kind: AccountKind::Bank,
+                institution: None,
+                icon_id: None,
+                icon_color: None,
+            })
+            .expect("create account");
+        assert_eq!(
+            account.currency_owned_id,
+            Some(euro.id),
+            "the write vocabulary reaches XMoney-created currencies"
+        );
+        assert_eq!(
+            account.currency_id, None,
+            "a user-created currency has no source handle"
+        );
+
+        // The usage count travels with the read model.
+        let currencies = db.owned_currencies().expect("currencies");
+        assert_eq!(currencies.len(), 1);
+        assert_eq!(currencies[0].account_count, 1);
+
+        // Manual transaction: NULL provenance, status seeded.
+        let tx = db
+            .create_transaction(&TransactionInput {
+                account_id: account.id,
+                category_id: None,
+                payee_id: None,
+                date: Some("2026-01-15".into()),
+                amount: Amount::from_currency_units(-12.5),
+                memo: Some("spesa test".into()),
+            })
+            .expect("create transaction");
+        assert_eq!(tx.source_id, None);
+        assert_eq!(tx.status, TransactionStatus::Uncleared);
+        assert_eq!(tx.amount, Amount::from_currency_units(-12.5));
+
+        // Full-replace edit: status untouched.
+        db.set_transaction_status(tx.id, TransactionStatus::Cleared)
+            .expect("status");
+        let edited = db
+            .update_transaction(
+                tx.id,
+                &TransactionInput {
+                    account_id: account.id,
+                    category_id: None,
+                    payee_id: None,
+                    date: Some("2026-02-20".into()),
+                    amount: Amount::from_currency_units(30.25),
+                    memo: None,
+                },
+            )
+            .expect("update");
+        assert_eq!(edited.date.as_deref(), Some("2026-02-20"));
+        assert_eq!(edited.amount, Amount::from_currency_units(30.25));
+        assert_eq!(edited.memo, None);
+        assert_eq!(edited.status, TransactionStatus::Cleared);
+
+        // Validation: unknown account, bad date, unknown transaction.
+        assert!(matches!(
+            db.create_transaction(&TransactionInput {
+                account_id: 999,
+                category_id: None,
+                payee_id: None,
+                date: None,
+                amount: Amount::from_currency_units(1.0),
+                memo: None
+            }),
+            Err(Error::InvalidParameter(_))
+        ));
+        assert!(matches!(
+            db.create_transaction(&TransactionInput {
+                account_id: account.id,
+                category_id: None,
+                payee_id: None,
+                date: Some("2026-13-01".into()),
+                amount: Amount::from_currency_units(1.0),
+                memo: None
+            }),
+            Err(Error::InvalidParameter(_))
+        ));
+        assert!(matches!(
+            db.update_transaction(
+                404,
+                &TransactionInput {
+                    account_id: account.id,
+                    category_id: None,
+                    payee_id: None,
+                    date: None,
+                    amount: Amount::from_currency_units(1.0),
+                    memo: None
+                }
+            ),
+            Err(Error::NotFound(_))
+        ));
+
+        // The computed balance follows the ledger.
+        let fetched = db.accounts().expect("accounts");
+        assert_eq!(fetched[0].balance, Amount::from_currency_units(30.25));
+        assert_eq!(fetched[0].transactions, 1);
+
         cleanup(&path);
     }
 }

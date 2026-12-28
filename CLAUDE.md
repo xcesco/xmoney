@@ -686,11 +686,35 @@ machine/session specifics learned while building Tasks 001–003.
   `XMONEY_BACKUP_KEEP` passthrough. A fresh named volume inherits
   the image's directory ownership — no sudo on the Jetson.
 
+## Backend pitfalls (issue #1 — empty first run)
+
+- The source SQLite is now **optional**: `AppState.service/domain` are
+  `Option`, the `require_service()`/`require_domain()` helpers answer
+  `Error::SourceMissing` → code `source_missing` → **409**; `/health`
+  stays `ok` with a `source: absent` check. Source resolution in
+  `main.rs`: `XMONEY_GENERATED_DB_PATH` (`/source/money.sqlite`, the
+  `xmoney-source` named volume — import output) wins, then the legacy
+  `XMONEY_DB_PATH` (`./data` bind), then absent (no exit(1)).
+- Migration `0009_currencies_write` (schema version **9**): `currencies`
+  rebuilds with nullable `source_id`. `OwnedAccount` exposes **two**
+  currency identities — `currency_id` (the source handle, Task 006
+  round trip) and `currency_owned_id` (owned `currencies.id`, the
+  writable vocabulary for XMoney-created currencies).
+  `AccountInput.currency_id` resolves owned id **or** handle (handle
+  wins ties); the ETL assigns autoincrement ids, so in the real DB
+  owned id == `hcrnc` (handles 1..N) but not in the fixture.
+- `TransactionInput`/`CurrencyInput` Option fields are
+  `#[serde(default)]` — without them a partial body 422s (axum Json
+  rejection) instead of reaching the handler's 400.
+- The api tests build a sourceless router with `sourceless_app(tag)`
+  (fresh owned DB at a `process::id()` path, `service/domain: None`);
+  `fresh_app(tag)` keeps its own tag — same race family as Task 006.
+
 ## Git
 
-- Repo root was `git init`-ed during Task 001 (branch `main`); commits
-  exist for every completed task (001–011, 015, 016) and the
-  functional coverage matrix. **No remote** — do not push without asking.
+- Branch `master`; remote `origin` = `git@github.com:xcesco/xmoney.git`
+  (history re-imported at `a28d71e` — the old per-task commits are not
+  in this history). Push is authorized by the issues #1–#2 work order.
 - Commit trailer: `Co-Authored-By: Claude Code <noreply@anthropic.com>`.
 
 ## Task status

@@ -67,8 +67,8 @@ fn test_app_with_backup(owned: OwnedDatabase, dir: PathBuf, keep: usize) -> axum
     let service = Arc::new(DatabaseService::new_shared(shared.clone(), shared));
     let domain = DomainService::new(db);
     build_router(AppState {
-        service,
-        domain,
+        service: Some(service),
+        domain: Some(domain),
         owned,
         auth: None,
         backup: BackupConfig { dir, keep },
@@ -523,9 +523,9 @@ async fn domain_master_data_endpoints() {
 async fn owned_info_endpoint() {
     let (status, body) = get(test_app(), "/api/v1/owned/info").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["schema_version"], 8);
+    assert_eq!(body["schema_version"], 9);
     let migrations = body["migrations"].as_array().unwrap();
-    assert_eq!(migrations.len(), 8);
+    assert_eq!(migrations.len(), 9);
     assert_eq!(migrations[0]["name"], "0001_init");
     assert_eq!(migrations[1]["name"], "0002_accounts_write");
     assert_eq!(migrations[2]["name"], "0003_transaction_status");
@@ -1925,8 +1925,8 @@ fn auth_app(tag: &str, password: &str) -> axum::Router {
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "owned".to_string());
     build_router(AppState {
-        service,
-        domain,
+        service: Some(service),
+        domain: Some(domain),
         owned,
         auth: Some(xmoney_api::AuthConfig {
             password: password.to_string(),
@@ -2184,4 +2184,209 @@ async fn owned_backups_prune_oldest() {
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", owned_path.display()));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Empty first run (issue #1): the source is optional — health stays ok,
+// source-bound views fail with `source_missing` (409), the currency
+// setup and the manual transaction entry work with no source at all.
+// ---------------------------------------------------------------------------
+
+/// An app with **no source**: a fresh owned database and no
+/// `DatabaseService`/`DomainService` (the empty-first-run bootstrap).
+fn sourceless_app(tag: &str) -> axum::Router {
+    let path = std::env::temp_dir().join(format!(
+        "xmoney-api-empty-{}-{}.sqlite",
+        tag,
+        std::process::id()
+    ));
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+    let owned = OwnedDatabase::open(&path).expect("owned database must open");
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "owned".to_string());
+    build_router(AppState {
+        service: None,
+        domain: None,
+        owned,
+        auth: None,
+        backup: BackupConfig {
+            dir: std::env::temp_dir().join(format!("{stem}-backups")),
+            keep: xmoney_api::backup::DEFAULT_KEEP,
+        },
+    })
+}
+
+#[tokio::test]
+async fn empty_first_run_health_and_source_gates() {
+    let app = sourceless_app("gates");
+
+    // Health stays ok: the absence is reported explicitly, not failed.
+    let (status, body) = get(app.clone(), "/api/v1/health").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["status"], "ok");
+    let checks = body["checks"].as_array().expect("checks");
+    let source = checks
+        .iter()
+        .find(|c| c["name"] == "source")
+        .expect("source check");
+    assert_eq!(source["ok"], true);
+    assert!(source["detail"].as_str().unwrap().contains("absent"));
+
+    // Source-bound views answer 409 with the stable code.
+    for uri in [
+        "/api/v1/database/info",
+        "/api/v1/database/tables",
+        "/api/v1/domain/accounts",
+        "/api/v1/domain/currencies",
+    ] {
+        let (status, body) = get(app.clone(), uri).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{uri}");
+        assert_eq!(body["error"]["code"], "source_missing", "{uri}");
+    }
+
+    // The ETL has no source to read from.
+    let (status, body) = post(app.clone(), "/api/v1/owned/etl").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"]["code"], "source_missing");
+
+    // Owned-only endpoints keep working on the empty database.
+    let (status, _) = get(app.clone(), "/api/v1/owned/info").await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = get(app, "/api/v1/owned/accounts").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn currency_setup_and_manual_entry_without_source() {
+    let app = sourceless_app("entry");
+
+    // Currency setup works with no source: trimmed name, NULL provenance.
+    let (status, body) = post_json(
+        app.clone(),
+        "/api/v1/owned/currencies",
+        serde_json::json!({ "name": "  Euro  ", "iso_code": "EUR", "symbol": "€" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["source_id"], serde_json::Value::Null);
+    assert_eq!(body["name"], "Euro");
+    let currency_id = body["id"].as_i64().unwrap();
+
+    // Blank name → 400 invalid_parameter.
+    let (status, body) = post_json(
+        app.clone(),
+        "/api/v1/owned/currencies",
+        serde_json::json!({ "name": "   " }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_parameter");
+
+    // An account may reference the XMoney-created currency by its
+    // owned id (the only way to reach a `source_id IS NULL` row).
+    let (status, body) = post_json(
+        app.clone(),
+        "/api/v1/owned/accounts",
+        serde_json::json!({
+            "name": "Conto vuoto",
+            "currency_id": currency_id,
+            "account_kind": "bank"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let account_id = body["id"].as_i64().unwrap();
+
+    // The currency list reports the usage count.
+    let (_, body) = get(app.clone(), "/api/v1/owned/currencies").await;
+    let currencies = body.as_array().unwrap();
+    assert_eq!(currencies.len(), 1);
+    assert_eq!(currencies[0]["account_count"], 1);
+
+    // Manual transaction entry: NULL provenance, seeded status, the
+    // amount round-trips in currency units.
+    let (status, body) = post_json(
+        app.clone(),
+        "/api/v1/owned/transactions",
+        serde_json::json!({
+            "account_id": account_id,
+            "date": "2026-01-15",
+            "amount": -12.5,
+            "memo": "spesa test"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["source_id"], serde_json::Value::Null);
+    assert_eq!(body["status"], "uncleared");
+    assert_eq!(body["amount"], -12.5);
+    let tx_id = body["id"].as_i64().unwrap();
+
+    // The register sees it.
+    let (_, body) = get(app.clone(), "/api/v1/owned/transactions").await;
+    assert_eq!(body["total"], 1);
+
+    // Status first, then a full-replace edit: the status survives.
+    let (status, _) = send_json(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/owned/transactions/{tx_id}/status"),
+        serde_json::json!({ "status": "cleared" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = send_json(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/owned/transactions/{tx_id}"),
+        serde_json::json!({
+            "account_id": account_id,
+            "date": "2026-02-20",
+            "amount": 30.25,
+            "memo": null
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["date"], "2026-02-20");
+    assert_eq!(body["amount"], 30.25);
+    assert_eq!(body["memo"], serde_json::Value::Null);
+    assert_eq!(body["status"], "cleared", "the edit never touches status");
+
+    // Invalid inputs: unknown account, bad date, unknown transaction.
+    let (status, body) = post_json(
+        app.clone(),
+        "/api/v1/owned/transactions",
+        serde_json::json!({ "account_id": 999, "amount": 1.0 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_parameter");
+    let (status, body) = post_json(
+        app.clone(),
+        "/api/v1/owned/transactions",
+        serde_json::json!({ "account_id": account_id, "date": "2026-13-01", "amount": 1.0 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_parameter");
+    let (status, body) = send_json(
+        app.clone(),
+        "PATCH",
+        "/api/v1/owned/transactions/404",
+        serde_json::json!({ "account_id": account_id, "amount": 1.0 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"]["code"], "not_found");
+
+    // The computed balance follows the ledger (30.25 after the edit).
+    let (_, body) = get(app, "/api/v1/owned/accounts").await;
+    assert_eq!(body[0]["balance"], 30.25);
+    assert_eq!(body[0]["transactions"], 1);
 }

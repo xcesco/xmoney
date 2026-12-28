@@ -2,7 +2,12 @@
 //!
 //! Configuration (environment variables):
 //! - `XMONEY_DB_PATH` — path of the source SQLite database
-//!   (default `/data/money.sqlite`, read-only mount);
+//!   (default `/data/money.sqlite`, read-only mount); **optional** —
+//!   issue #1's empty first run boots with no source at all;
+//! - `XMONEY_GENERATED_DB_PATH` — path of the source database the
+//!   Money import generates (default `/source/money.sqlite`, a named
+//!   volume); when the file exists it takes precedence over the legacy
+//!   `XMONEY_DB_PATH` mount;
 //! - `XMONEY_OWN_DB_PATH` — path of the XMoney-owned database
 //!   (default `/owned/xmoney.sqlite`, writable volume; migrations are
 //!   applied when it is opened);
@@ -35,28 +40,68 @@ async fn main() {
         )
         .init();
 
-    let db_path =
+    let legacy_path =
         std::env::var("XMONEY_DB_PATH").unwrap_or_else(|_| "/data/money.sqlite".to_string());
+    let generated_path = std::env::var("XMONEY_GENERATED_DB_PATH")
+        .unwrap_or_else(|_| "/source/money.sqlite".to_string());
     let port: u16 = std::env::var("XMONEY_PORT")
         .ok()
         .and_then(|p| p.parse().ok())
         .unwrap_or(8080);
 
-    let db = match SqliteDatabase::new(&db_path) {
-        Ok(db) => db,
-        Err(e) => {
-            tracing::error!(path = %db_path, error = %e, "cannot open database");
-            std::process::exit(1);
+    // Issue #1's empty first run: the source is **optional**. The
+    // generated source (written by the Money import into its own named
+    // volume) wins when present; the legacy read-only mount is the
+    // fallback; when neither file exists the API serves the owned
+    // database alone until an import happens.
+    let source: Option<SqliteDatabase> = {
+        let candidates = [
+            (generated_path.as_str(), "generated"),
+            (legacy_path.as_str(), "legacy"),
+        ];
+        let mut resolved = None;
+        for (path, kind) in candidates {
+            if !std::path::Path::new(path).exists() {
+                continue;
+            }
+            match SqliteDatabase::new(path) {
+                Ok(db) => {
+                    resolved = Some(db);
+                    tracing::info!(path, kind, "source database ready");
+                    break;
+                }
+                Err(e) => {
+                    // Present but unreadable: a configured source that
+                    // is broken stays a visible failure.
+                    tracing::error!(path, kind, error = %e, "cannot open source database");
+                    std::process::exit(1);
+                }
+            }
         }
+        if resolved.is_none() {
+            tracing::warn!(
+                generated = %generated_path,
+                legacy = %legacy_path,
+                "no source database — starting empty (import a .mny file)"
+            );
+        }
+        resolved
     };
-    let wal = db.wal_state();
-    if wal.wal || wal.shm {
-        tracing::warn!(path = %db_path, wal = wal.wal, shm = wal.shm, "WAL sidecar files present");
-    }
 
-    let shared = Arc::new(db.clone());
-    let service = Arc::new(DatabaseService::new_shared(shared.clone(), shared));
-    let domain = DomainService::new(db);
+    let (service, domain) = match &source {
+        Some(db) => {
+            let wal = db.wal_state();
+            if wal.wal || wal.shm {
+                tracing::warn!(wal = wal.wal, shm = wal.shm, "WAL sidecar files present");
+            }
+            let shared = Arc::new(db.clone());
+            (
+                Some(Arc::new(DatabaseService::new_shared(shared.clone(), shared))),
+                Some(DomainService::new(db.clone())),
+            )
+        }
+        None => (None, None),
+    };
 
     let own_path = std::env::var("XMONEY_OWN_DB_PATH")
         .unwrap_or_else(|_| "/owned/xmoney.sqlite".to_string());
@@ -83,6 +128,7 @@ async fn main() {
         tracing::info!("password gate enabled (XMONEY_AUTH_PASSWORD set)");
     }
     let backup = xmoney_api::BackupConfig::from_env();
+    let source_present = service.is_some();
     let app = xmoney_api::build_router(AppState {
         service,
         domain,
@@ -98,7 +144,7 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    tracing::info!(path = %db_path, port, "xmoney-api listening");
+    tracing::info!(source = source_present, port, "xmoney-api listening");
 
     axum::serve(listener, app)
         .with_graceful_shutdown(async {

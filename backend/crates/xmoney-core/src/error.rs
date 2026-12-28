@@ -24,6 +24,11 @@ pub enum Error {
     Conflict(String),
     /// Any other infrastructure failure (rusqlite, I/O, ...).
     Database(String),
+    /// No Microsoft Money source is available (issue #1's empty first
+    /// run): a source-bound view or operation was requested while the
+    /// source database is absent. Maps to HTTP 409 — the state is
+    /// resolvable by importing a `.mny` file.
+    SourceMissing(String),
 }
 
 impl Error {
@@ -37,6 +42,7 @@ impl Error {
             Error::NotFound(_) => "not_found",
             Error::Conflict(_) => "in_use",
             Error::Database(_) => "database_error",
+            Error::SourceMissing(_) => "source_missing",
         }
     }
 }
@@ -51,6 +57,7 @@ impl fmt::Display for Error {
             Error::NotFound(m) => write!(f, "not found: {m}"),
             Error::Conflict(m) => write!(f, "in use: {m}"),
             Error::Database(m) => write!(f, "database error: {m}"),
+            Error::SourceMissing(m) => write!(f, "no Money source available: {m}"),
         }
     }
 }

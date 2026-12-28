@@ -921,3 +921,61 @@ warning line.
   honest tool. Two backups inside the same second share one name
   (the second overwrites the first): accepted, the API is
   human-driven.
+
+
+## ADR-026 — Money import: packaged Jackcess helper + private JRE + Rust conversion; optional source (issue #1)
+
+- **Status**: accepted (2026-12-28, issue #1)
+- **Context**: issue #1 must import legacy Microsoft Money `.mny`
+  files (Jet/MSISAM, optionally password-protected) starting from an
+  empty ledger, on the Docker stack (linux/arm64) and later on
+  Windows without manual Java/Python installs. The existing pipeline
+  is developer-only: `tools/DumpMoney.java` (Jackcess) +
+  `tools/load_sqlite.py`. Two pure-Rust readers were probed
+  empirically against `papa.mny` (Jet-4 geometry with the MSISAM
+  product string): `jetdb` 0.4.0 rejects the signature
+  (`Format(InvalidSignature)`) and `datacraft-jet` 0.2.6 rejects the
+  product string (`Corrupt { unknown product signature … }`); a
+  dedicated MSISAM reader (~2000 lines) would re-prove a correctness
+  matrix the Jackcess pipeline already demonstrates. The issue
+  sanctions the fallback: *"a packaged helper with a private minimal
+  Java runtime and Rust conversion replacing Python."*
+- **Decision**:
+  - **Reader**: `tools/DumpMoney.java` grows into a precompiled
+    helper jar (`xmoney-mny-helper`) with inspect/export modes; the
+    password arrives on **stdin** (never argv/env/logs/disk). The jar
+    is compiled in an `eclipse-temurin` JDK build stage; the runtime
+    layers carry only a headless JRE (backend image; the same JRE +
+    jar bundled as Tauri resources on Windows).
+  - **Conversion**: `tools/load_sqlite.py` is replaced by a Rust
+    source builder in a new transport-neutral `xmoney-import` crate
+    (JSONL → source-format SQLite), so Python disappears from every
+    shipped edition; `tools/` stays the developer-only original.
+  - **Optional source (empty first run)**: the source SQLite becomes
+    `Option` end-to-end — `AppState` carries the source-bound
+    services as `Option`, a missing source no longer exits(1), and
+    source-bound views answer `409 source_missing` (new
+    `Error::SourceMissing`) while `/health` stays `ok` with an
+    explicit `source: absent` check. Source resolution order:
+    `XMONEY_GENERATED_DB_PATH` (default `/source/money.sqlite` — the
+    new `xmoney-source` named volume, written only by the import)
+    wins, then the legacy `XMONEY_DB_PATH` (the read-only `./data`
+    bind), then absent.
+  - **Currency write path (migration `0009_currencies_write`)**:
+    `currencies` rebuilds with nullable `source_id`; the read model
+    exposes both the source handle (`currency_id`, the Task 006
+    identity) and the owned id (`currency_owned_id` — the writable
+    vocabulary that reaches XMoney-created currencies).
+    `AccountInput.currency_id` resolves an owned id **or** a handle
+    (the handle wins a tie); `GET/POST /owned/currencies` ship the
+    setup half.
+  - **Manual entry**: `POST /owned/transactions` and
+    `PATCH /owned/transactions/{id}` — `source_id` stays `NULL`,
+    status seeds `uncleared` and the update never touches it
+    (ADR-016/018 policy), so user rows survive ETL re-runs.
+- **Consequences**: a fresh install is usable with zero records
+  (manual entry + currency setup) and stays usable after importing;
+  the helper/JRE ship inside the images (no host Java, no network at
+  runtime); `rust:1-bookworm` cargo runs stay green because the
+  Java-dependent tests gate on a JRE probe. The Windows edition
+  (issue #2) reuses the same jar + JRE via Tauri resources.
