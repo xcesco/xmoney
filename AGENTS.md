@@ -70,6 +70,19 @@ docker run --rm -v "$PWD/frontend:/w" -w /w node:22-bookworm-slim \
 docker compose up -d --build          # → http://localhost:8080
 scripts/smoke.sh                      # endpoint probes + checksum
 docker compose --profile e2e run --rm xmoney-e2e
+
+# Desktop workspace (issue #2) — needs the webkit/gtk system libs, so
+# apt-install them inside the container; keep the target dir on a volume
+docker run --rm -v "$PWD:/src" -w /src/desktop/src-tauri \
+  -v xmone-cargo-cache:/usr/local/cargo \
+  -v xmone-desktop-target:/src/desktop/src-tauri/target \
+  rust:1-bookworm bash -c "apt-get update -qq && apt-get install -y -qq \
+  libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
+  libjavascriptcoregtk-4.1-dev libxdo-dev libssl-dev \
+  libayatana-appindicator3-dev librsvg2-dev pkg-config && cargo test"
+
+# Version single-source check (four manifests must agree)
+bash scripts/check-version.sh
 ```
 
 Notes:
@@ -120,5 +133,11 @@ Notes:
   `docs/ui-ux/` documents the design system and shell — keep it in
   sync, and recapture its screenshots with `tests/e2e/capture.mjs`
   after UI changes.
+- Desktop (issue #2, ADR-029): `desktop/src-tauri` is a **separate**
+  Cargo workspace (path deps into `backend/crates/*`) — the backend
+  workspace never compiles Tauri. Its 75 `#[tauri::command]`s are a
+  lockstep contract with the 75 `invoke()` strings in
+  `frontend/src/app/core/tauri-api.service.ts`. The application version
+  lives in four manifests pinned together by `scripts/check-version.sh`.
 - Commit trailer: `Co-Authored-By: Claude Code <noreply@anthropic.com>`
   (PR descriptions end with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`).

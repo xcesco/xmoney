@@ -1,0 +1,23 @@
+# Issue #2: all three Dockerfiles use the repository root as build
+# context — everything none of them COPYs is trimmed here so the
+# context stays small (the repo carries the 19 954-row reference
+# database, the .mny files and two build trees on the Jetson).
+#
+# What the images actually need: backend/ + tools/ (backend image),
+# frontend/ (frontend image), tests/e2e/ + tests/fixtures/ (e2e image).
+.git
+.github
+docs
+scripts
+desktop
+data
+papa.lrd
+papa.mny
+papa.sqlite
+*.zip
+**/node_modules
+frontend/dist
+frontend/.angular
+desktop/src-tauri/target
+desktop/src-tauri/gen-schemas
+**/*.log

@@ -1,0 +1,117 @@
+# XMoney Windows EXE (issue #2, items 5 & 7): the offline single-file
+# installer, built manually (`workflow_dispatch`) on a Windows x64 MSVC
+# runner. The job produces the artefacts of the release gate —
+# `XMoney-<version>-x64-setup.exe` + `SHA256SUMS.txt` — and uploads
+# them as a workflow artefact. It does **not** publish anything and
+# moves no tags (the issue's release rule); publishing waits for an
+# explicit authorization.
+#
+# The importer travels inside the installer: the Jackcess helper jar is
+# compiled here (same recipe as docker/backend/Dockerfile) and a
+# Temurin 17 JRE (x64) is downloaded and bundled as the resource
+# `jre/` — the installed app needs no host Java. Packaging **fails**
+# when either piece is missing.
+name: Windows EXE
+
+on:
+  workflow_dispatch:
+
+jobs:
+  exe:
+    name: XMoney Windows x64 setup.exe
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Derive the version from version.ts (single source)
+        id: version
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path frontend/src/app/core/version.ts -Pattern "APP_VERSION = '([^']+)'").Matches[0].Groups[1].Value
+          if (-not $v) { throw "no APP_VERSION in version.ts" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Frontend dependencies (the Tauri CLI lives here)
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Compile the Jackcess helper jar
+        shell: pwsh
+        run: |
+          $cp = "tools/lib/jackcess-5.0.4.jar;tools/lib/jackcess-encrypt-5.0.2.jar"
+          New-Item -ItemType Directory -Force tools/mny-helper/classes, tools/mny-helper/build | Out-Null
+          javac -encoding UTF-8 -cp $cp -d tools/mny-helper/classes tools/mny-helper/MnyHelper.java
+          if ($LASTEXITCODE -ne 0) { throw "javac failed" }
+          jar cf tools/mny-helper/build/mny-helper.jar -C tools/mny-helper/classes .
+          if (-not (Test-Path tools/mny-helper/build/mny-helper.jar)) { throw "mny-helper.jar missing" }
+
+      - name: Download and bundle the Temurin 17 JRE (x64)
+        shell: pwsh
+        run: |
+          $url = "https://api.adoptium.net/v3/binary/latest/17/ga/windows/x64/jre/hotspot/normal/eclipse"
+          $zip = Join-Path $env:RUNNER_TEMP "jre.zip"
+          curl.exe -fsSL -o $zip $url
+          Expand-Archive -Path $zip -DestinationPath (Join-Path $env:RUNNER_TEMP "jre") -Force
+          $inner = Get-ChildItem (Join-Path $env:RUNNER_TEMP "jre") | Select-Object -First 1
+          New-Item -ItemType Directory -Force desktop/src-tauri/jre | Out-Null
+          Copy-Item (Join-Path $inner.FullName "*") desktop/src-tauri/jre -Recurse -Force
+          if (-not (Test-Path desktop/src-tauri/jre/bin/java.exe)) { throw "bundled java.exe missing — the importer would be dead weight" }
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            desktop/src-tauri
+
+      - name: Desktop workspace tests
+        working-directory: desktop/src-tauri
+        run: cargo test
+
+      - name: Tauri build (NSIS, offline WebView2 installer)
+        working-directory: desktop/src-tauri
+        shell: pwsh
+        run: |
+          $env:Path = "$(Resolve-Path ..\..\frontend\node_modules\.bin);$env:Path"
+          tauri build
+
+      - name: Collect the installer + SHA256SUMS
+        shell: pwsh
+        run: |
+          $v = "${{ steps.version.outputs.version }}"
+          $bundle = "desktop/src-tauri/target/release/bundle/nsis"
+          $setup = Get-ChildItem $bundle -Filter "*-setup.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $setup) {
+            # tauri v2 wraps the exe in a .nsis.zip — unwrap it.
+            $zip = Get-ChildItem $bundle -Filter "*.nsis.zip" | Select-Object -First 1
+            if (-not $zip) { throw "no NSIS bundle under $bundle" }
+            $dir = Join-Path $env:RUNNER_TEMP "nsis"
+            Expand-Archive -Path $zip.FullName -DestinationPath $dir -Force
+            $setup = Get-ChildItem $dir -Recurse -Filter "*-setup.exe" | Select-Object -First 1
+            if (-not $setup) { throw "no setup exe inside $($zip.Name)" }
+          }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $exe = "dist/XMoney-$v-x64-setup.exe"
+          Copy-Item $setup.FullName $exe -Force
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  XMoney-$v-x64-setup.exe" | Set-Content dist/SHA256SUMS.txt -Encoding ascii
+          Write-Host "installer: $exe ($([math]::Round((Get-Item $exe).Length / 1MB)) MiB, sha256 $hash)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xmoney-windows-${{ steps.version.outputs.version }}
+          path: |
+            dist/XMoney-${{ steps.version.outputs.version }}-x64-setup.exe
+            dist/SHA256SUMS.txt
+          if-no-files-found: error

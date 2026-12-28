@@ -1,0 +1,74 @@
+# XMoney — Compose **release** path (issue #2, item 6): the same stack
+# as compose.yaml, but running the *published multi-arch images* from
+# GHCR instead of building locally. The images carry the version tags
+# produced by .github/workflows/docker.yml:
+#
+#   XMONEY_IMAGE_TAG=0.1.0            the version tag (current release)
+#   XMONEY_IMAGE_TAG=0.1.0-<sha>      the commit-sha tag (rollback)
+#
+# Rollback = re-pin both services to an older `<version>-<sha>` tag and
+# `docker compose -f compose.release.yaml up -d` — the stateful volumes
+# (source/owned/backups/imports) are untouched by the swap.
+#
+# Start:  XMONEY_IMAGE_TAG=0.1.0 docker compose -f compose.release.yaml up -d
+# Stop:   docker compose -f compose.release.yaml down
+name: xmoney-release
+
+services:
+  xmoney-backend:
+    image: ghcr.io/xcesco/xmoney-backend:${XMONEY_IMAGE_TAG:-0.1.0}
+    environment:
+      XMONEY_GENERATED_DB_PATH: ${XMONEY_GENERATED_DB_PATH:-/source/money.sqlite}
+      XMONEY_DB_PATH: ${XMONEY_DB_PATH:-/data/money.sqlite}
+      XMONEY_OWN_DB_PATH: ${XMONEY_OWN_DB_PATH:-/owned/xmoney.sqlite}
+      XMONEY_PORT: "8080"
+      RUST_LOG: ${RUST_LOG:-info}
+      XMONEY_AUTH_PASSWORD: ${XMONEY_AUTH_PASSWORD:-}
+      XMONEY_BACKUP_DIR: ${XMONEY_BACKUP_DIR:-/backups}
+      XMONEY_BACKUP_KEEP: ${XMONEY_BACKUP_KEEP:-10}
+      XMONEY_IMPORT_DIR: ${XMONEY_IMPORT_DIR:-/imports}
+      XMONEY_IMPORT_MAX_UPLOAD_MB: ${XMONEY_IMPORT_MAX_UPLOAD_MB:-64}
+    volumes:
+      - ./data:/data:ro
+      - xmoney-source:/source
+      - xmoney-owned:/owned
+      - xmoney-backups:/backups
+      - xmoney-imports:/imports
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/api/v1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    restart: unless-stopped
+    networks:
+      - xmoney
+
+  xmoney-frontend:
+    image: ghcr.io/xcesco/xmoney-frontend:${XMONEY_IMAGE_TAG:-0.1.0}
+    ports:
+      - "${XMONEY_BIND:-127.0.0.1}:${XMONEY_PORT:-8080}:8080"
+    depends_on:
+      xmoney-backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - xmoney
+
+networks:
+  xmoney:
+    driver: bridge
+
+volumes:
+  xmoney-source:
+  xmoney-owned:
+  xmoney-backups:
+  xmoney-imports:
