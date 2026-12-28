@@ -1,5 +1,6 @@
 //! Router assembly: `/api/v1/*` + Swagger UI.
 
+use axum::extract::DefaultBodyLimit;
 use axum::response::Redirect;
 use axum::routing::{delete, get, patch, post};
 use axum::middleware;
@@ -194,6 +195,23 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/owned/backups/{name}/restore",
             post(handlers::owned_backup_restore),
+        )
+        // Money import (issue #1): upload → preview → confirm, with the
+        // job lifecycle (status/cancel) over the private staging
+        // directory and the lineage history.
+        .route("/owned/import", post(handlers::owned_import_preview))
+        .route("/owned/imports", get(handlers::owned_imports))
+        .route(
+            "/owned/import/{job_id}",
+            get(handlers::owned_import_job),
+        )
+        .route(
+            "/owned/import/{job_id}/confirm",
+            post(handlers::owned_import_confirm),
+        )
+        .route(
+            "/owned/import/{job_id}/cancel",
+            post(handlers::owned_import_cancel),
         );
     // NOTE: `/openapi.json` is served by the SwaggerUi merge below, so it
     // is not registered here (duplicate method routes panic at build
@@ -204,6 +222,12 @@ pub fn build_router(state: AppState) -> Router {
     } else {
         api
     };
+    // Issue #1: the default 2 MB body limit would reject a real `.mny`
+    // upload (the reference file is 15 MB) — the import's byte budget
+    // (plus multipart overhead) is the limit for the whole nest; every
+    // other endpoint's bodies are far below it.
+    let api =
+        api.layer(DefaultBodyLimit::max(state.import.max_upload_bytes.saturating_add(4096)));
     let api = api.with_state(state);
 
     Router::new()

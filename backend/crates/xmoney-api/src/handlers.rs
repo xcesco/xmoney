@@ -3,6 +3,7 @@
 //! Every database call runs inside `spawn_blocking`; handlers contain no
 //! business rules.
 
+use axum::extract::Multipart;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
@@ -30,7 +31,10 @@ use xmoney_core::Error;
 
 use crate::backup::BackupInfo;
 use crate::errors::ErrorResponse;
+use crate::import;
+use crate::import::{ConfirmOutput, ImportPreview, JobView};
 use crate::state::AppState;
+use xmoney_core::owned::ImportLineage;
 
 /// Converts a core error into the structured HTTP error envelope.
 fn api_error(e: Error) -> ErrorResponse {
@@ -75,7 +79,7 @@ pub async fn health(State(state): State<AppState>) -> Result<Json<HealthResponse
     // Issue #1's empty first run: with no source the API is still
     // healthy — the owned database works, the source views report the
     // absence explicitly instead of failing.
-    match state.service.clone() {
+    match state.source.service() {
         Some(svc) => Ok(Json(blocking(move || svc.health()).await.map_err(api_error)?)),
         None => Ok(Json(HealthResponse::new(vec![HealthCheck {
             name: "source".into(),
@@ -2023,4 +2027,241 @@ pub async fn owned_backup_restore(
         .map_err(api_error)?;
     tracing::info!(name = %info.name, "owned database restored from backup");
     Ok(Json(info))
+}
+
+// ---------------------------------------------------------------------------
+// Money import (issue #1): upload → preview → confirm, with the job
+// lifecycle over the private staging directory. The password rides the
+// multipart body (never argv/env/logs/disk); the confirm step needs no
+// password (the helper already verified it during the preview).
+// ---------------------------------------------------------------------------
+
+/// `POST /api/v1/owned/import` — uploads a `.mny` file (multipart:
+/// `file` = the bytes with their file name, optional `password`),
+/// stages it privately and computes the preview. The job id in the
+/// response confirms (or cancels) the import; nothing touches the owned
+/// database yet.
+#[utoipa::path(
+    post,
+    path = "/api/v1/owned/import",
+    tag = "import",
+    request_body(
+        content = String,
+        content_type = "multipart/form-data",
+        example = "file=<.mny bytes>, password=<optional>"
+    ),
+    responses(
+        (status = 200, description = "The preview: format, counts, balances-by-currency, skipped, warnings and the replay conflict (if any)", body = ImportPreview),
+        (status = 400, description = "Missing/empty file part or an unexpected field", body = ErrorResponse),
+        (status = 413, description = "Upload beyond the byte budget", body = ErrorResponse),
+        (status = 422, description = "Wrong password, corrupt file or unsupported format", body = ErrorResponse),
+        (status = 500, description = "Helper failure", body = ErrorResponse),
+        (status = 504, description = "Preview exceeded its time budget", body = ErrorResponse),
+    )
+)]
+pub async fn owned_import_preview(
+    State(state): State<AppState>,
+    mut multipart: Multipart,
+) -> Result<Json<ImportPreview>, ErrorResponse> {
+    let cfg = state.import.clone();
+    let limit = cfg.max_upload_bytes;
+    let mut file_bytes: Option<Vec<u8>> = None;
+    let mut filename: Option<String> = None;
+    let mut password: Option<String> = None;
+    while let Some(field) = multipart.next_field().await.map_err(|e| {
+        ErrorResponse::custom("invalid_parameter", format!("multipart: {e}"))
+    })? {
+        match field.name().unwrap_or_default() {
+            "file" => {
+                filename = field.file_name().map(str::to_string);
+                let data = field.bytes().await.map_err(|e| {
+                    ErrorResponse::custom("invalid_parameter", format!("file part: {e}"))
+                })?;
+                if data.len() > limit {
+                    return Err(ErrorResponse::custom(
+                        "upload_too_large",
+                        format!("{} bytes exceed the {} byte upload budget", data.len(), limit),
+                    ));
+                }
+                file_bytes = Some(data.to_vec());
+            }
+            "password" => {
+                password = Some(
+                    field
+                        .text()
+                        .await
+                        .map_err(|e| ErrorResponse::custom("invalid_parameter", format!("password part: {e}")))?,
+                );
+            }
+            other => {
+                return Err(ErrorResponse::custom(
+                    "invalid_parameter",
+                    format!("unexpected multipart field {other:?} (expected `file` or `password`)"),
+                ));
+            }
+        }
+    }
+    let Some(bytes) = file_bytes else {
+        return Err(ErrorResponse::custom(
+            "invalid_parameter",
+            "a `file` part is required (the .mny bytes)",
+        ));
+    };
+    if bytes.is_empty() {
+        return Err(ErrorResponse::custom(
+            "invalid_parameter",
+            "the uploaded file is empty",
+        ));
+    }
+    let owned = state.owned.clone();
+    let jobs = state.jobs.clone();
+    let timeout = std::time::Duration::from_secs(import::PREVIEW_TIMEOUT_SECS);
+    let preview = match tokio::time::timeout(
+        timeout,
+        blocking(move || import::preview_upload(&cfg, &jobs, &owned, filename, bytes, password)),
+    )
+    .await
+    {
+        Err(_elapsed) => {
+            return Err(ErrorResponse::custom(
+                "import_timeout",
+                format!("preview exceeded {} s — the job can be retried", import::PREVIEW_TIMEOUT_SECS),
+            ));
+        }
+        Ok(joined) => joined.map_err(api_error)?,
+    };
+    // Log-safe: ids, sizes and counts only — never the password, never
+    // financial data.
+    tracing::info!(
+        job_id = %preview.job_id,
+        bytes = preview.bytes,
+        tables = preview.table_count,
+        rows = preview.row_count,
+        replay = preview.conflict.is_some(),
+        "money import previewed"
+    );
+    Ok(Json(preview))
+}
+
+/// `GET /api/v1/owned/imports` — every recorded import (the lineage
+/// table), newest first: fingerprint, counts and timestamp.
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/imports",
+    tag = "import",
+    responses(
+        (status = 200, description = "Recorded imports, newest first", body = Vec<ImportLineage>),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_imports(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<ImportLineage>>, ErrorResponse> {
+    let owned = state.owned.clone();
+    let lineages = blocking(move || import::list_lineages(&owned))
+        .await
+        .map_err(api_error)?;
+    Ok(Json(lineages))
+}
+
+/// `GET /api/v1/owned/import/{job_id}` — one job's status and preview
+/// (the progress poll; the preview pipeline itself runs synchronously
+/// inside the upload call, so a `previewed` job is ready to confirm).
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/import/{job_id}",
+    tag = "import",
+    params(("job_id" = String, Path, description = "Opaque job id from the preview response")),
+    responses(
+        (status = 200, description = "The job's status and preview", body = JobView),
+        (status = 404, description = "Unknown job (the store is ephemeral: a restart forgets jobs)", body = ErrorResponse),
+    )
+)]
+pub async fn owned_import_job(
+    State(state): State<AppState>,
+    Path(job_id): Path<String>,
+) -> Result<Json<JobView>, ErrorResponse> {
+    let jobs = state.jobs.clone();
+    let view = blocking(move || import::job_view(&jobs, &job_id))
+        .await
+        .map_err(api_error)?;
+    Ok(Json(view))
+}
+
+/// `POST /api/v1/owned/import/{job_id}/confirm` — claims the next
+/// lineage index, runs the namespaced ETL, records the lineage and
+/// publishes the built source as the application's Money source. No
+/// password: the helper verified it during the preview.
+#[utoipa::path(
+    post,
+    path = "/api/v1/owned/import/{job_id}/confirm",
+    tag = "import",
+    params(("job_id" = String, Path, description = "Opaque job id from the preview response")),
+    responses(
+        (status = 200, description = "The confirm verdict with the full ETL report", body = ConfirmOutput),
+        (status = 404, description = "Unknown job", body = ErrorResponse),
+        (status = 409, description = "Job already imported/cancelled/failed", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+        (status = 504, description = "Confirm exceeded its time budget", body = ErrorResponse),
+    )
+)]
+pub async fn owned_import_confirm(
+    State(state): State<AppState>,
+    Path(job_id): Path<String>,
+) -> Result<Json<ConfirmOutput>, ErrorResponse> {
+    let cfg = state.import.clone();
+    let owned = state.owned.clone();
+    let jobs = state.jobs.clone();
+    let slot = state.source.clone();
+    let timeout = std::time::Duration::from_secs(import::CONFIRM_TIMEOUT_SECS);
+    let output = match tokio::time::timeout(
+        timeout,
+        blocking(move || import::confirm_import(&cfg, &jobs, &owned, &slot, &job_id)),
+    )
+    .await
+    {
+        Err(_elapsed) => {
+            return Err(ErrorResponse::custom(
+                "import_timeout",
+                format!("confirm exceeded {} s — the job stays retryable", import::CONFIRM_TIMEOUT_SECS),
+            ));
+        }
+        Ok(joined) => joined.map_err(api_error)?,
+    };
+    tracing::info!(
+        job_id = %output.job_id,
+        promoted = output.promoted,
+        lineage_index = ?output.lineage_index,
+        "money import confirmed"
+    );
+    Ok(Json(output))
+}
+
+/// `POST /api/v1/owned/import/{job_id}/cancel` — cancels a previewed
+/// job and removes its staging directory.
+#[utoipa::path(
+    post,
+    path = "/api/v1/owned/import/{job_id}/cancel",
+    tag = "import",
+    params(("job_id" = String, Path, description = "Opaque job id from the preview response")),
+    responses(
+        (status = 200, description = "The job was cancelled", body = JobView),
+        (status = 404, description = "Unknown job", body = ErrorResponse),
+        (status = 409, description = "Job already imported/cancelled/failed", body = ErrorResponse),
+    )
+)]
+pub async fn owned_import_cancel(
+    State(state): State<AppState>,
+    Path(job_id): Path<String>,
+) -> Result<Json<JobView>, ErrorResponse> {
+    let cfg = state.import.clone();
+    let jobs = state.jobs.clone();
+    let view = blocking(move || {
+        import::cancel_job(&cfg, &jobs, &job_id)?;
+        import::job_view(&jobs, &job_id)
+    })
+    .await
+    .map_err(api_error)?;
+    tracing::info!(job_id = %view.id, "money import cancelled");
+    Ok(Json(view))
 }

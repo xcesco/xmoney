@@ -42,6 +42,9 @@ pub enum Error {
     /// The Java helper — or its transport — failed (issue #1). Maps
     /// to HTTP 500: an infrastructure failure, not a client error.
     HelperFailed(String),
+    /// An import job exceeded its time budget (issue #1). Maps to
+    /// HTTP 504: the job's staging stays on disk and may be retried.
+    ImportTimeout(String),
 }
 
 impl Error {
@@ -60,6 +63,7 @@ impl Error {
             Error::CorruptFile(_) => "corrupt_file",
             Error::UnsupportedFormat(_) => "unsupported_format",
             Error::HelperFailed(_) => "helper_failed",
+            Error::ImportTimeout(_) => "import_timeout",
         }
     }
 }
@@ -79,6 +83,7 @@ impl fmt::Display for Error {
             Error::CorruptFile(m) => write!(f, "corrupt file: {m}"),
             Error::UnsupportedFormat(m) => write!(f, "unsupported format: {m}"),
             Error::HelperFailed(m) => write!(f, "money helper failed: {m}"),
+            Error::ImportTimeout(m) => write!(f, "import timed out: {m}"),
         }
     }
 }

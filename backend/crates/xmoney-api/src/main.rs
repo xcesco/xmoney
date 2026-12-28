@@ -19,16 +19,26 @@
 //!   (Task 014, default `/backups`, a named volume in the stack);
 //! - `XMONEY_BACKUP_KEEP` — how many backups to retain (default 10;
 //!   the oldest are pruned after every successful backup);
+//! - `XMONEY_IMPORT_DIR` — per-job staging root of the Money import
+//!   (issue #1, default `/imports`, a named volume in the stack; job
+//!   directories older than [`xmoney_api::import::STAGING_TTL_SECS`]
+//!   are swept at startup);
+//! - `XMONEY_IMPORT_MAX_UPLOAD_MB` — the `.mny` upload budget
+//!   (default 64 MB);
+//! - `XMONEY_JAVA_BIN` / `XMONEY_MNY_HELPER_JAR` / `XMONEY_LIB_DIR` —
+//!   the Java helper transport (issue #1 / ADR-026; the defaults
+//!   target the backend image layout: `java` on PATH,
+//!   `/opt/xmoney/mny-helper.jar`, `/opt/xmoney/lib`);
 //! - `RUST_LOG` — standard tracing env-filter.
 //!
-//! No financial data is logged: only paths, counts and status.
-
-use std::sync::Arc;
+//! No financial data is logged: only paths, counts and status. The
+//! `.mny` password never appears in a log line (stdin to the helper).
 
 use tracing_subscriber::filter::EnvFilter;
 
-use xmoney_api::state::AppState;
-use xmoney_core::{DatabaseService, DomainService, OwnedAccess};
+use xmoney_api::import::{ImportConfig, ImportJobs};
+use xmoney_api::state::{AppState, SourceSlot};
+use xmoney_core::OwnedAccess;
 use xmoney_persistence::{OwnedDatabase, SqliteDatabase};
 
 #[tokio::main]
@@ -88,20 +98,12 @@ async fn main() {
         resolved
     };
 
-    let (service, domain) = match &source {
-        Some(db) => {
-            let wal = db.wal_state();
-            if wal.wal || wal.shm {
-                tracing::warn!(wal = wal.wal, shm = wal.shm, "WAL sidecar files present");
-            }
-            let shared = Arc::new(db.clone());
-            (
-                Some(Arc::new(DatabaseService::new_shared(shared.clone(), shared))),
-                Some(DomainService::new(db.clone())),
-            )
+    if let Some(db) = &source {
+        let wal = db.wal_state();
+        if wal.wal || wal.shm {
+            tracing::warn!(wal = wal.wal, shm = wal.shm, "WAL sidecar files present");
         }
-        None => (None, None),
-    };
+    }
 
     let own_path = std::env::var("XMONEY_OWN_DB_PATH")
         .unwrap_or_else(|_| "/owned/xmoney.sqlite".to_string());
@@ -128,13 +130,32 @@ async fn main() {
         tracing::info!("password gate enabled (XMONEY_AUTH_PASSWORD set)");
     }
     let backup = xmoney_api::BackupConfig::from_env();
-    let source_present = service.is_some();
+
+    // Issue #1: the import service (staging directory, helper
+    // transport, upload budget) and the ephemeral job store. Stale
+    // staging directories — crash leftovers, abandoned previews — are
+    // swept before serving.
+    let import = ImportConfig::from_env();
+    let jobs = ImportJobs::new();
+    let swept =
+        xmoney_api::import::sweep_staging(&import, &jobs, xmoney_api::import::STAGING_TTL_SECS);
+    if swept > 0 {
+        tracing::info!(swept, "swept stale import staging directories");
+    }
+
+    // The source slot: boot-resolved (generated → legacy → empty) and
+    // swappable — a confirmed import publishes its generated source
+    // into the same slot (the generated path is the one resolved
+    // above, so the publication survives a restart).
+    let source_slot = SourceSlot::from_optional(source);
+    let source_present = source_slot.database().is_some();
     let app = xmoney_api::build_router(AppState {
-        service,
-        domain,
+        source: source_slot,
         owned,
         auth,
         backup,
+        import,
+        jobs,
     });
 
     let listener = match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {

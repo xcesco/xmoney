@@ -1045,8 +1045,12 @@ warning line.
     checks (Tasks 006–012) keep their exact semantics at index 0.
     Tables without a handle column derive the namespace through
     their FKs (`investment_details` via its transaction, `fx_rates`
-    via its currency); `sic_codes` stays unfiltered — it is keyed by
-    the SIC code alone and the last import wins a shared code. The
+    via its currency, `sic_codes` via its category — the last import
+    still wins a shared SIC code, because the upserts run with the
+    same offset immediately before the reconcile, so a shared code
+    points at this run's categories at check time; unfiltered it
+    would count the whole union and fail the second namespace's
+    check on a multi-import stack). The
     shared annual-aggregation SQL splits into
     `ANNUAL_AGGREGATES_HEAD`/`TAIL` consts (the endpoint variant
     stays `ANNUAL_AGGREGATES_SQL`); the reconcile builds its
@@ -1069,3 +1073,67 @@ warning line.
   against the committed golden export). The Windows edition
   (issue #2) reuses the same mechanism: every import claims its own
   namespace on the same owned database.
+
+## ADR-028 — Import service: preview/confirm job lifecycle, private per-job staging, runtime source promotion (issue #1)
+
+- **Status**: accepted (2026-12-28, issue #1)
+- **Context**: issue #1 turns the `.mny` upload into a long-running,
+  user-visible service: bounded uploads, a password that must never
+  reach disk/argv/logs, preview before confirmation, progress,
+  cancellation, crash/expiry cleanup, and a source that must become
+  live **without restarting** the backend. The existing resolution
+  (`XMONEY_GENERATED_DB_PATH` wins, else `XMONEY_DB_PATH`, else
+  absent — issue #1 commit B) is start-time only, and the ETL/lineage
+  machinery (ADR-027) needs a per-import namespace.
+- **Decision** (`xmoney-api/src/import.rs`):
+  - **Job lifecycle**: `POST /owned/import` (multipart `file` +
+    optional `password` part) stages the bytes in a private per-job
+    directory (`<staging>/<job-id>/money.mny` + an export subdir),
+    computes the SHA-256 fingerprint, probes the header
+    (`format::probe` → corrupt/unsupported 422s), runs the packaged
+    helper (`inspect` then `export`), builds the source SQLite with
+    `source_builder`, and answers with a `JobView` preview: format
+    family, table/row counts, per-currency balances (TRN×CRNC join,
+    rounded), skipped/invalid rows, warnings and conflicts (an
+    existing lineage with the same fingerprint). `POST
+    .../owned/import/{id}/confirm` claims the next lineage index,
+    runs `run_etl_with_offset`, and only on a reconciled ETL records
+    the lineage, **promotes** the generated source and deletes the
+    export dir; a failed reconcile leaves the job `failed` (no
+    lineage, no promotion — the previous source stays live).
+    `.../cancel` removes the staging dir. Job ids are opaque
+    (`job-<sha256 prefix>-<counter>`); the job store is
+    **ephemeral** (`Mutex<HashMap>` in `AppState`) — a restart 404s
+    unknown jobs and the TTL sweep reclaims their staging.
+  - **Config & budgets**: `XMONEY_IMPORT_DIR` (default `/imports`,
+    the `xmoney-imports` named volume), `XMONEY_IMPORT_MAX_UPLOAD_MB`
+    (default 64; enforced twice — a `DefaultBodyLimit` layer plus an
+    explicit check inside the multipart reader → 413
+    `upload_too_large`), `XMONEY_GENERATED_DB_PATH` (default
+    `/source/money.sqlite`). Preview/confirm run inside
+    `tokio::time::timeout` (300 s / 600 s) around blocking helper
+    calls → 504 `import_timeout`. Staging entries older than 24 h are
+    swept at startup and before every preview.
+  - **Runtime promotion (`SourceSlot`)**: `AppState.source` becomes a
+    swappable slot — `Arc<RwLock<Option<Arc<SourcePair>>>>` with
+    `from_optional`/`publish`/`database`/`service`/`domain`. Confirm
+    copies the staged generated DB to the generated path
+    (tmp + rename, atomic; `-wal`/`-shm` dropped), reopens it
+    read-only and `publish`es it — every endpoint and the health
+    check serve the new source immediately, with no restart. The
+    service stays absent (the empty first run) until a promotion
+    happens.
+  - **Privacy**: the password lives only inside the in-memory job
+    record and reaches the helper as its first stdin line; it never
+    appears in argv, logs, env or the staging tree. The originals are
+    never modified — the upload is copied into staging and the
+    helper opens it read-only.
+- **Consequences**: the backend Docker image ships the JRE + helper
+  jar (ADR-026), so imports work with no host Java; the live stack
+  verified the full path over HTTP (preview → confirm →
+  `promoted: true`, `lineage_index: 1`, ETL reconciled, one lineage
+  row, health `ok`, accounts served). Failed confirms leave their
+  staging dirs behind by design (retryable within the TTL); the
+  in-memory store means a crash costs the job, not the data. The
+  Windows edition (issue #2) reuses the same service through the
+  IPC transport — the job lifecycle is transport-agnostic.

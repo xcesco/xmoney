@@ -10,11 +10,13 @@ pub mod auth;
 pub mod backup;
 pub mod errors;
 pub mod handlers;
+pub mod import;
 pub mod openapi;
 pub mod router;
 pub mod state;
 
 pub use auth::AuthConfig;
 pub use backup::BackupConfig;
+pub use import::{ImportConfig, ImportJobs};
 pub use router::build_router;
-pub use state::AppState;
+pub use state::{AppState, SourceSlot};

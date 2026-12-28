@@ -848,8 +848,13 @@ fn reconcile(src: &Connection, own: &Connection, offset: i64) -> Result<Vec<EtlC
     // recorded occurrence inserts a transaction; a user
     // position/quote/currency has none) are skipped exactly as before.
     // Tables without a handle column derive the namespace through
-    // their FKs; `sic_codes` is keyed by the SIC code alone (the last
-    // import wins a shared code — documented policy, hence unfiltered).
+    // their FKs. `sic_codes` is keyed by the SIC code alone (the last
+    // import wins a shared code — documented policy), so its namespace
+    // comes through its category FK: the upserts run with the same
+    // offset immediately before the reconcile, hence every shared code
+    // points at this run's categories at check time. (Unfiltered it
+    // would count the whole union — the live stack's real import
+    // failed the fixture import's check exactly there.)
     for (table, source_table) in MIGRATION_ORDER {
         let filter = match *table {
             "investment_details" => format!(
@@ -860,7 +865,10 @@ fn reconcile(src: &Connection, own: &Connection, offset: i64) -> Result<Vec<EtlC
                 " WHERE from_currency_id IN (SELECT id FROM currencies \
                   WHERE source_id >= {lo} AND source_id < {hi})"
             ),
-            "sic_codes" => String::new(),
+            "sic_codes" => format!(
+                " WHERE category_id IN (SELECT id FROM categories \
+                  WHERE source_id >= {lo} AND source_id < {hi})"
+            ),
             _ => format!(" WHERE source_id >= {lo} AND source_id < {hi}"),
         };
         let s: i64 = r(src.query_row(

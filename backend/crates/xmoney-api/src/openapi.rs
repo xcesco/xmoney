@@ -17,8 +17,10 @@ use crate::handlers::{
     __path_owned_budget_item_remove, __path_owned_budget_item_update, __path_owned_budget_remove,
     __path_owned_budget_update, __path_owned_budget_variance, __path_owned_budgets,
     __path_owned_categories, __path_owned_category_create, __path_owned_category_remove,
-    __path_owned_category_update, __path_owned_etl, __path_owned_info,
-    __path_owned_investment_transactions, __path_owned_occurrence_record,
+    __path_owned_category_update, __path_owned_etl, __path_owned_import_cancel,
+    __path_owned_import_confirm, __path_owned_import_job, __path_owned_import_preview,
+    __path_owned_imports, __path_owned_info, __path_owned_investment_transactions,
+    __path_owned_occurrence_record,
     __path_owned_occurrence_update, __path_owned_occurrences, __path_owned_payee_create,
     __path_owned_payee_remove, __path_owned_payee_update, __path_owned_payees,
     __path_owned_position_create, __path_owned_position_remove, __path_owned_position_update,
@@ -33,17 +35,21 @@ use crate::handlers::{
     __path_table_records, __path_table_schema, AuthStatus, LoginInput, LoginOutput,
     TransactionStatusInput,
 };
+use crate::import::{
+    ConfirmOutput, ImportBalance, ImportConflict, ImportFormatInfo, ImportJobStatus, ImportPreview,
+    ImportTableCount, JobView,
+};
 use xmoney_core::etl::{EtlCheck, EtlReport, EtlTableMigration};
 use xmoney_core::owned::{
     AccountInput, AccountKind, AnnualReport, BudgetInput, BudgetItemInput, BudgetVariance,
-    BudgetVarianceItem, CashFlowProjection, CategoryInput, CurrencyInput, OccurrenceInput,
-    OccurrenceStatus, OwnedAccount, OwnedBudget, OwnedBudgetItem, OwnedCategory, OwnedCurrency,
-    OwnedInfo, OwnedInvestmentTransaction, OwnedMigrationInfo, OwnedOccurrence, OwnedPayee,
-    OwnedPosition, OwnedPriceObservation, OwnedRecurrence, OwnedSecurity, OwnedTableInfo,
-    OwnedTransaction, OwnedTransactionPage, OwnedTransferLink, PayeeInput, PortfolioGroup,
-    PortfolioItem, PortfolioValuation, PositionInput, PriceObservationInput, ProjectionItem,
-    RecurrenceFrequency, RecurrenceInput, QuoteStatus, SecurityQuote, SicMapping, SplitInput,
-    TransactionInput, TransactionSplit, TransactionStatus,
+    BudgetVarianceItem, CashFlowProjection, CategoryInput, CurrencyInput, ImportLineage,
+    OccurrenceInput, OccurrenceStatus, OwnedAccount, OwnedBudget, OwnedBudgetItem, OwnedCategory,
+    OwnedCurrency, OwnedInfo, OwnedInvestmentTransaction, OwnedMigrationInfo, OwnedOccurrence,
+    OwnedPayee, OwnedPosition, OwnedPriceObservation, OwnedRecurrence, OwnedSecurity,
+    OwnedTableInfo, OwnedTransaction, OwnedTransactionPage, OwnedTransferLink, PayeeInput,
+    PortfolioGroup, PortfolioItem, PortfolioValuation, PositionInput, PriceObservationInput,
+    ProjectionItem, RecurrenceFrequency, RecurrenceInput, QuoteStatus, SecurityQuote, SicMapping,
+    SplitInput, TransactionInput, TransactionSplit, TransactionStatus,
 };
 use xmoney_core::domain::{
     Account, AccountId, Amount, Budget, BudgetId, BudgetItem, BudgetItemId, Category, CategoryId,
@@ -92,6 +98,11 @@ use xmoney_core::models::{
         domain_budgets,
         owned_info,
         owned_etl,
+        owned_import_preview,
+        owned_imports,
+        owned_import_job,
+        owned_import_confirm,
+        owned_import_cancel,
         owned_accounts,
         owned_currencies,
         owned_currency_create,
@@ -237,6 +248,15 @@ use xmoney_core::models::{
         EtlReport,
         EtlTableMigration,
         EtlCheck,
+        ImportLineage,
+        ImportJobStatus,
+        ImportFormatInfo,
+        ImportTableCount,
+        ImportBalance,
+        ImportConflict,
+        ImportPreview,
+        ConfirmOutput,
+        JobView,
         ApiError,
         ErrorResponse
     )),
@@ -246,6 +266,7 @@ use xmoney_core::models::{
         (name = "database", description = "Database discovery and exploration"),
         (name = "domain", description = "Typed XMoney domain entities (Task 002)"),
         (name = "owned", description = "XMoney-owned database (Task 003), the one-way ETL from the source (Task 004), the account write path (Task 006), the transaction register (Task 007), the categories/payees write path (Task 008), the recurrence schedule (Task 010), the budgets (Task 011) and the investments & portfolios (Task 012)"),
+        (name = "import", description = "Microsoft Money import (issue #1): upload, preview, confirm/cancel and the lineage history"),
         (name = "meta", description = "API metadata")
     )
 )]

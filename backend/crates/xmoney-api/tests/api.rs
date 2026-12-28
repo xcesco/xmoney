@@ -2,13 +2,14 @@
 //! fixture `tests/fixtures/money_test.sqlite`.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
-use xmoney_api::{build_router, AppState, BackupConfig};
-use xmoney_core::{DatabaseService, DomainService};
+use xmoney_api::import::ImportConfig;
+use xmoney_api::{build_router, AppState, BackupConfig, ImportJobs};
+use xmoney_api::state::SourceSlot;
+use xmoney_import::helper::HelperConfig;
 use xmoney_persistence::{OwnedDatabase, SqliteDatabase};
 
 /// Locates `tests/fixtures/money_test.sqlite` by walking up from this
@@ -62,17 +63,126 @@ fn test_app_with(owned: OwnedDatabase) -> axum::Router {
 /// Same app with a caller-chosen owned database **and** backup config —
 /// the Task 014 tests need a controlled directory and retention count.
 fn test_app_with_backup(owned: OwnedDatabase, dir: PathBuf, keep: usize) -> axum::Router {
+    let stem = owned
+        .path()
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "owned".to_string());
     let db = SqliteDatabase::new(fixture_path()).expect("fixture database must open");
-    let shared = Arc::new(db.clone());
-    let service = Arc::new(DatabaseService::new_shared(shared.clone(), shared));
-    let domain = DomainService::new(db);
     build_router(AppState {
-        service: Some(service),
-        domain: Some(domain),
+        source: SourceSlot::from_optional(Some(db)),
         owned,
         auth: None,
         backup: BackupConfig { dir, keep },
+        import: test_import_config(&stem),
+        jobs: ImportJobs::new(),
     })
+}
+
+/// Locates a repo-relative path by the same ancestor walk
+/// `fixture_path()` uses (the helper jar under `tools/` and the `.mny`
+/// fixtures under `tests/fixtures/`). When nothing matches, the
+/// manifest-relative guess is returned — the gated import tests check
+/// availability themselves.
+fn repo_path(relative: &str) -> PathBuf {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut dir = Some(manifest.clone());
+    while let Some(d) = dir {
+        let candidate = d.join(relative);
+        if candidate.exists() {
+            return candidate;
+        }
+        dir = d.parent().map(|p| p.to_path_buf());
+    }
+    manifest.join(relative)
+}
+
+/// An import config with per-tag staging/generated paths (parallel-safe,
+/// like every other temp path here) and the repo's helper jar +
+/// libraries.
+fn test_import_config(tag: &str) -> ImportConfig {
+    let stem = format!("xmoney-import-{tag}-{}", std::process::id());
+    ImportConfig {
+        staging_dir: std::env::temp_dir().join(format!("{stem}-imports")),
+        helper: HelperConfig::with_paths(
+            "java",
+            repo_path("tools/mny-helper/build/mny-helper.jar"),
+            repo_path("tools/lib"),
+        ),
+        max_upload_bytes: 64 * 1024 * 1024,
+        generated_db_path: std::env::temp_dir().join(format!("{stem}-source.sqlite")),
+    }
+}
+
+/// True when the Java helper can actually run: the jar built by
+/// `scripts/build-helper.sh` (gitignored) plus a `java` on the PATH.
+/// The plain `rust:1-bookworm` container has neither, so the gated
+/// import tests report the skip instead of failing; the JRE-augmented
+/// run executes them.
+fn helper_available() -> bool {
+    repo_path("tools/mny-helper/build/mny-helper.jar").exists()
+        && std::process::Command::new("java")
+            .arg("-version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+}
+
+/// POSTs the multipart form the frontend sends (`file` part + optional
+/// `password` part) to an import endpoint.
+async fn post_upload(
+    app: axum::Router,
+    uri: &str,
+    filename: &str,
+    bytes: Vec<u8>,
+    password: Option<&str>,
+) -> (StatusCode, serde_json::Value) {
+    let boundary = "----xmoneyImportBoundary42";
+    let mut body: Vec<u8> = Vec::new();
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\n\
+             Content-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n\
+             Content-Type: application/octet-stream\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(&bytes);
+    body.extend_from_slice(b"\r\n");
+    if let Some(pw) = password {
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\n\
+                 Content-Disposition: form-data; name=\"password\"\r\n\r\n{pw}\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header(
+                    "content-type",
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(body))
+                .expect("request builder"),
+        )
+        .await
+        .expect("oneshot");
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024)
+        .await
+        .expect("body");
+    let value = serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+        serde_json::Value::String(String::from_utf8_lossy(&bytes).into_owned())
+    });
+    (status, value)
 }
 
 async fn get(app: axum::Router, uri: &str) -> (StatusCode, serde_json::Value) {
@@ -1919,16 +2029,12 @@ fn auth_app(tag: &str, password: &str) -> axum::Router {
     }
     let owned = OwnedDatabase::open(&path).expect("owned database must open");
     let db = SqliteDatabase::new(fixture_path()).expect("fixture database must open");
-    let shared = Arc::new(db.clone());
-    let service = Arc::new(DatabaseService::new_shared(shared.clone(), shared));
-    let domain = DomainService::new(db);
     let stem = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "owned".to_string());
     build_router(AppState {
-        service: Some(service),
-        domain: Some(domain),
+        source: SourceSlot::from_optional(Some(db)),
         owned,
         auth: Some(xmoney_api::AuthConfig {
             password: password.to_string(),
@@ -1937,6 +2043,8 @@ fn auth_app(tag: &str, password: &str) -> axum::Router {
             dir: std::env::temp_dir().join(format!("{stem}-backups")),
             keep: xmoney_api::backup::DEFAULT_KEEP,
         },
+        import: test_import_config(&format!("auth-{stem}")),
+        jobs: ImportJobs::new(),
     })
 }
 
@@ -2211,14 +2319,15 @@ fn sourceless_app(tag: &str) -> axum::Router {
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "owned".to_string());
     build_router(AppState {
-        service: None,
-        domain: None,
+        source: SourceSlot::empty(),
         owned,
         auth: None,
         backup: BackupConfig {
             dir: std::env::temp_dir().join(format!("{stem}-backups")),
             keep: xmoney_api::backup::DEFAULT_KEEP,
         },
+        import: test_import_config(&stem),
+        jobs: ImportJobs::new(),
     })
 }
 
@@ -2391,4 +2500,296 @@ async fn currency_setup_and_manual_entry_without_source() {
     let (_, body) = get(app, "/api/v1/owned/accounts").await;
     assert_eq!(body[0]["balance"], 30.25);
     assert_eq!(body[0]["transactions"], 1);
+}
+
+// ---------------------------------------------------------------------------
+// Import service (issue #1): upload → preview → confirm/cancel, the
+// lineage history and the upload budget. The helper-gated tests run
+// only when the jar + a `java` are available (see `helper_available`).
+// ---------------------------------------------------------------------------
+
+/// A fresh owned database per tag (the parallel-safe pattern of
+/// `fresh_app`, split out so the import tests can pair it with a
+/// caller-chosen `ImportConfig`).
+fn fresh_owned(tag: &str) -> OwnedDatabase {
+    let path =
+        std::env::temp_dir().join(format!("xmoney-api-{tag}-{}.sqlite", std::process::id()));
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+    OwnedDatabase::open(&path).expect("owned database must open")
+}
+
+/// An app with the fixture source, a fresh owned database and the
+/// caller's import config.
+fn import_app(owned: OwnedDatabase, import: ImportConfig) -> axum::Router {
+    let stem = owned
+        .path()
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "owned".to_string());
+    let db = SqliteDatabase::new(fixture_path()).expect("fixture database must open");
+    build_router(AppState {
+        source: SourceSlot::from_optional(Some(db)),
+        owned,
+        auth: None,
+        backup: BackupConfig {
+            dir: std::env::temp_dir().join(format!("{stem}-backups")),
+            keep: xmoney_api::backup::DEFAULT_KEEP,
+        },
+        import,
+        jobs: ImportJobs::new(),
+    })
+}
+
+#[tokio::test]
+async fn import_rejects_garbage_and_unknown_jobs() {
+    // No Java needed: the header probe rejects garbage before the
+    // helper is spawned — 422 corrupt_file.
+    let app = sourceless_app("import-garbage");
+    let (status, body) = post_upload(
+        app.clone(),
+        "/api/v1/owned/import",
+        "broken.mny",
+        b"this is not a jet database at all".to_vec(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["error"]["code"], "corrupt_file");
+
+    // A multipart form without the file part → 400 invalid_parameter.
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/owned/import")
+                .header("content-type", "multipart/form-data; boundary=b")
+                .body(Body::from(
+                    "--b\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\nx\r\n--b--\r\n",
+                ))
+                .expect("request builder"),
+        )
+        .await
+        .expect("oneshot");
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    // Unknown job ids → 404 on all three job routes.
+    let (status, _) = get(app.clone(), "/api/v1/owned/import/nope").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, body) = post(app.clone(), "/api/v1/owned/import/nope/confirm").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"]["code"], "not_found");
+    let (status, _) = post(app.clone(), "/api/v1/owned/import/nope/cancel").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // The lineage history of a fresh database is empty.
+    let (status, body) = get(app, "/api/v1/owned/imports").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn import_upload_budget_is_enforced() {
+    let mut cfg = test_import_config("oversize");
+    cfg.max_upload_bytes = 512;
+    let app = import_app(fresh_owned("oversize"), cfg);
+    let (status, body) = post_upload(
+        app,
+        "/api/v1/owned/import",
+        "big.mny",
+        vec![0u8; 1024],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(body["error"]["code"], "upload_too_large");
+}
+
+#[tokio::test]
+async fn import_preview_confirm_and_lineage() {
+    if !helper_available() {
+        eprintln!("skipping: the Java helper (jar + java) is unavailable");
+        return;
+    }
+    let cfg = test_import_config("import-flow");
+    let app = import_app(fresh_owned("import-flow"), cfg.clone());
+
+    let mny = repo_path("tests/fixtures/money_test.mny");
+    let bytes = std::fs::read(&mny).expect("fixture .mny must be readable");
+
+    // Preview: the format verdict, the counts and the balances — all
+    // before the owned database is touched.
+    let (status, body) = post_upload(
+        app.clone(),
+        "/api/v1/owned/import",
+        "money_test.mny",
+        bytes.clone(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let job_id = body["job_id"].as_str().expect("job_id").to_string();
+    assert!(job_id.starts_with("job-"), "opaque id shape: {job_id}");
+    assert_eq!(body["format"]["family"], "jet4");
+    assert_eq!(body["format"]["password_protected"], false);
+    assert_eq!(body["table_count"], 18);
+    assert_eq!(body["row_count"], 51);
+    let balances = body["balances"].as_array().expect("balances");
+    assert_eq!(balances.len(), 1, "the fixture is single-currency");
+    assert_eq!(balances[0]["currency"], "EUR");
+    assert_eq!(balances[0]["transactions"], 7);
+    let total = balances[0]["total"].as_f64().expect("total");
+    assert!(
+        (total - -95_434.75).abs() < 1e-6,
+        "Money's sign convention survives: {total}"
+    );
+    assert!(body["conflict"].is_null(), "first import of these bytes");
+    let fingerprint = body["fingerprint"].as_str().unwrap().to_string();
+    assert_eq!(fingerprint.len(), 64, "SHA-256 hex");
+
+    // The job view mirrors the preview while it exists.
+    let (status, body) = get(app.clone(), &format!("/api/v1/owned/import/{job_id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["status"], "previewed");
+    assert_eq!(body["preview"]["job_id"], job_id);
+
+    // Confirm: the ETL runs in tolerance, the lineage is recorded in
+    // namespace 1 and the generated source is published into the slot.
+    let (status, body) = post(app.clone(), &format!("/api/v1/owned/import/{job_id}/confirm")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["promoted"], true);
+    assert_eq!(body["lineage_index"], 1);
+    assert_eq!(body["etl"]["ok"], true, "the reconcile passed");
+    assert_eq!(
+        body["promoted_to"],
+        serde_json::json!(cfg.generated_db_path.display().to_string())
+    );
+
+    // The published source is now the application's source: the
+    // fixture-backed endpoints answer from the generated database, and
+    // the health probe reports a source.
+    let (status, body) = get(app.clone(), "/api/v1/owned/accounts").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 4);
+    let (status, body) = get(app.clone(), "/api/v1/health").await;
+    assert_eq!(status, StatusCode::OK);
+    let checks = body["checks"].as_array().expect("checks");
+    let file_check = checks
+        .iter()
+        .find(|c| c["name"] == "database_file")
+        .expect("database_file check");
+    assert_eq!(file_check["ok"], true, "the published source is readable");
+
+    // The lineage lists exactly this import.
+    let (status, body) = get(app.clone(), "/api/v1/owned/imports").await;
+    assert_eq!(status, StatusCode::OK);
+    let lineages = body.as_array().unwrap();
+    assert_eq!(lineages.len(), 1);
+    assert_eq!(lineages[0]["lineage_index"], 1);
+    assert_eq!(lineages[0]["tag"], "money_test.mny");
+    assert_eq!(lineages[0]["fingerprint"], fingerprint);
+    assert_eq!(lineages[0]["filename"], "money_test.mny");
+
+    // A replay of the identical bytes reports the conflict (the second
+    // preview is fine — the verdict is in the payload).
+    let (status, body) = post_upload(
+        app.clone(),
+        "/api/v1/owned/import",
+        "money_test.mny",
+        bytes,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["conflict"]["lineage_index"], 1);
+    assert_eq!(body["conflict"]["tag"], "money_test.mny");
+
+    // The imported job cannot be confirmed twice.
+    let (status, body) = post(app.clone(), &format!("/api/v1/owned/import/{job_id}/confirm")).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("imported"));
+}
+
+#[tokio::test]
+async fn import_protected_file_passwords() {
+    if !helper_available() {
+        eprintln!("skipping: the Java helper (jar + java) is unavailable");
+        return;
+    }
+    let cfg = test_import_config("protected");
+    let app = import_app(fresh_owned("protected"), cfg.clone());
+    let pw = repo_path("tests/fixtures/money_test_pw.mny");
+    let bytes = std::fs::read(&pw).expect("fixture .mny must be readable");
+
+    // The right password previews a protected file; the header probe
+    // already flagged it as password-protected.
+    let (status, body) = post_upload(
+        app.clone(),
+        "/api/v1/owned/import",
+        "money_test_pw.mny",
+        bytes.clone(),
+        Some("money-test"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["format"]["password_protected"], true);
+    assert_eq!(body["row_count"], 51);
+
+    // A wrong password → 422 wrong_password, and the failed preview
+    // leaves no staging behind.
+    let (status, body) = post_upload(
+        app.clone(),
+        "/api/v1/owned/import",
+        "money_test_pw.mny",
+        bytes,
+        Some("nope"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["error"]["code"], "wrong_password");
+    // The failed preview removed its own job directory: only the
+    // successful preview's staging remains.
+    let entries = std::fs::read_dir(&cfg.staging_dir)
+        .expect("staging exists")
+        .count();
+    assert_eq!(entries, 1, "a wrong password removes the job directory");
+}
+
+#[tokio::test]
+async fn import_cancel_removes_staging() {
+    if !helper_available() {
+        eprintln!("skipping: the Java helper (jar + java) is unavailable");
+        return;
+    }
+    let cfg = test_import_config("cancel");
+    let app = import_app(fresh_owned("cancel"), cfg.clone());
+    let mny = repo_path("tests/fixtures/money_test.mny");
+    let (status, body) = post_upload(
+        app.clone(),
+        "/api/v1/owned/import",
+        "money_test.mny",
+        std::fs::read(&mny).expect("fixture .mny must be readable"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let job_id = body["job_id"].as_str().expect("job_id").to_string();
+
+    let (status, body) = post(app.clone(), &format!("/api/v1/owned/import/{job_id}/cancel")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["status"], "cancelled");
+    assert!(!cfg.job_dir(&job_id).exists(), "staging removed");
+
+    // A cancelled job cannot be confirmed.
+    let (status, body) = post(app.clone(), &format!("/api/v1/owned/import/{job_id}/confirm")).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("cancelled"));
 }

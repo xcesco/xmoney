@@ -40,6 +40,12 @@ impl ErrorResponse {
 
     /// Builds an auth error (Task 013) with the given code.
     pub fn auth(code: &'static str, message: impl Into<String>) -> Self {
+        Self::custom(code, message)
+    }
+
+    /// Builds an error with an arbitrary code (issue #1's import
+    /// verdicts: `upload_too_large`, `import_timeout`, …).
+    pub fn custom(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             error: ApiError {
                 code: code.to_string(),
@@ -66,6 +72,11 @@ impl ErrorResponse {
             "wrong_password" | "corrupt_file" | "unsupported_format" => {
                 StatusCode::UNPROCESSABLE_ENTITY
             }
+            // Issue #1: the import service's own verdicts — an upload
+            // beyond the byte budget (413) and an exceeded time budget
+            // (504; the job's staging stays retryable).
+            "upload_too_large" => StatusCode::PAYLOAD_TOO_LARGE,
+            "import_timeout" => StatusCode::GATEWAY_TIMEOUT,
             // `helper_failed` (and anything unmapped) stays 500: an
             // infrastructure failure, not a client error.
             _ => StatusCode::INTERNAL_SERVER_ERROR,

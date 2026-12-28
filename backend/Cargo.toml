@@ -20,7 +20,7 @@ xmoney-persistence = { path = "crates/xmoney-persistence" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 utoipa = "6"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time"] }
 
 [profile.release]
 strip = true

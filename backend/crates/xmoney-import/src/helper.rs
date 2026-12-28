@@ -321,7 +321,7 @@ mod tests {
     fn parses_the_canned_inspect_contract() {
         let json = serde_json::json!({
             "ok": true, "bytes": 475136, "format": "V2000",
-            "formatFamily": "Jet4", "product": null,
+            "formatFamily": "JET4", "product": null,
             "passwordNeeded": false,
             "tables": [{"name": "ACCT", "rows": 4, "system": false, "hidden": false}],
             "tableCount": 1, "rowCount": 4, "warnings": []
@@ -330,7 +330,7 @@ mod tests {
         assert!(facts.ok);
         assert_eq!(facts.bytes, 475136);
         assert_eq!(facts.format, "V2000");
-        assert_eq!(facts.format_family, "Jet4");
+        assert_eq!(facts.format_family, "JET4");
         assert_eq!(facts.product, None);
         assert!(!facts.password_needed);
         assert_eq!(facts.tables.len(), 1);
@@ -391,7 +391,8 @@ mod tests {
         assert_eq!(facts.table_count, 18, "the fixture carries 18 tables");
         assert_eq!(facts.row_count, 51);
         assert!(!facts.password_needed);
-        assert_eq!(facts.format_family, "Jet4");
+        // The helper's vocabulary is uppercase (MnyHelper.family()).
+        assert_eq!(facts.format_family, "JET4");
 
         let pw = fixtures.join("money_test_pw.mny");
         // Wrong password (the helper compares case-insensitively):

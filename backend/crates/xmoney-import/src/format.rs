@@ -93,6 +93,23 @@ pub enum DatabaseFamily {
     Ace,
 }
 
+impl DatabaseFamily {
+    /// The stable snake_case name — the API's `format.family`
+    /// vocabulary (the serde representation, without the JSON quotes).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            DatabaseFamily::Msisam => "msisam",
+            DatabaseFamily::Jet3 => "jet3",
+            DatabaseFamily::Jet4 => "jet4",
+            DatabaseFamily::Access2007 => "access2007",
+            DatabaseFamily::Access2010 => "access2010",
+            DatabaseFamily::Access2016 => "access2016",
+            DatabaseFamily::Access2019 => "access2019",
+            DatabaseFamily::Ace => "ace",
+        }
+    }
+}
+
 /// What the header probe learned about a `.mny` file.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MnyHeader {

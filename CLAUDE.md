@@ -786,6 +786,58 @@ machine/session specifics learned while building Tasks 001–003.
   s390x **and windows amd64** — one toolchain covers every target
   edition of issues #1–#2 (verified with `docker manifest inspect`).
 
+## Backend pitfalls (issue #1 — import service, commit E)
+
+- **Gated tests need a JRE in the container**: the helper tests
+  (`xmoney-import` lib, `xmoney-api` tests/api.rs import suite)
+  check `helper_available()` — jar exists (gitignored, built by
+  `scripts/build-helper.sh`) **and** `java -version` succeeds — else
+  `eprintln!("skipping: …")` + return. Plain `rust:1-bookworm` runs
+  skip them; the JRE-augmented run
+  (`apt-get install -y -qq openjdk-17-jre-headless` inside the
+  container) executes them. Both runs must stay green (145 tests
+  each once commit E lands).
+- **The helper's format vocabulary is UPPERCASE** (`MnyHelper.family()`
+  → "JET4"/"MSISAM"/"JET3"/"ACE"), while `format::DatabaseFamily`'s
+  serde/Display is lowercase — `as_str()` bridges them. Comparing
+  `serde_json::to_string(&DatabaseFamily::Jet4)` to "jet4" fails (the
+  JSON string keeps its quotes).
+- **Container recreation loses `/tmp`** (and the in-memory job
+  store): `docker compose up -d` after a backend rebuild wiped the
+  fixture copied with `docker compose cp` — re-copy before probing.
+  The named volume `/imports` **does** persist: stale staging dirs
+  outlive the jobs that created them (404 on the job, dir swept by
+  the 24 h TTL).
+- **`sic_codes` reconcile is namespaced through its category FK**
+  (ADR-027 updated): the upserts run with the same offset
+  immediately before the reconcile, so a shared SIC code points at
+  this run's categories at check time. Unfiltered it counted the
+  whole union — the live stack's real import failed the fixture
+  import's check exactly there (`rows/sic_codes` source 3 vs owned
+  128).
+- **utoipa 6 `request_body` keys**: `item_schema`, `example`,
+  `examples`, `encoding(...)`, `extensions(...)` — there is **no**
+  `content_description` (and a failing macro silently swallows the
+  fn, producing spurious unused-import warnings elsewhere).
+- **`File::options().write(true).open(dir)` is EISDIR**: a
+  read-only `File::open(dir)` suffices for `set_modified` (the
+  sweep unit test).
+- **Multi-arch runtime needs the JRE copied in**: the backend
+  image's helper stage is `eclipse-temurin:17-jdk` (javac +
+  `jar cf`), the runtime adds `COPY --from=eclipse-temurin:17-jre
+  /opt/java/openjdk` + the jars under `/opt/xmoney(/lib)` and
+  pre-creates/chowns `/imports` 10001:10001 (the `/owned` pattern).
+  The dep-cache layer's COPY list must name **every** workspace
+  crate manifest — `xmoney-import` was missing and `|| true` hid it.
+- **`SourceSlot` is the runtime swap**: `AppState.source` is
+  `Arc<RwLock<Option<Arc<SourcePair>>>>`; confirm promotes the
+  generated DB (tmp copy + rename, atomic) and publishes it — no
+  restart. Tests build routers with `SourceSlot::from_optional(…)` /
+  `SourceSlot::empty()`; the api import tests use
+  `test_import_config(tag)` (staging/generated paths under
+  `temp_dir` keyed by tag + `process::id()` — the Task 006 race
+  family).
+
 ## Git
 
 - Branch `master`; remote `origin` = `git@github.com:xcesco/xmoney.git`

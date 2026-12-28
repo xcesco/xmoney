@@ -94,7 +94,10 @@ impl SqliteDatabase {
     /// `SQLITE_OPEN_READ_ONLY` alone does not flip the `query_only` pragma,
     /// so it is set explicitly to make the read-only intent observable via
     /// `PRAGMA query_only` (used by `database_info` and the health check).
-    pub(crate) fn connect(path: &Path) -> Result<Connection> {
+    ///
+    /// Public for the API's import service (issue #1), which previews a
+    /// freshly built per-job source database before the user confirms.
+    pub fn connect(path: &Path) -> Result<Connection> {
         let conn =
             Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(map_err)?;
         conn.pragma_update(None, "query_only", 1).map_err(map_err)?;

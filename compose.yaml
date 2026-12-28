@@ -9,9 +9,12 @@
 #                    #1); with neither, the API starts empty. The
 #                    XMoney-owned database (Task 003) lives on the
 #                    writable `xmoney-owned` named volume at /owned, its
-#                    backups (Task 014) on `xmoney-backups` at /backups.
-#                    NOT published on the host: reachable only from the
-#                    frontend through the internal `xmoney` network.
+#                    backups (Task 014) on `xmoney-backups` at /backups,
+#                    and the import service's per-job staging
+#                    directories (issue #1) on `xmoney-imports` at
+#                    /imports. NOT published on the host: reachable
+#                    only from the frontend through the internal
+#                    `xmoney` network.
 #   xmoney-frontend  Angular SPA served by unprivileged nginx, which also
 #                    reverse-proxies /api and /swagger-ui to the backend.
 #                    Published on XMONEY_BIND (default 127.0.0.1 — no auth
@@ -46,11 +49,17 @@ services:
       # named volume), keeping the newest XMONEY_BACKUP_KEEP of them.
       XMONEY_BACKUP_DIR: ${XMONEY_BACKUP_DIR:-/backups}
       XMONEY_BACKUP_KEEP: ${XMONEY_BACKUP_KEEP:-10}
+      # Issue #1: the import service stages each upload in its own
+      # private directory under XMONEY_IMPORT_DIR (a named volume) and
+      # rejects uploads above XMONEY_IMPORT_MAX_UPLOAD_MB.
+      XMONEY_IMPORT_DIR: ${XMONEY_IMPORT_DIR:-/imports}
+      XMONEY_IMPORT_MAX_UPLOAD_MB: ${XMONEY_IMPORT_MAX_UPLOAD_MB:-64}
     volumes:
       - ./data:/data:ro
       - xmoney-source:/source
       - xmoney-owned:/owned
       - xmoney-backups:/backups
+      - xmoney-imports:/imports
     expose:
       - "8080" # internal network only
     healthcheck:
@@ -110,3 +119,4 @@ volumes:
   xmoney-source:
   xmoney-owned:
   xmoney-backups:
+  xmoney-imports:
