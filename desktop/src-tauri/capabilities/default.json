@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/capabilities.json",
+  "identifier": "default",
+  "description": "Least-privilege desktop capability: the Tauri core only. Every data operation goes through the typed commands in src-tauri/src/commands.rs — there is no shell, filesystem or generic SQL bridge for the webview (issue #2, item 3).",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

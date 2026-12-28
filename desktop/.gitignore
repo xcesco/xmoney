@@ -1,0 +1,11 @@
+# The desktop crate's build artifacts.
+target/
+
+# Tauri's generated JSON schemas + capability manifests (regenerated
+# by tauri-build at compile time).
+gen/
+
+# The bundled JRE (Windows CI downloads the Temurin JRE here; a fresh
+# checkout keeps the placeholder `jre/.gitkeep`). Never committed.
+jre/*
+!jre/.gitkeep

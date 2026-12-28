@@ -1,0 +1,38 @@
+[package]
+name = "xmoney-desktop"
+description = "XMoney desktop host (Tauri 2): the Windows edition of the same application layer, no Axum"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+
+# The `version` above is one of the three copies of the single
+# application version (with `backend/Cargo.toml`'s workspace version and
+# `frontend/src/app/core/version.ts`) — issue #2's release rule keeps
+# them in step.
+
+[lib]
+name = "xmoney_desktop"
+path = "src/lib.rs"
+
+[[bin]]
+name = "xmoney-desktop"
+path = "src/main.rs"
+
+[dependencies]
+tauri = "2"
+anyhow = "1"
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+xmoney-core = { path = "../../backend/crates/xmoney-core" }
+xmoney-import = { path = "../../backend/crates/xmoney-import" }
+xmoney-persistence = { path = "../../backend/crates/xmoney-persistence" }
+xmoney-application = { path = "../../backend/crates/xmoney-application" }
+
+[build-dependencies]
+tauri-build = "2"
+
+# A **separate** Cargo workspace: the desktop host is built by the
+# Tauri CLI (and the Windows CI), never by the backend's
+# `cargo test --workspace`. The path dependencies re-enter the backend
+# workspace's crates as plain path deps.
+[workspace]

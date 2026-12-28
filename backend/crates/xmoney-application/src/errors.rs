@@ -11,7 +11,10 @@ use utoipa::ToSchema;
 use xmoney_core::Error;
 
 /// Machine-readable error payload.
-#[derive(Serialize, ToSchema)]
+///
+/// `Debug`/`PartialEq` are test-facing only (the desktop workspace's
+/// unit tests compare codes); nothing in either adapter reads them.
+#[derive(Debug, PartialEq, Serialize, ToSchema)]
 pub struct ApiError {
     /// Stable code, e.g. `table_not_found`.
     pub code: String,

@@ -5,6 +5,7 @@
     "ng": "ng",
     "start": "ng serve",
     "build": "ng build",
+    "build:desktop": "ng build --configuration desktop",
     "watch": "ng build --watch --configuration development",
     "test": "ng test"
   },
@@ -28,6 +29,7 @@
     "@angular/build": "^21.2.34",
     "@angular/cli": "^21.2.34",
     "@angular/compiler-cli": "^21.2.0",
+    "@tauri-apps/cli": "^2.0.0",
     "happy-dom": "^20.0.0",
     "prettier": "^3.8.1",
     "typescript": "~5.9.2",
