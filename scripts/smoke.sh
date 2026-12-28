@@ -113,8 +113,8 @@ accounts_json="$(curl -fsS "${BASE}/api/v1/domain/accounts")"
 check "domain accounts carry computed balances" \
   sh -c "echo '$accounts_json' | grep -q '\"balance\":'"
 owned_json="$(curl -fsS "${BASE}/api/v1/owned/info")"
-check "owned database migrated to schema version 8 (investments)" \
-  sh -c "echo '$owned_json' | grep -q '\"schema_version\":8'"
+check "owned database migrated to schema version 9 (currencies write)" \
+  sh -c "echo '$owned_json' | grep -q '\"schema_version\":9'"
 check "owned database records the 0002_accounts_write migration" \
   sh -c "echo '$owned_json' | grep -q '\"name\":\"0002_accounts_write\"'"
 check "owned database records the 0003_transaction_status migration" \
@@ -129,6 +129,10 @@ check "owned database records the 0007_budgets_write migration" \
   sh -c "echo '$owned_json' | grep -q '\"name\":\"0007_budgets_write\"'"
 check "owned database records the 0008_investments migration" \
   sh -c "echo '$owned_json' | grep -q '\"name\":\"0008_investments\"'"
+check "owned database records the 0009_currencies_write migration" \
+  sh -c "echo '$owned_json' | grep -q '\"name\":\"0009_currencies_write\"'"
+check "owned currencies list answers (issue #1)" \
+  curl -fsS "${BASE}/api/v1/owned/currencies"
 check "owned database exposes the domain tables" \
   sh -c "echo '$owned_json' | grep -q '\"name\":\"transactions\"'"
 # Accounts write path (Task 006): the read model serves computed

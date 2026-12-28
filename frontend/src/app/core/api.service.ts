@@ -1,4 +1,4 @@
-import { HttpClient, HttpParams } from '@angular/common/http';
+import { HttpClient, HttpErrorResponse, HttpParams } from '@angular/common/http';
 import { inject, Injectable } from '@angular/core';
 import { Observable } from 'rxjs';
 
@@ -14,9 +14,11 @@ import {
   Category,
   CategoryInput,
   Currency,
+  CurrencyInput,
   DatabaseInfo,
   HealthResponse,
   OwnedAccount,
+  OwnedCurrency,
   OwnedBudget,
   OwnedBudgetItem,
   OwnedCategory,
@@ -45,6 +47,7 @@ import {
   OwnedOccurrence,
   OwnedRecurrence,
   RecurrenceInput,
+  TransactionInput,
   TransactionPage,
   TransactionParams,
   OwnedInvestmentTransaction,
@@ -57,6 +60,20 @@ import {
 } from './models';
 
 const API_BASE = '/api/v1';
+
+/**
+ * True when the request failed because **no Money source exists**
+ * (issue #1's empty first run): the source-bound views answer
+ * `409 source_missing`. Pages use it to swap the error card for a
+ * first-run empty state.
+ */
+export function isSourceMissing(err: unknown): boolean {
+  return (
+    err instanceof HttpErrorResponse &&
+    err.status === 409 &&
+    (err.error as { error?: { code?: string } } | null)?.error?.code === 'source_missing'
+  );
+}
 
 /**
  * Typed client for the XMoney REST API. Every method maps 1:1 to an
@@ -186,6 +203,28 @@ export class ApiService {
   /** Clears the close stamp; nothing is ever removed by the cycle. */
   reopenOwnedAccount(id: number): Observable<OwnedAccount> {
     return this.http.post<OwnedAccount>(`${API_BASE}/owned/accounts/${id}/reopen`, {});
+  }
+
+  // -- Currencies & manual entry (issue #1, empty first run) -----------------
+
+  /** Every owned currency with its referencing-account count. */
+  ownedCurrencies(): Observable<OwnedCurrency[]> {
+    return this.http.get<OwnedCurrency[]>(`${API_BASE}/owned/currencies`);
+  }
+
+  /** Creates a currency inside XMoney (`source_id` stays null). */
+  createCurrency(input: CurrencyInput): Observable<OwnedCurrency> {
+    return this.http.post<OwnedCurrency>(`${API_BASE}/owned/currencies`, input);
+  }
+
+  /** Records a transaction by hand (`source_id` null, status uncleared). */
+  createTransaction(input: TransactionInput): Observable<OwnedTransaction> {
+    return this.http.post<OwnedTransaction>(`${API_BASE}/owned/transactions`, input);
+  }
+
+  /** Replaces the managed fields of a transaction (status untouched). */
+  updateTransaction(id: number, input: TransactionInput): Observable<OwnedTransaction> {
+    return this.http.patch<OwnedTransaction>(`${API_BASE}/owned/transactions/${id}`, input);
   }
 
   // -- Transaction register (Task 007) ---------------------------------------

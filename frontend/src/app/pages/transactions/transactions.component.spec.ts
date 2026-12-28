@@ -31,6 +31,7 @@ function account(
   return {
     source_id: overrides.id,
     currency_id: 43,
+    currency_owned_id: 43,
     currency_iso: 'EUR',
     account_kind: 'bank',
     institution: null,
@@ -439,6 +440,52 @@ describe('TransactionsComponent', () => {
 
     // No PATCH was made — afterEach `http.verify()` would catch one.
     expect(normalize(root.textContent)).toContain('Non registrata');
+  });
+
+  it('opens the manual-entry dialog from the header button (issue #1)', async () => {
+    const fixture = renderFixture([ROW_A]);
+    const root = fixture.nativeElement as HTMLElement;
+
+    const button = root.querySelector<HTMLButtonElement>('[data-testid="transactions-new"]')!;
+    expect(button).toBeTruthy();
+    button.click();
+    fixture.detectChanges();
+
+    await vi.waitFor(() => {
+      const title = document.querySelector('[data-testid="transaction-dialog-title"]');
+      expect(title).toBeTruthy();
+      expect(normalize(title!.textContent)).toBe('Nuovo movimento');
+    });
+    // Cancel closes it without any request.
+    (document.querySelector('[data-testid="dialog-cancel"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="transaction-dialog-title"]')).toBeNull();
+    });
+  });
+
+  it('edits a row through the menu, pre-filled (issue #1)', async () => {
+    const fixture = renderFixture([ROW_A]);
+    const root = fixture.nativeElement as HTMLElement;
+
+    root.querySelector<HTMLButtonElement>('[data-testid="tx-actions"]')!.click();
+    fixture.detectChanges();
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="tx-edit"]')).toBeTruthy();
+    });
+    (document.querySelector('[data-testid="tx-edit"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    await vi.waitFor(() => {
+      const title = document.querySelector('[data-testid="transaction-dialog-title"]');
+      expect(title).toBeTruthy();
+      expect(normalize(title!.textContent)).toBe('Modifica movimento');
+    });
+    // The row's fields pre-fill the form (locale comma in the amount).
+    const amount = document.querySelector<HTMLInputElement>('[data-testid="dialog-amount"]')!;
+    expect(amount.value).toBe('-2,5');
+    const date = document.querySelector<HTMLInputElement>('[data-testid="dialog-date"]')!;
+    expect(date.value).toBe('2026-03-02');
   });
 
   it('pages through the register with the prev/next controls', () => {

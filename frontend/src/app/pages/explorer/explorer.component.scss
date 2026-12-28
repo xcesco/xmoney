@@ -253,3 +253,9 @@
   font-size: 0.85rem;
   color: var(--xmoney-warn);
 }
+// Issue #1 (empty first run): the source-absent hint.
+.pane-empty {
+  font-size: 0.85rem;
+  color: var(--xmoney-text-muted);
+  padding: 0.5rem 0;
+}

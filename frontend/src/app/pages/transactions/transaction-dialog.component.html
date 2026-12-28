@@ -1,0 +1,88 @@
+<h2 mat-dialog-title data-testid="transaction-dialog-title">{{ title() }}</h2>
+<mat-dialog-content>
+  @if (noAccounts()) {
+    <p class="transaction-form__no-accounts" data-testid="transaction-dialog-no-accounts">
+      {{ settings.t('transactions.dialog.noAccounts') }}
+    </p>
+  }
+  <form class="transaction-form">
+    <mat-form-field>
+      <mat-label>{{ settings.t('transactions.dialog.account') }}</mat-label>
+      <mat-select [formControl]="accountId" data-testid="dialog-account">
+        @for (account of data.accounts; track account.id) {
+          <mat-option [value]="account.id">{{ account.name }}</mat-option>
+        }
+      </mat-select>
+      @if (accountId.invalid && accountId.touched) {
+        <mat-error data-testid="dialog-account-error">
+          {{ settings.t('transactions.dialog.accountError') }}
+        </mat-error>
+      }
+    </mat-form-field>
+
+    <mat-form-field>
+      <mat-label>{{ settings.t('transactions.dialog.date') }}</mat-label>
+      <input
+        matInput
+        type="date"
+        [formControl]="date"
+        data-testid="dialog-date"
+      />
+    </mat-form-field>
+
+    <mat-form-field>
+      <mat-label>{{ settings.t('transactions.dialog.amount') }}</mat-label>
+      <input matInput [formControl]="amount" data-testid="dialog-amount" required />
+      @if (amount.invalid && amount.touched) {
+        <mat-error data-testid="dialog-amount-error">
+          {{ settings.t('transactions.dialog.amountError') }}
+        </mat-error>
+      }
+    </mat-form-field>
+
+    <mat-form-field>
+      <mat-label>{{ settings.t('transactions.dialog.category') }}</mat-label>
+      <mat-select [formControl]="categoryId" data-testid="dialog-category">
+        <mat-option [value]="null">
+          {{ settings.t('transactions.dialog.noCategory') }}
+        </mat-option>
+        @for (category of data.categories; track category.id) {
+          <mat-option [value]="category.id">{{ category.name }}</mat-option>
+        }
+      </mat-select>
+    </mat-form-field>
+
+    <mat-form-field>
+      <mat-label>{{ settings.t('transactions.dialog.payee') }}</mat-label>
+      <mat-select [formControl]="payeeId" data-testid="dialog-payee">
+        <mat-option [value]="null">{{ settings.t('transactions.dialog.noPayee') }}</mat-option>
+        @for (payee of data.payees; track payee.id) {
+          <mat-option [value]="payee.id">{{ payee.name }}</mat-option>
+        }
+      </mat-select>
+    </mat-form-field>
+
+    <mat-form-field>
+      <mat-label>{{ settings.t('transactions.dialog.memo') }}</mat-label>
+      <input matInput [formControl]="memo" data-testid="dialog-memo" />
+    </mat-form-field>
+
+    @if (errorMessage(); as message) {
+      <p class="dialog-error" data-testid="dialog-error">{{ message }}</p>
+    }
+  </form>
+</mat-dialog-content>
+<mat-dialog-actions align="end">
+  <button mat-button type="button" (click)="cancel()" data-testid="dialog-cancel">
+    {{ settings.t('common.cancel') }}
+  </button>
+  <button
+    mat-flat-button
+    type="button"
+    (click)="save()"
+    [disabled]="noAccounts() || saving()"
+    data-testid="dialog-save"
+  >
+    {{ settings.t('transactions.dialog.save') }}
+  </button>
+</mat-dialog-actions>

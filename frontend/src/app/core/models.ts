@@ -288,6 +288,10 @@ export interface OwnedAccount {
   currency_id: number | null;
   /** ISO code of the currency (never invented: `null` stays `null`). */
   currency_iso: string | null;
+  /** Owned `currencies.id` of the account's currency, when set
+   * (issue #1): the writable vocabulary — it reaches XMoney-created
+   * currencies, which have no source handle. */
+  currency_owned_id: number | null;
   account_kind: AccountKind;
   institution: string | null;
   /** The account's icon: a bank-registry id (the picker's vocabulary)
@@ -307,6 +311,8 @@ export interface OwnedAccount {
 /** The managed fields of an account (create = full body, update = replace). */
 export interface AccountInput {
   name: string;
+  /** An owned `currencies.id` **or** a source handle — the backend
+   * resolves both (issue #1); the pickers send the owned id. */
   currency_id: number | null;
   account_kind: AccountKind;
   institution: string | null;
@@ -314,6 +320,46 @@ export interface AccountInput {
   icon_id: string | null;
   /** Per-account icon colour (`null` = the catalogue's suggestion). */
   icon_color: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// Issue #1 — the empty-first-run setup half: currencies and the manual
+// transaction entry. All rows carry `source_id: null` (created inside
+// XMoney) until an import or the ETL gives them provenance.
+// ---------------------------------------------------------------------------
+
+/** A currency of the owned database (setup half of issue #1). */
+export interface OwnedCurrency {
+  id: number;
+  /** `CRNC.hcrnc` provenance; `null` = created inside XMoney. */
+  source_id: number | null;
+  name: string;
+  /** ISO code (e.g. `EUR`), stored verbatim; `null` allowed. */
+  iso_code: string | null;
+  /** Symbol (e.g. `€`), stored verbatim; `null` allowed. */
+  symbol: string | null;
+  /** Accounts referencing this currency (computed on read). */
+  account_count: number;
+}
+
+/** The input of a currency create (name trimmed, must be non-empty). */
+export interface CurrencyInput {
+  name: string;
+  iso_code?: string | null;
+  symbol?: string | null;
+}
+
+/** The input of a manual transaction create/update (issue #1). */
+export interface TransactionInput {
+  /** Owned `accounts.id`. */
+  account_id: number;
+  category_id?: number | null;
+  payee_id?: number | null;
+  /** ISO `YYYY-MM-DD`; `null`/omitted = undated (sorts last). */
+  date?: string | null;
+  /** Currency units, Money's sign convention (expenses negative). */
+  amount: number;
+  memo?: string | null;
 }
 
 /** One applied schema migration of the owned database. */

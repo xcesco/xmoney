@@ -152,21 +152,27 @@ test.describe('Settings', () => {
     await page.goto('/settings');
     await expect(page.getByTestId('backup-card')).toBeVisible();
 
-    // The backup volume persists across runs: remember the row count
-    // and the current newest name, then run a backup.
+    // The backup volume persists across runs and prunes at
+    // XMONEY_BACKUP_KEEP (default 10): once the volume hits the cap a
+    // new backup replaces the oldest instead of growing the list, so
+    // the row count is not a reliable signal — poll the newest row's
+    // name instead (timestamp names sort newest-first).
     const rows = page.locator('[data-testid="backup-list"] .backup-row');
-    const before = await rows.count();
+    const prevNewest = await rows.first().getAttribute('data-name');
     await page.getByTestId('backup-run').click();
     // Signal write-back and the list re-render lag a frame: poll.
     await expect
-      .poll(async () => rows.count(), { timeout: 10_000 })
-      .toBe(before + 1);
+      .poll(async () => rows.first().getAttribute('data-name'), {
+        timeout: 10_000,
+      })
+      .not.toBe(prevNewest);
 
     // The newest row is the one just created (names are timestamps):
     // restore it through the D11 confirm.
     const newest = rows.first();
     const name = await newest.getAttribute('data-name');
     expect(name).toMatch(/^xmoney-\d{8}-\d{6}\.sqlite$/);
+    expect(name).not.toBe(prevNewest);
     await newest.getByTestId('backup-restore').click();
     const dialog = page.getByTestId('confirm-dialog');
     await expect(dialog).toBeVisible();
@@ -181,7 +187,13 @@ test.describe('Settings', () => {
         .locator('mat-snack-bar-container')
         .filter({ hasText: 'Database ripristinato.' }),
     ).toBeVisible();
-    await expect.poll(async () => rows.count(), { timeout: 10_000 }).toBe(before + 1);
+    // The restore does not consume the backup: the newest row survives
+    // the reload with the same name.
+    await expect
+      .poll(async () => rows.first().getAttribute('data-name'), {
+        timeout: 10_000,
+      })
+      .toBe(name);
   });
 });
 
@@ -436,10 +448,11 @@ test.describe('Owned database (Task 003) + ETL (Task 004)', () => {
     // Migrated through the write-path schema (Tasks 006/007), the
     // per-account icon columns (Task 016 follow-up), the
     // categories/payees/SIC schema (Task 008), the recurrence family
-    // (Task 010), the budgets write path (Task 011) and the
-    // investments family (Task 012), all migrations recorded.
-    expect(body.schema_version).toBe(8);
-    expect(body.migrations).toHaveLength(8);
+    // (Task 010), the budgets write path (Task 011), the investments
+    // family (Task 012) and the currencies write path (issue #1), all
+    // migrations recorded.
+    expect(body.schema_version).toBe(9);
+    expect(body.migrations).toHaveLength(9);
     expect(body.migrations[0].name).toBe('0001_init');
     expect(body.migrations[1].name).toBe('0002_accounts_write');
     expect(body.migrations[2].name).toBe('0003_transaction_status');
@@ -448,6 +461,7 @@ test.describe('Owned database (Task 003) + ETL (Task 004)', () => {
     expect(body.migrations[5].name).toBe('0006_recurrences');
     expect(body.migrations[6].name).toBe('0007_budgets_write');
     expect(body.migrations[7].name).toBe('0008_investments');
+    expect(body.migrations[8].name).toBe('0009_currencies_write');
     for (const migration of body.migrations) {
       expect(typeof migration.applied_at).toBe('string');
     }
@@ -926,6 +940,72 @@ test.describe('Transactions (Task 007)', () => {
     // Reset restores the canonical order.
     await page.getByTestId('columns-reset').click();
     await expect.poll(firstHeader).toMatch(/Data|Date/);
+  });
+
+  test('records and edits a manual transaction (issue #1)', async ({ page }) => {
+    await page.goto('/transactions');
+    await expect(page.getByTestId('transaction-row').first()).toBeVisible();
+
+    // -- record: the header button opens the manual-entry dialog --
+    await page.getByTestId('transactions-new').click();
+    const dialog = page.locator('app-transaction-dialog');
+    await expect(dialog.getByTestId('transaction-dialog-title')).toBeVisible();
+    await expect(dialog.getByTestId('dialog-save')).toBeEnabled();
+
+    // Account: open the picker and take the first option.
+    await dialog.getByTestId('dialog-account').click();
+    await page.locator('mat-option').first().click();
+
+    await dialog.getByTestId('dialog-date').fill('2026-12-27');
+    await dialog.getByTestId('dialog-amount').fill('-4,75');
+    const memo = `e2e-manuale-${Date.now()}`;
+    await dialog.getByTestId('dialog-memo').fill(memo);
+    await dialog.getByTestId('dialog-save').click();
+    await expect(dialog).toBeHidden();
+
+    // The snackbar confirms; the register reloads.
+    await expect(
+      page
+        .locator('mat-snack-bar-container')
+        .filter({ hasText: /registrato|recorded/i })
+        .first(),
+    ).toBeVisible();
+
+    // The owned volume accumulates every run: narrow the register to
+    // this run's row through the memo filter (applied on Enter).
+    await page.getByTestId('filter-memo').fill(memo);
+    await page.getByTestId('filter-memo').press('Enter');
+    const row = page.getByTestId('transaction-row').first();
+    await expect(row).toBeVisible();
+    await expect(row).toContainText(/4,75/);
+    await expect(page.getByTestId('memo-row').first()).toContainText(memo);
+
+    // -- edit: the row menu pre-fills the same dialog --
+    await row.getByTestId('tx-actions').click();
+    await page.getByTestId('tx-edit').click();
+    await expect(dialog.getByTestId('transaction-dialog-title')).toContainText(
+      /Modifica|Edit/,
+    );
+    await expect(dialog.getByTestId('dialog-amount')).toHaveValue('-4,75');
+    await expect(dialog.getByTestId('dialog-memo')).toHaveValue(memo);
+    await dialog.getByTestId('dialog-amount').fill('5,25');
+    await dialog.getByTestId('dialog-save').click();
+    await expect(dialog).toBeHidden();
+    await expect(
+      page
+        .locator('mat-snack-bar-container')
+        .filter({ hasText: /aggiornato|updated/i })
+        .first(),
+    ).toBeVisible();
+
+    // The memo filter is still active and the row now shows the new amount.
+    await expect(row).toContainText(/5,25/);
+    await expect(page.getByTestId('memo-row').first()).toContainText(memo);
+
+    // Wait the snackbars out: the container intercepts later tests' clicks.
+    await expect(page.locator('mat-snack-bar-container').first()).toBeHidden({
+      timeout: 8000,
+    });
   });
 });
 

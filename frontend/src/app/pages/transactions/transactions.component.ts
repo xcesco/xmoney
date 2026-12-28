@@ -43,6 +43,7 @@ import { FinancialInstitutionIconComponent } from '../../ui/financial-institutio
 import { XMoneyIconComponent } from '../../ui/xmoney-icon.component';
 import { XmTone } from '../../ui/tone';
 import { SplitsDialogComponent } from './splits-dialog.component';
+import { TransactionDialogComponent } from './transaction-dialog.component';
 
 /** Canonical order of the clearing statuses — stable, never reordered. */
 export const TRANSACTION_STATUSES: readonly TransactionStatus[] = [
@@ -337,6 +338,33 @@ export class TransactionsComponent {
           error: () => this.notify(this.settings.t('transactions.actionFailed')),
         });
       });
+  }
+
+  /**
+   * Opens the manual-entry dialog (issue #1): `transaction === null`
+   * records a new row, otherwise the row's fields prefill an edit.
+   * The saved row reloads the register (its status survives edits —
+   * ADR-018 policy).
+   */
+  protected openEntryDialog(transaction: OwnedTransaction | null): void {
+    const ref = this.dialog.open(TransactionDialogComponent, {
+      width: 'min(480px, 92vw)',
+      data: {
+        transaction,
+        accounts: this.accounts(),
+        categories: this.categories(),
+        payees: this.payees(),
+      },
+    });
+    ref.afterClosed().subscribe((result: { saved: boolean } | undefined) => {
+      if (!result?.saved) return;
+      this.notify(
+        transaction === null
+          ? this.settings.t('transactions.dialog.created')
+          : this.settings.t('transactions.dialog.updated'),
+      );
+      this.load();
+    });
   }
 
   /** Opens the splits dialog for one transaction. */

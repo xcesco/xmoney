@@ -710,6 +710,37 @@ machine/session specifics learned while building Tasks 001–003.
   (fresh owned DB at a `process::id()` path, `service/domain: None`);
   `fresh_app(tag)` keeps its own tag — same race family as Task 006.
 
+## Frontend pitfalls (issue #1 — empty first run UI)
+
+- `OwnedAccount.currency_owned_id` is a **required** field in
+  `models.ts`: every spec that hand-builds an `OwnedAccount` fixture
+  (accounts, overview, transactions, investments, reports, schedule,
+  api.service) must carry it or vitest fails TS2322 (the helper's
+  `...overrides` spread does not hide the missing default).
+- `FormControl<string>(…).value` is `string | null` — `(x.value ?? '')
+  .trim()` before any string op (TS2531 "Object is possibly 'null'" in
+  the transaction dialog's save()).
+- **The e2e backup test cannot count rows**: the backups volume hits
+  the `XMONEY_BACKUP_KEEP` (10) cap and prunes on every new backup —
+  `rows.count()` stays flat. Poll the **newest row's name**
+  (`rows.first().getAttribute('data-name')`, `.not.toBe(prev)`) —
+  timestamp names sort newest-first, cap-independent.
+- **Schema-version probes go stale with every migration**: commit A
+  (0009_currencies_write) broke `smoke.sh` ("schema version 8") and
+  the e2e owned-snapshot test (`toHaveLength(8)`). Bump both together
+  with the migration.
+- The register's memo filter applies on **Enter** (`applyFilters()`),
+  not per keystroke; the memo renders in the sibling `tr.memo-row`,
+  never inside `tr.transaction-row` — an e2e row lookup that filters
+  by memo text must filter the rows then take `.first()`, and the
+  unique-memo timestamp keeps accumulated-volume runs apart.
+- `docker run -v "$PWD/frontend:/w"` in the **main session** follows a
+  drifted cwd (the tool's cwd survives `cd`s between calls): a wrong
+  `$PWD` silently mounts an empty dir and `npx ng test` dies with
+  "could not determine executable to run". Mount absolute paths.
+- `scripts/smoke.sh` has no execute bit on this box — run it as
+  `bash scripts/smoke.sh`.
+
 ## Git
 
 - Branch `master`; remote `origin` = `git@github.com:xcesco/xmoney.git`

@@ -21,6 +21,12 @@
         <div class="pane-loading">
           <mat-progress-spinner mode="indeterminate" diameter="32" />
         </div>
+      } @else if (sourceMissing()) {
+        <!-- Issue #1 (empty first run): nothing to explore until a
+             Money source exists. -->
+        <p class="pane-empty" data-testid="explorer-source-absent">
+          {{ settings.t('explorer.sourceAbsent') }}
+        </p>
       } @else if (tablesError(); as err) {
         <p class="pane-error">
           {{ settings.t('common.error') }}: {{ err }}

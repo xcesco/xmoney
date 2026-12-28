@@ -32,6 +32,7 @@ function account(overrides: Partial<OwnedAccount> & Pick<OwnedAccount, 'id' | 'n
   return {
     source_id: overrides.id,
     currency_id: 1,
+    currency_owned_id: 1,
     currency_iso: 'EUR',
     account_kind: 'bank',
     institution: null,

@@ -152,6 +152,7 @@ describe('ApiService', () => {
       source_id: null,
       name: 'Nuovo conto',
       currency_id: null,
+      currency_owned_id: null,
       currency_iso: null,
       account_kind: 'bank',
       institution: null,

@@ -172,6 +172,28 @@
             </dl>
           </mat-card-content>
         </mat-card>
+      } @else {
+        <!-- Issue #1 (empty first run): no Money source — the app is
+             usable by hand from the very first run. -->
+        <mat-card class="first-run-card" data-testid="first-run-card">
+          <mat-card-header>
+            <mat-card-title>
+              <xm-icon icon="navigation:database" [size]="20" [decorative]="true" />
+              {{ settings.t('overview.sourceAbsent.title') }}
+            </mat-card-title>
+          </mat-card-header>
+          <mat-card-content>
+            <p>{{ settings.t('overview.sourceAbsent.message') }}</p>
+            <div class="first-run-actions">
+              <a mat-flat-button routerLink="/transactions" data-testid="first-run-entry">
+                {{ settings.t('overview.sourceAbsent.entry') }}
+              </a>
+              <a mat-stroked-button routerLink="/accounts" data-testid="first-run-accounts">
+                {{ settings.t('overview.sourceAbsent.accounts') }}
+              </a>
+            </div>
+          </mat-card-content>
+        </mat-card>
       }
     </div>
   }

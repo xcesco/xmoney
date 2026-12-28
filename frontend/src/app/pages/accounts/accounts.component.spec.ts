@@ -5,7 +5,7 @@ import { MAT_DIALOG_DATA, MatDialogRef } from '@angular/material/dialog';
 import { provideRouter, Router } from '@angular/router';
 
 import { TranslationKey } from '../../core/i18n';
-import { AccountKind, Currency, OwnedAccount } from '../../core/models';
+import { AccountKind, OwnedAccount, OwnedCurrency } from '../../core/models';
 import { SettingsService } from '../../core/settings.service';
 import { AccountDialogComponent, AccountDialogData } from './account-dialog.component';
 import {
@@ -21,6 +21,7 @@ function account(overrides: Partial<OwnedAccount> & Pick<OwnedAccount, 'id' | 'n
     source_id: overrides.id,
     currency_id: 43,
     currency_iso: 'EUR',
+    currency_owned_id: 2,
     account_kind: 'bank',
     institution: null,
     icon_id: null,
@@ -33,7 +34,14 @@ function account(overrides: Partial<OwnedAccount> & Pick<OwnedAccount, 'id' | 'n
   };
 }
 
-const EURO_CURRENCY: Currency = { id: 43, name: 'Euro', iso_code: 'EUR', symbol: '€' };
+const EURO_CURRENCY: OwnedCurrency = {
+  id: 2,
+  source_id: 43,
+  name: 'Euro',
+  iso_code: 'EUR',
+  symbol: '€',
+  account_count: 3,
+};
 
 function identity(key: TranslationKey): string {
   return key;
@@ -103,7 +111,7 @@ describe('AccountsComponent', () => {
   afterEach(() => http.verify());
 
   function flushAll(): void {
-    http.expectOne('/api/v1/domain/currencies').flush([EURO_CURRENCY]);
+    http.expectOne('/api/v1/owned/currencies').flush([EURO_CURRENCY]);
     http.expectOne('/api/v1/owned/accounts').flush(ACCOUNTS);
   }
 
@@ -161,7 +169,7 @@ describe('AccountsComponent', () => {
       }),
     ];
     const fixture = TestBed.createComponent(AccountsComponent);
-    http.expectOne('/api/v1/domain/currencies').flush([EURO_CURRENCY]);
+    http.expectOne('/api/v1/owned/currencies').flush([EURO_CURRENCY]);
     http.expectOne('/api/v1/owned/accounts').flush(accounts);
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
@@ -339,7 +347,7 @@ describe('AccountsComponent', () => {
 
   it('shows the empty state when the owned database has no accounts', () => {
     const fixture = TestBed.createComponent(AccountsComponent);
-    http.expectOne('/api/v1/domain/currencies').flush([]);
+    http.expectOne('/api/v1/owned/currencies').flush([]);
     http.expectOne('/api/v1/owned/accounts').flush([]);
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
@@ -351,7 +359,7 @@ describe('AccountsComponent', () => {
   it('shows the error card with retry when the API fails', () => {
     const fixture = TestBed.createComponent(AccountsComponent);
     // Grab both handles before flushing: forkJoin can cancel a sibling.
-    const currenciesReq = http.expectOne('/api/v1/domain/currencies');
+    const currenciesReq = http.expectOne('/api/v1/owned/currencies');
     const accountsReq = http.expectOne('/api/v1/owned/accounts');
     currenciesReq.flush([]);
     accountsReq.flush('boom', { status: 500, statusText: 'Server Error' });
@@ -366,7 +374,7 @@ describe('AccountsComponent', () => {
 describe('AccountDialogComponent', () => {
   function setup(data: AccountDialogData, closeSpy = vi.fn()) {
     TestBed.configureTestingModule({
-      imports: [AccountDialogComponent],
+      imports: [AccountDialogComponent, HttpClientTestingModule],
       providers: [
         provideZonelessChangeDetection(),
         { provide: MAT_DIALOG_DATA, useValue: data },
@@ -378,9 +386,9 @@ describe('AccountDialogComponent', () => {
     return { fixture, closeSpy };
   }
 
-  const CURRENCIES: Currency[] = [EURO_CURRENCY];
+  const CURRENCIES: OwnedCurrency[] = [EURO_CURRENCY];
 
-  it('creates with a trimmed name and the selected currency handle', () => {
+  it('creates with a trimmed name and the selected currency (owned id)', () => {
     const { fixture, closeSpy } = setup({ account: null, currencies: CURRENCIES });
     const root = fixture.nativeElement as HTMLElement;
     const name = root.querySelector<HTMLInputElement>('[data-testid="dialog-name"]');
@@ -408,6 +416,7 @@ describe('AccountDialogComponent', () => {
       name: 'Conto corrente',
       institution: 'Banca di Test',
       currency_id: 43,
+      currency_owned_id: 2,
     });
     const { fixture, closeSpy } = setup({ account: edited, currencies: CURRENCIES });
     const root = fixture.nativeElement as HTMLElement;
@@ -422,7 +431,7 @@ describe('AccountDialogComponent', () => {
     expect(closeSpy).toHaveBeenCalledWith({
       input: {
         name: 'Conto corrente',
-        currency_id: 43,
+        currency_id: 2,
         account_kind: 'bank',
         institution: null,
         icon_id: null,
@@ -526,12 +535,96 @@ describe('AccountDialogComponent', () => {
     expect(closeSpy).toHaveBeenCalledWith({
       input: {
         name: 'Conto Fineco',
-        currency_id: 43,
+        // The picker's vocabulary is the owned id (issue #1), never
+        // the source handle — 43 (hcrnc) maps to owned id 2.
+        currency_id: 2,
         account_kind: 'bank',
         institution: null,
         icon_id: 'fineco',
         icon_color: '#009EDC',
       },
     });
+  });
+
+  it('creates a currency inline and selects it (issue #1)', async () => {
+    const { fixture, closeSpy } = setup({ account: null, currencies: [] });
+    const http = TestBed.inject(HttpTestingController);
+    const root = fixture.nativeElement as HTMLElement;
+
+    // «+» opens the inline creation form in place of the select.
+    root.querySelector<HTMLButtonElement>('[data-testid="dialog-currency-new"]')!.click();
+    fixture.detectChanges();
+    expect(root.querySelector('[data-testid="dialog-currency-form"]')).toBeTruthy();
+    expect(root.querySelector('[data-testid="dialog-currency"]')).toBeNull();
+
+    const name = root.querySelector<HTMLInputElement>('[data-testid="dialog-currency-name"]')!;
+    name.value = 'Franco svizzero';
+    name.dispatchEvent(new Event('input'));
+    const iso = root.querySelector<HTMLInputElement>('[data-testid="dialog-currency-iso"]')!;
+    iso.value = 'CHF';
+    iso.dispatchEvent(new Event('input'));
+
+    root.querySelector<HTMLButtonElement>('[data-testid="dialog-currency-save"]')!.click();
+    await vi.waitFor(() => {
+      const req = http.expectOne('/api/v1/owned/currencies');
+      expect(req.request.body).toEqual({ name: 'Franco svizzero', iso_code: 'CHF', symbol: null });
+      req.flush({
+        id: 7,
+        source_id: null,
+        name: 'Franco svizzero',
+        iso_code: 'CHF',
+        symbol: null,
+        account_count: 0,
+      });
+    });
+    fixture.detectChanges();
+
+    // The form closes, the new currency is selected.
+    expect(root.querySelector('[data-testid="dialog-currency-form"]')).toBeNull();
+    const instance = fixture.componentInstance as unknown as {
+      currencyId: { value: number | null };
+      currencies: () => OwnedCurrency[];
+    };
+    expect(instance.currencyId.value).toBe(7);
+    expect(instance.currencies().map((c) => c.id)).toEqual([7]);
+
+    const accountName = root.querySelector<HTMLInputElement>('[data-testid="dialog-name"]')!;
+    accountName.value = 'Conto CHF';
+    accountName.dispatchEvent(new Event('input'));
+    root.querySelector<HTMLButtonElement>('[data-testid="dialog-save"]')!.click();
+    expect(closeSpy).toHaveBeenCalledWith({
+      input: {
+        name: 'Conto CHF',
+        currency_id: 7,
+        account_kind: 'bank',
+        institution: null,
+        icon_id: null,
+        icon_color: null,
+      },
+    });
+  });
+
+  it('surfaces a failed currency creation without losing the form', async () => {
+    const { fixture } = setup({ account: null, currencies: [] });
+    const http = TestBed.inject(HttpTestingController);
+    const root = fixture.nativeElement as HTMLElement;
+
+    root.querySelector<HTMLButtonElement>('[data-testid="dialog-currency-new"]')!.click();
+    fixture.detectChanges();
+    const name = root.querySelector<HTMLInputElement>('[data-testid="dialog-currency-name"]')!;
+    name.value = 'Duplicata';
+    name.dispatchEvent(new Event('input'));
+    root.querySelector<HTMLButtonElement>('[data-testid="dialog-currency-save"]')!.click();
+    await vi.waitFor(() => {
+      http
+        .expectOne('/api/v1/owned/currencies')
+        .flush(null, { status: 400, statusText: 'Bad Request' });
+    });
+    fixture.detectChanges();
+    await vi.waitFor(() => {
+      expect(root.querySelector('[data-testid="dialog-currency-error"]')).toBeTruthy();
+    });
+    // The form stays open for a retry.
+    expect(root.querySelector('[data-testid="dialog-currency-form"]')).toBeTruthy();
   });
 });

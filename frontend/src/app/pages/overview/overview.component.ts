@@ -9,10 +9,10 @@ import { MatButton } from '@angular/material/button';
 import { MatProgressSpinner } from '@angular/material/progress-spinner';
 import { MatTooltip } from '@angular/material/tooltip';
 import { RouterLink } from '@angular/router';
-import { finalize, forkJoin } from 'rxjs';
+import { catchError, finalize, forkJoin, of, throwError } from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
-import { ApiService } from '../../core/api.service';
+import { ApiService, isSourceMissing } from '../../core/api.service';
 import { healthCheckIconId } from '../../core/entity-icon-mapping';
 import {
   AnnualReport,
@@ -97,7 +97,14 @@ export class OverviewComponent {
     this.errorMessage.set(null);
     forkJoin({
       health: this.api.health(),
-      info: this.api.databaseInfo(),
+      // Issue #1 (empty first run): the source-bound `/database/info`
+      // answers 409 `source_missing` — that is a state, not a failure,
+      // so the page shows the first-run card instead of the error card.
+      info: this.api.databaseInfo().pipe(
+        catchError((err: unknown) =>
+          isSourceMissing(err) ? of(null) : throwError(() => err),
+        ),
+      ),
       annual: this.api.ownedAnnualReports(),
       accounts: this.api.ownedAccounts(),
     })

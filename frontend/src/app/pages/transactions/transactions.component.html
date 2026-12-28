@@ -4,6 +4,17 @@
       <h1>{{ settings.t('transactions.title') }}</h1>
       <p class="page-subtitle">{{ settings.t('transactions.subtitle') }}</p>
     </div>
+    <!-- Manual entry (issue #1): the register is writable by hand from
+         the very first run — no import required. -->
+    <button
+      mat-flat-button
+      type="button"
+      (click)="openEntryDialog(null)"
+      data-testid="transactions-new"
+    >
+      <span class="material-symbols-outlined" aria-hidden="true">add</span>
+      {{ settings.t('transactions.dialog.newAction') }}
+    </button>
   </header>
 
   <div class="toolbar" data-testid="transactions-toolbar">
@@ -265,6 +276,15 @@
                       </button>
                     }
                     <mat-divider />
+                    <button
+                      mat-menu-item
+                      type="button"
+                      (click)="openEntryDialog(transaction)"
+                      data-testid="tx-edit"
+                    >
+                      <span class="material-symbols-outlined" aria-hidden="true">edit</span>
+                      {{ settings.t('transactions.action.edit') }}
+                    </button>
                     <button
                       mat-menu-item
                       type="button"

@@ -2,7 +2,7 @@ import { Component, computed, inject, signal } from '@angular/core';
 import { MatButton } from '@angular/material/button';
 import { MatProgressSpinner } from '@angular/material/progress-spinner';
 
-import { ApiService } from '../../core/api.service';
+import { ApiService, isSourceMissing } from '../../core/api.service';
 import {
   JsonValue,
   RecordPage,
@@ -42,6 +42,9 @@ export class ExplorerComponent {
   protected readonly tables = signal<TableSummary[]>([]);
   protected readonly tablesLoading = signal(true);
   protected readonly tablesError = signal<string | null>(null);
+  /** Issue #1 (empty first run): the source views answer 409 — a
+   * first-run state, not a failure (the pane shows the hint instead). */
+  protected readonly sourceMissing = signal(false);
   protected readonly filter = signal('');
 
   protected readonly filteredTables = computed(() => {
@@ -86,13 +89,18 @@ export class ExplorerComponent {
   loadTables(): void {
     this.tablesLoading.set(true);
     this.tablesError.set(null);
+    this.sourceMissing.set(false);
     this.api.tables().subscribe({
       next: (tables) => {
         this.tables.set(tables);
         this.tablesLoading.set(false);
       },
       error: (err: unknown) => {
-        this.tablesError.set(err instanceof Error ? err.message : String(err));
+        if (isSourceMissing(err)) {
+          this.sourceMissing.set(true);
+        } else {
+          this.tablesError.set(err instanceof Error ? err.message : String(err));
+        }
         this.tablesLoading.set(false);
       },
     });

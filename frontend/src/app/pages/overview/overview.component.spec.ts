@@ -52,6 +52,7 @@ describe('OverviewComponent', () => {
       source_id: 3,
       name: 'Titoli',
       currency_id: 43,
+      currency_owned_id: 2,
       currency_iso: 'EUR',
       account_kind: 'investment',
       institution: null,
@@ -138,6 +139,44 @@ describe('OverviewComponent', () => {
     const root = render();
     expect(root.querySelector('[data-testid="financial-empty"]')).toBeTruthy();
     expect(root.querySelector('[data-testid="financial-year"]')).toBeNull();
+  });
+
+  it('shows the first-run card when the Money source is absent (issue #1)', () => {
+    const fixture = TestBed.createComponent(OverviewComponent);
+    // Grab every request handle first (forkJoin cancels pending siblings):
+    // `/database/info` is the one that answers 409 source_missing, so it
+    // is flushed last.
+    const infoReq = http.expectOne('/api/v1/database/info');
+    const healthReq = http.expectOne('/api/v1/health');
+    const annualReq = http.expectOne('/api/v1/owned/reports/annual');
+    const accountsReq = http.expectOne('/api/v1/owned/accounts');
+    healthReq.flush({
+      status: 'ok',
+      checks: [
+        {
+          name: 'source',
+          ok: true,
+          detail: 'absent — no Microsoft Money source imported',
+        },
+      ],
+    });
+    annualReq.flush([]);
+    accountsReq.flush([]);
+    infoReq.flush(
+      { error: { code: 'source_missing', message: 'no Money source database' } },
+      { status: 409, statusText: 'Conflict' },
+    );
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    // The page itself is fine (health ok, no error card) …
+    expect(root.querySelector('[data-testid="overview-page"]')).toBeTruthy();
+    expect(root.querySelector('[data-testid="backend-status"]')).toBeTruthy();
+    expect(root.textContent).not.toContain('Errore');
+    // … the database cards give way to the first-run card.
+    expect(root.querySelector('[data-testid="first-run-card"]')).toBeTruthy();
+    expect(root.querySelector('[data-testid="db-total-records"]')).toBeNull();
+    expect(root.querySelector('[data-testid="first-run-entry"]')).toBeTruthy();
+    expect(root.querySelector('[data-testid="first-run-accounts"]')).toBeTruthy();
   });
 
   it('shows an error card when the API fails', () => {

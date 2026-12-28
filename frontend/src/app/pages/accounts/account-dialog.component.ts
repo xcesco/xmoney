@@ -1,4 +1,10 @@
-import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  inject,
+  signal,
+} from '@angular/core';
 import {
   MatDialogActions,
   MatDialogContent,
@@ -6,7 +12,7 @@ import {
   MatDialogTitle,
   MAT_DIALOG_DATA,
 } from '@angular/material/dialog';
-import { MatButton } from '@angular/material/button';
+import { MatButton, MatIconButton } from '@angular/material/button';
 import {
   FormControl,
   ReactiveFormsModule,
@@ -16,15 +22,17 @@ import { MatCheckbox } from '@angular/material/checkbox';
 import { MatError, MatFormField, MatLabel } from '@angular/material/form-field';
 import { MatInput } from '@angular/material/input';
 import { MatOption, MatSelect } from '@angular/material/select';
+import { MatTooltip } from '@angular/material/tooltip';
 
 import { accountKindIconId } from '../../core/entity-icon-mapping';
+import { ApiService } from '../../core/api.service';
 import {
   FinancialInstitution,
   FinancialInstitutionsService,
 } from '../../core/financial-institutions.service';
 import { TranslationKey } from '../../core/i18n';
 import { SettingsService } from '../../core/settings.service';
-import { AccountKind, AccountInput, Currency, OwnedAccount } from '../../core/models';
+import { AccountKind, AccountInput, OwnedAccount, OwnedCurrency } from '../../core/models';
 import { FinancialInstitutionIconComponent } from '../../ui/financial-institution-icon.component';
 import { XMoneyIconComponent } from '../../ui/xmoney-icon.component';
 import { ACCOUNT_KIND_ORDER } from './accounts.component';
@@ -33,8 +41,10 @@ import { ACCOUNT_KIND_ORDER } from './accounts.component';
 export interface AccountDialogData {
   /** The account being edited, or `null` when creating. */
   account: OwnedAccount | null;
-  /** Currencies from the domain models (`Currency.id` = source handle). */
-  currencies: Currency[];
+  /** Currencies of the owned database (`GET /owned/currencies`); the
+   * picker's vocabulary is the **owned id** (issue #1), so a currency
+   * created inside XMoney can be selected too. */
+  currencies: OwnedCurrency[];
 }
 
 /** What the dialog resolves with when saved. */
@@ -66,6 +76,7 @@ const DEFAULT_CUSTOM_COLOR = '#E2001A';
     MatDialogActions,
     MatButton,
     MatCheckbox,
+    MatIconButton,
     ReactiveFormsModule,
     MatError,
     MatFormField,
@@ -73,6 +84,7 @@ const DEFAULT_CUSTOM_COLOR = '#E2001A';
     MatInput,
     MatSelect,
     MatOption,
+    MatTooltip,
     FinancialInstitutionIconComponent,
     XMoneyIconComponent,
   ],
@@ -105,6 +117,37 @@ const DEFAULT_CUSTOM_COLOR = '#E2001A';
         background: none;
         cursor: pointer;
       }
+
+      .currency-row {
+        display: flex;
+        align-items: flex-start;
+        gap: var(--xmoney-space-2, 8px);
+      }
+
+      .currency-row__field {
+        flex: 1;
+      }
+
+      .currency-form {
+        flex: 1;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 0 var(--xmoney-space-2, 8px);
+      }
+
+      .currency-form__actions {
+        grid-column: 1 / -1;
+        display: flex;
+        justify-content: flex-end;
+        gap: var(--xmoney-space-2, 8px);
+      }
+
+      .currency-form__error {
+        grid-column: 1 / -1;
+        margin: 0;
+        color: var(--xmoney-negative, #b3261e);
+        font-size: var(--xmoney-text-sm-size, 14px);
+      }
     `,
   ],
 })
@@ -113,8 +156,23 @@ export class AccountDialogComponent {
   protected readonly data = inject<AccountDialogData>(MAT_DIALOG_DATA);
   private readonly dialogRef = inject(MatDialogRef<AccountDialogComponent>);
   private readonly institutions = inject(FinancialInstitutionsService);
+  private readonly api = inject(ApiService);
 
   protected readonly kindOrder = ACCOUNT_KIND_ORDER;
+
+  // -- Currency setup (issue #1) --------------------------------------------
+
+  /** The dialog's working copy of the currency list: a currency
+   * created inline is appended and selectable without reopening. */
+  protected readonly currencies = signal<OwnedCurrency[]>([...this.data.currencies]);
+
+  /** True while the inline «nuova valuta» form replaces the select. */
+  protected readonly creatingCurrency = signal(false);
+  protected readonly newCurrencyName = new FormControl<string>('', { nonNullable: true });
+  protected readonly newCurrencyIso = new FormControl<string>('', { nonNullable: true });
+  protected readonly newCurrencySymbol = new FormControl<string>('', { nonNullable: true });
+  protected readonly currencySaving = signal(false);
+  protected readonly currencyError = signal<string | null>(null);
 
   /** The bank logos the picker offers, in registry order. */
   protected readonly banks: readonly FinancialInstitution[] = this.institutions.institutions;
@@ -130,8 +188,11 @@ export class AccountDialogComponent {
     validators: [Validators.required],
   });
 
+  // Pre-seeded with the **owned** id (issue #1): the picker's
+  // vocabulary. An account on an XMoney-created currency has
+  // `currency_id === null` (no source handle) but keeps its owned id.
   protected readonly currencyId = new FormControl<number | null>(
-    this.data.account?.currency_id ?? null,
+    this.data.account?.currency_owned_id ?? null,
   );
 
   protected readonly kind = new FormControl<AccountKind>(
@@ -183,6 +244,41 @@ export class AccountDialogComponent {
   /** The colour the preview should use (custom mode only when unset). */
   protected previewColor(): string | null {
     return this.useSuggestedColor() ? null : this.customColor();
+  }
+
+  /** Starts (or cancels) the inline currency creation. */
+  protected toggleCurrencyForm(): void {
+    this.creatingCurrency.update((open) => !open);
+    this.currencyError.set(null);
+  }
+
+  /** Creates the currency, selects it and returns to the picker. */
+  protected saveCurrency(): void {
+    const name = this.newCurrencyName.value.trim();
+    if (name.length === 0 || this.currencySaving()) {
+      this.newCurrencyName.markAsTouched();
+      return;
+    }
+    this.currencySaving.set(true);
+    this.currencyError.set(null);
+    this.api
+      .createCurrency({
+        name,
+        iso_code: this.newCurrencyIso.value.trim() || null,
+        symbol: this.newCurrencySymbol.value.trim() || null,
+      })
+      .subscribe({
+        next: (created) => {
+          this.currencies.update((list) => [...list, created]);
+          this.currencyId.setValue(created.id);
+          this.creatingCurrency.set(false);
+          this.currencySaving.set(false);
+        },
+        error: (err: unknown) => {
+          this.currencySaving.set(false);
+          this.currencyError.set(err instanceof Error ? err.message : String(err));
+        },
+      });
   }
 
   protected save(): void {

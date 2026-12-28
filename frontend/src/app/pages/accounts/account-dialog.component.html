@@ -11,17 +11,75 @@
       }
     </mat-form-field>
 
-    <mat-form-field>
-      <mat-label>{{ settings.t('accounts.dialog.currency') }}</mat-label>
-      <mat-select [formControl]="currencyId" data-testid="dialog-currency">
-        <mat-option [value]="null">{{ settings.t('accounts.dialog.noCurrency') }}</mat-option>
-        @for (currency of data.currencies; track currency.id) {
-          <mat-option [value]="currency.id">
-            {{ currency.iso_code ?? currency.name }}
-          </mat-option>
-        }
-      </mat-select>
-    </mat-form-field>
+    <!-- Currency picker (issue #1): the owned-currency vocabulary, with
+         an inline creation form («+») so a fresh install can set up
+         its currencies from here. -->
+    <div class="currency-row">
+      @if (!creatingCurrency()) {
+        <mat-form-field class="currency-row__field">
+          <mat-label>{{ settings.t('accounts.dialog.currency') }}</mat-label>
+          <mat-select [formControl]="currencyId" data-testid="dialog-currency">
+            <mat-option [value]="null">
+              {{ settings.t('accounts.dialog.noCurrency') }}
+            </mat-option>
+            @for (currency of currencies(); track currency.id) {
+              <mat-option [value]="currency.id">
+                {{ currency.iso_code ?? currency.name }}
+              </mat-option>
+            }
+          </mat-select>
+        </mat-form-field>
+        <button
+          mat-icon-button
+          type="button"
+          (click)="toggleCurrencyForm()"
+          [matTooltip]="settings.t('accounts.dialog.currencyNew')"
+          data-testid="dialog-currency-new"
+        >
+          <span class="material-symbols-outlined" aria-hidden="true">add</span>
+        </button>
+      } @else {
+        <div class="currency-form" data-testid="dialog-currency-form">
+          <mat-form-field>
+            <mat-label>{{ settings.t('accounts.dialog.currencyName') }}</mat-label>
+            <input
+              matInput
+              [formControl]="newCurrencyName"
+              data-testid="dialog-currency-name"
+              required
+            />
+            @if (newCurrencyName.invalid && newCurrencyName.touched) {
+              <mat-error>{{ settings.t('accounts.dialog.currencyNameError') }}</mat-error>
+            }
+          </mat-form-field>
+          <mat-form-field>
+            <mat-label>{{ settings.t('accounts.dialog.currencyIso') }}</mat-label>
+            <input matInput [formControl]="newCurrencyIso" data-testid="dialog-currency-iso" />
+          </mat-form-field>
+          <mat-form-field>
+            <mat-label>{{ settings.t('accounts.dialog.currencySymbol') }}</mat-label>
+            <input matInput [formControl]="newCurrencySymbol" data-testid="dialog-currency-symbol" />
+          </mat-form-field>
+          <div class="currency-form__actions">
+            <button mat-button type="button" (click)="toggleCurrencyForm()" data-testid="dialog-currency-cancel">
+              {{ settings.t('common.cancel') }}
+            </button>
+            <button
+              mat-flat-button
+              type="button"
+              (click)="saveCurrency()"
+              [disabled]="currencySaving()"
+              data-testid="dialog-currency-save"
+            >
+              {{ settings.t('accounts.dialog.currencySave') }}
+            </button>
+          </div>
+          @if (currencyError(); as message) {
+            <p class="currency-form__error" data-testid="dialog-currency-error">{{ message }}</p>
+          }
+        </div>
+      }
+    </div>
 
     <mat-form-field>
       <mat-label>{{ settings.t('accounts.dialog.kind') }}</mat-label>

@@ -21,7 +21,7 @@ import { finalize, forkJoin } from 'rxjs';
 
 import { ApiService } from '../../core/api.service';
 import { TranslationKey } from '../../core/i18n';
-import { AccountKind, Currency, OwnedAccount } from '../../core/models';
+import { AccountKind, OwnedAccount, OwnedCurrency } from '../../core/models';
 import { SettingsService } from '../../core/settings.service';
 import { UiPreferencesService } from '../../core/ui-preferences.service';
 import { accountKindIconId } from '../../core/entity-icon-mapping';
@@ -157,7 +157,7 @@ export class AccountsComponent {
   private readonly destroyRef = inject(DestroyRef);
 
   protected readonly accounts = signal<OwnedAccount[]>([]);
-  protected readonly currencies = signal<Currency[]>([]);
+  protected readonly currencies = signal<OwnedCurrency[]>([]);
   protected readonly loading = signal(true);
   protected readonly errorMessage = signal<string | null>(null);
   protected readonly search = signal('');
@@ -193,7 +193,10 @@ export class AccountsComponent {
     this.errorMessage.set(null);
     forkJoin({
       accounts: this.api.ownedAccounts(),
-      currencies: this.api.currencies(),
+      // Issue #1: the **owned** currency list (the writable vocabulary)
+      // instead of the domain's — it works with no source at all, and
+      // its ids reach XMoney-created currencies.
+      currencies: this.api.ownedCurrencies(),
     })
       .pipe(
         takeUntilDestroyed(this.destroyRef),
