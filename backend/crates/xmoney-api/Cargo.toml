@@ -14,6 +14,10 @@ path = "src/main.rs"
 xmoney-core = { workspace = true }
 xmoney-import = { workspace = true }
 xmoney-persistence = { workspace = true }
+# Issue #2: the transport-neutral application layer (state, auth
+# tokens, backups, the import service) — re-exported under the
+# historical crate:: paths by src/{state,backup,import}.rs.
+xmoney-application = { workspace = true }
 axum = { version = "0.8", features = ["multipart"] }
 tokio = { workspace = true }
 serde = { workspace = true }
@@ -22,12 +26,6 @@ utoipa = { workspace = true }
 utoipa-swagger-ui = { version = "10", features = ["axum"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-hmac = "0.12"
-sha2 = "0.10"
-hex = "0.4"
-# The import preview queries the freshly built per-job source database
-# directly (rusqlite is feature-unified with xmoney-persistence's copy).
-rusqlite = { version = "0.44", features = ["bundled"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

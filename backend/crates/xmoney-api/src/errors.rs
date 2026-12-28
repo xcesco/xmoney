@@ -1,8 +1,9 @@
 //! Structured HTTP error responses.
 //!
-//! `xmoney_core::Error` is foreign to this crate (orphan rule), so it is
-//! converted into the local [`ErrorResponse`] which implements
-//! `IntoResponse` and carries the HTTP status mapping.
+//! The transport-neutral payload ([`ApiError`], the stable
+//! code/message pair) lives in `xmoney-application` — the Tauri host
+//! rejects invokes with the same shape. This module adds the HTTP
+//! concerns: the envelope and the status mapping.
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -11,14 +12,7 @@ use serde::Serialize;
 use utoipa::ToSchema;
 use xmoney_core::Error;
 
-/// Machine-readable error payload.
-#[derive(Serialize, ToSchema)]
-pub struct ApiError {
-    /// Stable code, e.g. `table_not_found`.
-    pub code: String,
-    /// Human-readable message (no financial data).
-    pub message: String,
-}
+pub use xmoney_application::errors::ApiError;
 
 /// Envelope of every error response.
 #[derive(Serialize, ToSchema)]
@@ -31,26 +25,22 @@ impl ErrorResponse {
     /// Maps a core error onto the structured envelope.
     pub fn from_core(e: Error) -> Self {
         Self {
-            error: ApiError {
-                code: e.code().to_string(),
-                message: e.to_string(),
-            },
+            error: ApiError::from_core(e),
         }
     }
 
     /// Builds an auth error (Task 013) with the given code.
     pub fn auth(code: &'static str, message: impl Into<String>) -> Self {
-        Self::custom(code, message)
+        Self {
+            error: ApiError::auth(code, message),
+        }
     }
 
     /// Builds an error with an arbitrary code (issue #1's import
     /// verdicts: `upload_too_large`, `import_timeout`, …).
     pub fn custom(code: &'static str, message: impl Into<String>) -> Self {
         Self {
-            error: ApiError {
-                code: code.to_string(),
-                message: message.into(),
-            },
+            error: ApiError::custom(code, message),
         }
     }
 

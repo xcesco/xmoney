@@ -1366,19 +1366,32 @@ name = "xmoney-api"
 version = "0.1.0"
 dependencies = [
  "axum",
- "hex",
- "hmac",
  "http",
- "rusqlite",
  "serde",
  "serde_json",
- "sha2",
  "tokio",
  "tower",
  "tracing",
  "tracing-subscriber",
  "utoipa",
  "utoipa-swagger-ui",
+ "xmoney-application",
+ "xmoney-core",
+ "xmoney-import",
+ "xmoney-persistence",
+]
+
+[[package]]
+name = "xmoney-application"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "hmac",
+ "rusqlite",
+ "serde",
+ "sha2",
+ "tracing",
+ "utoipa",
  "xmoney-core",
  "xmoney-import",
  "xmoney-persistence",

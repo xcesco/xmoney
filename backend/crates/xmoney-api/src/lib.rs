@@ -5,6 +5,13 @@
 //!
 //! All SQLite work runs inside `tokio::task::spawn_blocking` so the async
 //! runtime is never blocked by database I/O.
+//!
+//! Issue #2: the transport-neutral orchestration (state, auth tokens,
+//! backups, the import service) lives in `xmoney-application`; this
+//! crate keeps the HTTP concerns — extractors, the error envelope and
+//! the status mapping, the auth middleware, OpenAPI and the router —
+//! and re-exports the shared types under their historical `crate::`
+//! paths so the handlers and the tests are untouched.
 
 pub mod auth;
 pub mod backup;

@@ -4,6 +4,7 @@ members = [
     "crates/xmoney-core",
     "crates/xmoney-import",
     "crates/xmoney-persistence",
+    "crates/xmoney-application",
     "crates/xmoney-api",
 ]
 
@@ -17,6 +18,7 @@ license = "MIT"
 xmoney-core = { path = "crates/xmoney-core" }
 xmoney-import = { path = "crates/xmoney-import" }
 xmoney-persistence = { path = "crates/xmoney-persistence" }
+xmoney-application = { path = "crates/xmoney-application" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 utoipa = "6"

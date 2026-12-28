@@ -14,14 +14,17 @@ COPY backend/Cargo.toml backend/Cargo.lock ./
 RUN mkdir -p crates/xmoney-core/src \
              crates/xmoney-import/src \
              crates/xmoney-persistence/src \
+             crates/xmoney-application/src \
              crates/xmoney-api/src
 COPY backend/crates/xmoney-core/Cargo.toml crates/xmoney-core/
 COPY backend/crates/xmoney-import/Cargo.toml crates/xmoney-import/
 COPY backend/crates/xmoney-persistence/Cargo.toml crates/xmoney-persistence/
+COPY backend/crates/xmoney-application/Cargo.toml crates/xmoney-application/
 COPY backend/crates/xmoney-api/Cargo.toml crates/xmoney-api/
 RUN touch crates/xmoney-core/src/lib.rs \
           crates/xmoney-import/src/lib.rs \
           crates/xmoney-persistence/src/lib.rs \
+          crates/xmoney-application/src/lib.rs \
           crates/xmoney-api/src/lib.rs \
           crates/xmoney-api/src/main.rs \
     && cargo build --release 2>/dev/null || true
