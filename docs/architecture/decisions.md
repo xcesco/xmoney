@@ -941,12 +941,37 @@ warning line.
   sanctions the fallback: *"a packaged helper with a private minimal
   Java runtime and Rust conversion replacing Python."*
 - **Decision**:
-  - **Reader**: `tools/DumpMoney.java` grows into a precompiled
-    helper jar (`xmoney-mny-helper`) with inspect/export modes; the
-    password arrives on **stdin** (never argv/env/logs/disk). The jar
-    is compiled in an `eclipse-temurin` JDK build stage; the runtime
-    layers carry only a headless JRE (backend image; the same JRE +
-    jar bundled as Tauri resources on Windows).
+  - **Reader**: `tools/mny-helper/MnyHelper.java` — a precompiled
+    helper jar built by `scripts/build-helper.sh` in an
+    `eclipse-temurin:17-jdk` Docker stage; `tools/DumpMoney.java`
+    stays the developer-only original. Modes: `inspect` (format,
+    password-needed, per-table counts, warnings), `export`
+    (`DumpMoney`-identical `schema.json` + JSONL) and `make`
+    (generates + self-verifies the synthetic fixtures). The
+    password arrives on **stdin** (never argv/env/logs/disk). The
+    runtime layers carry only a headless JRE (backend image; the
+    same JRE + jar bundled as Tauri resources on Windows).
+    Verified 2026-12-28: Jackcess 5.0.4 + jackcess-encrypt 5.0.2 +
+    the repo's existing bcprov-jdk18on-1.78 (compatibility probed —
+    no second BC jar needed); `eclipse-temurin:17-jre` publishes
+    linux amd64/arm64 **and** windows amd64, so one toolchain
+    covers every target edition of issues #1–#2.
+  - **Spike evidence (2026-12-28)**: the helper classifies
+    `wrong_password` (Jackcess does *not* verify Jet/MSISAM-legacy
+    passwords at open — the stored password read from the header is
+    compared, case-insensitively: the reference file stores `GDIF`
+    while the user's working password is lowercase `gdif` and MSISAM
+    legacy opens with anything), `corrupt_file` (truncation,
+    garbage) and `unsupported_format` (known engine string, unknown
+    codec). Synthetic fixtures `tests/fixtures/money_test.mny` /
+    `money_test_pw.mny` (Jet 4/V2000, 18 tables carrying the **real**
+    column lists of `papa.mny`'s schema, the dataset of
+    `scripts/make_test_db.py`, password `money-test`) plus their
+    golden export `tests/fixtures/money_test_export/` let the Rust
+    tests run without Java; `papa.mny` (MSISAM, 60 tables / 19,954
+    rows) validates the real-file path. Jet4 creation must **not**
+    set a charset: the empty template's system catalog is UTF-16LE
+    (the Jet4 default) and forcing UTF-8 fails `create()`.
   - **Conversion**: `tools/load_sqlite.py` is replaced by a Rust
     source builder in a new transport-neutral `xmoney-import` crate
     (JSONL → source-format SQLite), so Python disappears from every

@@ -32,3 +32,6 @@ tests/e2e/playwright-report/
 
 # --- Archives (the extracted reference packages are in git) ---
 *.zip
+
+# --- Java helper (il jar è buildato: la sorgente di verità è MnyHelper.java) ---
+tools/mny-helper/build/
