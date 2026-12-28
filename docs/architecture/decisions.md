@@ -1137,3 +1137,89 @@ warning line.
   in-memory store means a crash costs the job, not the data. The
   Windows edition (issue #2) reuses the same service through the
   IPC transport — the job lifecycle is transport-agnostic.
+
+## ADR-029 — Desktop packaging: one Angular app, DI-swapped transports, a Tauri 2 host without Axum (issue #2)
+
+- **Status**: accepted (2026-12-28, issue #2)
+- **Context**: the issue asks for the same XMoney revision as two
+  Linux images **and** one Windows x64 download — a single offline
+  `XMoney-<version>-x64-setup.exe` with no server listener, no
+  Docker, no loopback REST and no Axum on Windows, while Compose,
+  nginx, Axum and OpenAPI stay the web edition. Duplicating the UI
+  (an Electron-style second frontend) or proxying HTTP on Windows
+  were the alternatives; both pay the duplication tax forever.
+- **Decision** (commits `1d9fe3c` + `046c59f` + the desktop host):
+  - **Transport-neutral application layer** (`xmoney-application`,
+    extracted from `xmoney-api`): `AppState`/`SourceSlot`, the auth
+    tokens, the backup orchestration and the whole import service —
+    everything the Tauri host needs minus Axum. `xmoney-api` keeps
+    the routes, the status map and the OpenAPI document and re-uses
+    the layer; the desktop host calls the **same** functions with the
+    **same** `ApiError` codes.
+  - **One frontend, DI-swapped transport**: `TauriApiService
+    extends ApiService` overrides all 75 API methods with typed
+    `invoke()` calls; `app.config.ts` swaps the `ApiService` provider
+    when the esbuild `define`d `__XMY_DESKTOP__` flag is true (the
+    production web build folds the flag `false`, so the swap vanishes
+    from the bundle — the class body itself rides along as ~8 kB of
+    Angular decorator metadata esbuild cannot shake). The desktop
+    auth is the local OS user: `AuthService.status()` answers
+    `{enabled: false}` without any HTTP probe.
+  - **Error parity by construction**: the Rust commands answer
+    `Result<T, ApiError>` with the identical `{code, message}`
+    envelope the REST adapter serialises; a TS `wrapError` rebuilds
+    an `HttpErrorResponse` whose status mirrors the REST status map
+    (`source_missing` 409, `in_use` 409, `not_found` 404,
+    `invalid_parameter` 400, `wrong_password` 422, …), so every
+    existing frontend branch (`isSourceMissing`, the 409 snackbars)
+    works unchanged. The vitest DTO-parity suite pins the command
+    names, argument shapes and error codes against the REST shapes.
+  - **Desktop host** (`desktop/src-tauri`, a **separate** Cargo
+    workspace with path dependencies on the four backend crates):
+    75 typed `#[tauri::command]`s over the same `OwnedAccess` trait,
+    `DomainService`/`DatabaseService` and the import/backup
+    services; every blocking call runs on Tauri's blocking pool
+    (the IPC twin of `xmoney-api`'s `blocking` helper). One managed
+    `AppState`; restrictive CSP (`default-src 'self'` +
+    `ipc:`); the capability grants **`core:default` only** — no
+    shell, filesystem, SQL or dialog bridge beyond the frontend's
+    own `<input type="file">`. The backend workspace never sees a
+    Tauri/WebKit dependency.
+  - **Data lifecycle** (item 4): everything writable lives in the
+    per-user app-local directory (Tauri `app_data_dir` —
+    `%APPDATA%\it.xmoney` on Windows): the owned database, the
+    generated source, the per-job staging root and the backups.
+    The install folder is never written to; NSIS removes the program
+    folder, not `%APPDATA%` — data survives uninstall/upgrade. A
+    fresh install opens an **empty, migrated** owned database
+    (schema version 10) with no source and no wizard; the import
+    page is the way in. The helper transport resolves the bundled
+    `mny-helper.jar` + Jackcess jars + Temurin JRE from the Tauri
+    resource directory when present (the Windows CI stages them),
+    and falls back to PATH `java` otherwise.
+  - **Windows release**: NSIS with
+    `bundle.windows.webviewInstallMode.type = offlineInstaller`
+    (the WebView2 runtime ships inside the installer — one download,
+    no first-launch fetch). The Windows CI compiles the helper jar
+    (same recipe as the backend Dockerfile) and downloads the
+    Temurin 17 JRE x64 into the bundled resources; packaging fails
+    when either is missing.
+  - **CI/release**: `ci.yml` (version single-source check, cargo
+    tests, vitest, both production builds, clean-install e2e +
+    smoke) on every push; `docker.yml` builds both images for
+    linux/amd64 + linux/arm64 (validated on push, published to GHCR
+    only on manual dispatch — no `latest`, no tag moves without
+    authorization); `windows.yml` (manual dispatch) produces
+    `XMoney-<version>-x64-setup.exe` + `SHA256SUMS.txt` as workflow
+    artefacts. `compose.release.yaml` is the image-based release
+    path (version + commit-sha tags, the rollback vocabulary);
+    `compose.yaml` stays the dev build path; the e2e image is never
+    published. The version has four manifests (backend workspace,
+    desktop host, tauri.conf, `version.ts`) pinned together by
+    `scripts/check-version.sh`.
+- **Consequences**: the Windows edition inherits every backend
+  behaviour (ETL, lineage, backups, import privacy) for free and the
+  web edition loses nothing; the trade is the ~8 kB of dead Angular
+  metadata in the web bundle and a second Cargo workspace whose
+  compile time CI pays once (cached). Desktop users get no HTTP
+  surface — the OpenAPI document describes the web edition only.

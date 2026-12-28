@@ -3,7 +3,9 @@
 A modern, open-source personal-finance application inspired by **Microsoft
 Money**. XMoney reads a personal-finance database exported from Microsoft
 Money (`papa.mny` → SQLite) and serves it through a REST API and an Angular
-web interface, fully containerized with Docker Compose.
+web interface, fully containerized with Docker Compose — and ships the
+**same application** as a native Windows desktop app (Tauri 2, offline
+installer, issue #2).
 
 > **The database is an immutable source.** It is opened read-only, mounted
 > read-only, never migrated and never written to; a SHA-256 checksum is
@@ -15,11 +17,13 @@ web interface, fully containerized with Docker Compose.
 |---|---|
 | Domain core | Rust — `xmoney-core` (no HTTP, no SQLite, no Axum) |
 | Persistence | Rust — `xmoney-persistence` (rusqlite, read-only, bundled SQLite) |
+| Application layer | Rust — `xmoney-application` (transport-neutral: state, auth, backup, import) |
 | REST API | Rust — `xmoney-api` (Axum + Tokio, utoipa OpenAPI, Swagger UI) |
+| Desktop | Rust — Tauri 2 (`desktop/src-tauri`), typed IPC commands, no Axum |
 | Frontend | Angular 21 (standalone components, lazy routes) + Angular Material 21, token-based [design system](docs/ui-ux/design-system.md), i18n (it/en), light/dark/system themes |
 | Serving | nginx (unprivileged) — serves the SPA and reverse-proxies the API |
 | Orchestration | Docker Compose (single published port, internal network, read-only data mount) |
-| Tests | `cargo test` (145), Angular unit tests (vitest, 266), Playwright e2e (50), smoke (91) |
+| Tests | `cargo test` backend (145) + desktop workspace (8), Angular unit tests (vitest, 274), Playwright e2e (50), smoke (91) |
 
 ## Quick start
 
@@ -127,6 +131,45 @@ token behind the same storage port as the UI preferences and a route guard
 redirects to `/login`. The e2e and smoke suites read the same variable and
 skip their auth checks when it is blank.
 
+## Desktop edition (Windows, issue #2)
+
+The same Angular frontend and the same Rust services run natively on
+Windows under **Tauri 2** — no server listener, no loopback REST, no
+Docker and no Axum on that edition:
+
+- **One app, two transports.** `TauriApiService` (a subclass of
+  `ApiService`) overrides all 75 API methods with typed `invoke()`
+  calls to the commands in `desktop/src-tauri/src/commands.rs`; the
+  provider swap happens at build time through the esbuild-defined
+  `__XMY_DESKTOP__` flag (`npm run build:desktop`). Error semantics
+  are identical — the commands answer the same `{code, message}`
+  envelope the REST adapter serialises.
+- **Offline installer.** `desktop/src-tauri` builds an NSIS setup with
+  the **offline WebView2 installer** (`webviewInstallMode.type =
+  offlineInstaller`): one download, no first-launch fetch, no
+  prerequisites. The Jackcess helper jar and a Temurin 17 JRE are
+  bundled as resources, so the `.mny` import works with no host Java.
+- **Data lifecycle.** Everything writable lives in the per-user
+  app-local directory (`%APPDATA%\it.xmoney`): owned database,
+  generated source, import staging and backups. The install folder is
+  never written to and the data survives uninstall/upgrade. A fresh
+  install starts **empty and usable** (import a `.mny` from the Import
+  page); auth is the local OS user (no login screen).
+- **CI.** `.github/workflows/ci.yml` runs the full web regression on
+  every push (version single-source check, cargo tests, vitest, both
+  production builds, clean-install e2e + smoke); `docker.yml` builds
+  the backend/frontend images for linux/amd64 + linux/arm64;
+  `windows.yml` (manual dispatch) produces
+  `XMoney-<version>-x64-setup.exe` + `SHA256SUMS.txt`. Publishing
+  (GHCR tags, releases) waits for an explicit authorization.
+- **Release path.** `compose.release.yaml` runs the published
+  versioned images (`XMONEY_IMAGE_TAG=0.1.0`, or a
+  `0.1.0-<sha>` tag for rollback) instead of building locally;
+  `compose.yaml` remains the dev path.
+
+See [ADR-029](docs/architecture/decisions.md) and the
+[issue #2 report](docs/reports/issue-2-windows.md).
+
 ## Database
 
 The source database lives in `data/money.sqlite` (gitignored — it holds
@@ -223,6 +266,8 @@ backend/crates/xmoney-core          domain models, descriptions, identifiers
 backend/crates/xmoney-persistence   read-only SQLite access + schema introspection
                                    + the owned database (migrations/)
                                    + the one-way ETL (etl.rs)
+backend/crates/xmoney-application   transport-neutral layer: AppState/SourceSlot,
+                                   auth tokens, backup, the import service
 backend/crates/xmoney-api           Axum routes, handlers, OpenAPI
 backend/crates/xmoney-import        .mny format probe, packaged-helper
                                    invocation, source builder, fingerprints
@@ -231,17 +276,25 @@ frontend/                           Angular SPA (shell, pages: overview, explore
                                    schedule, budget, investments, settings,
                                    import, login, ui-gallery; ui/ design-system
                                    components, styles/_tokens.scss design tokens,
-                                   public/fonts/)
+                                   public/fonts/; core/tauri-api.service.ts —
+                                   the desktop transport)
+desktop/src-tauri/                  the Tauri 2 desktop host: tauri.conf.json,
+                                   capabilities/, icons/, 75 typed IPC commands
+                                   (src/commands.rs), data bootstrap (src/setup.rs)
 data/                               money.sqlite (read-only mount, gitignored)
 docker/{backend,frontend,tests}/    multi-stage Dockerfiles + nginx config
+.github/workflows/                  ci.yml (regression), docker.yml (multi-arch
+                                   images), windows.yml (offline EXE + checksums)
 scripts/                            smoke test, e2e runner, fixture generator,
-                                   helper build (build-helper.sh)
+                                   helper build (build-helper.sh), version check
 tests/e2e/                          Playwright end-to-end suite + screenshot capture
 tests/fixtures/                     synthetic .mny fixtures + golden export
 docs/                               architecture, database, ui-ux, roadmap, reports
                                     (docs/ui-ux/screenshots/ is local-only)
 tools/                              papa.mny → sqlite converter + mny-helper
-compose.yaml                        the stack (source :ro + owned volume)
+compose.yaml                        the stack (source :ro + owned volume) — dev path
+compose.release.yaml                the same stack on the published GHCR images
+                                    (XMONEY_IMAGE_TAG = version or version-sha)
 ```
 
 ## Documentation
@@ -260,6 +313,9 @@ compose.yaml                        the stack (source :ro + owned volume)
 - [Per-task reports](docs/reports/) — one report per task (001–016)
 - [Issue #1 report](docs/reports/issue-1-import.md) — the Money import
   (empty first run, packaged helper, lineage, import page)
+- [Issue #2 report](docs/reports/issue-2-windows.md) — the Windows
+  desktop packaging (transport boundary, Tauri host, offline EXE,
+  multi-arch images, CI)
 - [papa.mny analysis](docs/database/papa-mny-analysis.md) — the original
   Italian analysis of the export *(local-only: gitignored, it quotes the
   family file's real names and balances)*
@@ -289,5 +345,14 @@ confirm → live promotion, lineage namespaces, password privacy) and the
 import page — see the [issue #1 report](docs/reports/issue-1-import.md)
 and ADR-026/027/028.
 
+**Issue #2 (the Windows packaging) is complete**: the transport-neutral
+`xmoney-application` layer, the DI-swapped Angular transport (75 typed
+IPC commands, identical error semantics), the Tauri 2 desktop host with
+per-user app-local data, the offline NSIS installer pipeline, the
+multi-arch Docker images and the CI/release workflows — see the
+[issue #2 report](docs/reports/issue-2-windows.md) and ADR-029.
+
 Deferred by design: reconciliation *sessions* (REC-001), investment
-lots/FIFO and XIRR/TWR plus the market-data provider port (ADR-023).
+lots/FIFO and XIRR/TWR plus the market-data provider port (ADR-023),
+and the issue #2 release-gate extras (a clean Windows 11 VM install
+run, image publishing to GHCR) that wait for authorization.

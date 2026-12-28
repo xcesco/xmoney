@@ -1063,3 +1063,51 @@ complete.**
 - Schema-version probes to bump together with every migration (the
   recurring trap): `owned.rs` tests, `api.rs` `owned_info_endpoint`,
   `smoke.sh`, `tests/e2e/app.spec.ts` — commit D took 9 → 10.
+
+## Desktop packaging pitfalls (issue #2 — commits 1d9fe3c/046c59f/desktop)
+
+- **`xmoney-application` is transport-neutral by contract**: it holds
+  `AppState`/`SourceSlot`, auth tokens, backup and the import service —
+  **no Axum, no HTTP types**. `xmoney-api` re-exports shims for the
+  moved items; the desktop host calls the same functions with the same
+  `ApiError` codes. New orchestration goes there first, adapters later.
+- **The command table is a lockstep contract**: the 75 names in
+  `desktop/src-tauri/src/commands.rs` (`generate_handler!`) must match
+  the 75 `invoke()` strings in `core/tauri-api.service.ts` exactly —
+  Tauri converts camelCase JS args to snake_case Rust params
+  (`orderBy`→`order_by`, `asOf`→`as_of`); the frontend's `q` rides the
+  Rust `memo` parameter of `OwnedTransactionQuery::new`.
+- **TS4114 (`noImplicitOverride`)**: `TauriApiService` overriding the
+  75 `ApiService` methods needs the `override` keyword on **every**
+  method (the sed-able pattern `^  \([a-zA-Z]\+\)(` → `override` works
+  because the `private call` helper doesn't match).
+- **The define-folding trap**: without `"define": {"__XMY_DESKTOP__":
+  …}` in **both** the production and desktop configurations,
+  `typeof __XMY_DESKTOP__` cannot fold and the provider swap survives
+  in the web bundle. Even folded, the class **body** (~8 kB) rides
+  along: Angular's decorator metadata (`ɵprov`) is a module side
+  effect esbuild cannot shake — accepted, documented in ADR-029.
+- **The desktop workspace is separate**: `desktop/src-tauri/Cargo.toml`
+  has its own empty `[workspace]` and path deps into
+  `backend/crates/*` — the backend's `cargo test --workspace` never
+  compiles Tauri. Verify it with rust:1-bookworm **plus** the webkit/gtk
+  system libs (apt-install inside the container), repo at `/src`,
+  `xmone-cargo-cache` volume, and a dedicated `xmone-desktop-target`
+  volume for the (slow) target dir.
+- **tauri-build 2.8 config vocabulary**: `bundle.windows` accepts
+  `webviewInstallMode`, `nsis`, `wix`, signing/digest fields — there
+  is **no** `installerTarget` there (the build script rejects it with
+  the full field list; just drop it — x64 hosts get x64 installers).
+- **The data lifecycle lives in `setup.rs`**: `DataPaths`/
+  `HelperLocations`/`bootstrap` are pure-or-path-only so unit tests pin
+  them without a Tauri runtime; app-data is `%APPDATA%\it.xmoney` /
+  `~/.local/share/it.xmoney`; the install folder is never written.
+- **Version single-source = four manifests** (backend workspace,
+  desktop Cargo.toml, tauri.conf.json, `version.ts`) —
+  `scripts/check-version.sh` pins them together and ci.yml runs it on
+  every push; the Docker/GHCR tags derive from `version.ts`.
+- **CI publishing rule**: `docker.yml` validates on push and pushes
+  GHCR `<version>` + `<version>-<sha>` tags only on dispatch;
+  `windows.yml` is dispatch-only and uploads artefacts (EXE +
+  SHA256SUMS) without publishing. No `latest`, no tag moves, no
+  releases until authorized.
