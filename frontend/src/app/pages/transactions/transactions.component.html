@@ -1,0 +1,335 @@
+<div class="transactions-page">
+  <header class="page-header">
+    <div>
+      <h1>{{ settings.t('transactions.title') }}</h1>
+      <p class="page-subtitle">{{ settings.t('transactions.subtitle') }}</p>
+    </div>
+  </header>
+
+  <div class="toolbar" data-testid="transactions-toolbar">
+    <mat-form-field class="toolbar__account" subscriptSizing="dynamic">
+      <mat-label>{{ settings.t('transactions.filter.account') }}</mat-label>
+      <mat-select
+        [value]="accountFilter()"
+        (selectionChange)="accountFilter.set($event.value); applyFilters()"
+        data-testid="filter-account"
+      >
+        <mat-option [value]="null">{{ settings.t('transactions.filter.all') }}</mat-option>
+        @for (account of accounts(); track account.id) {
+          <mat-option [value]="account.id">
+            <xm-institution-icon
+              class="option-institution"
+              [institution]="account.institution"
+              [decorative]="true"
+              [size]="16"
+            />
+            {{ account.name }}
+          </mat-option>
+        }
+      </mat-select>
+    </mat-form-field>
+
+    <mat-form-field subscriptSizing="dynamic">
+      <mat-label>{{ settings.t('transactions.filter.category') }}</mat-label>
+      <mat-select
+        [value]="categoryFilter()"
+        (selectionChange)="categoryFilter.set($event.value); applyFilters()"
+        data-testid="filter-category"
+      >
+        <xm-icon [icon]="'entity:category'" [size]="20" [decorative]="true" matPrefix />
+        <mat-option [value]="null">{{ settings.t('transactions.filter.all') }}</mat-option>
+        @for (category of categories(); track category.id) {
+          <mat-option [value]="category.id">{{ category.name }}</mat-option>
+        }
+      </mat-select>
+    </mat-form-field>
+
+    <mat-form-field subscriptSizing="dynamic">
+      <mat-label>{{ settings.t('transactions.filter.payee') }}</mat-label>
+      <mat-select
+        [value]="payeeFilter()"
+        (selectionChange)="payeeFilter.set($event.value); applyFilters()"
+        data-testid="filter-payee"
+      >
+        <xm-icon [icon]="'entity:payee'" [size]="20" [decorative]="true" matPrefix />
+        <mat-option [value]="null">{{ settings.t('transactions.filter.all') }}</mat-option>
+        @for (payee of payees(); track payee.id) {
+          <mat-option [value]="payee.id">{{ payee.name }}</mat-option>
+        }
+      </mat-select>
+    </mat-form-field>
+
+    <mat-form-field subscriptSizing="dynamic">
+      <mat-label>{{ settings.t('transactions.filter.status') }}</mat-label>
+      <mat-select
+        [value]="statusFilter()"
+        (selectionChange)="statusFilter.set($event.value); applyFilters()"
+        data-testid="filter-status"
+      >
+        <mat-option [value]="null">{{ settings.t('transactions.filter.all') }}</mat-option>
+        @for (status of statuses; track status) {
+          <mat-option [value]="status">
+            <xm-icon [icon]="statusIcon(status)" [size]="20" [decorative]="true" />
+            {{ statusLabel(status) }}
+          </mat-option>
+        }
+      </mat-select>
+    </mat-form-field>
+
+    <mat-form-field subscriptSizing="dynamic">
+      <mat-label>{{ settings.t('transactions.filter.from') }}</mat-label>
+      <input
+        matInput
+        type="date"
+        [value]="fromFilter()"
+        (change)="fromFilter.set($any($event.target).value); applyFilters()"
+        data-testid="filter-from"
+      />
+    </mat-form-field>
+
+    <mat-form-field subscriptSizing="dynamic">
+      <mat-label>{{ settings.t('transactions.filter.to') }}</mat-label>
+      <input
+        matInput
+        type="date"
+        [value]="toFilter()"
+        (change)="toFilter.set($any($event.target).value); applyFilters()"
+        data-testid="filter-to"
+      />
+    </mat-form-field>
+
+    <mat-form-field subscriptSizing="dynamic">
+      <mat-label>{{ settings.t('transactions.filter.memoPlaceholder') }}</mat-label>
+      <input
+        matInput
+        type="search"
+        [value]="memoQuery()"
+        (input)="memoQuery.set($any($event.target).value)"
+        (keyup.enter)="applyFilters()"
+        data-testid="filter-memo"
+      />
+    </mat-form-field>
+
+    <!-- The toolbar's buttons live on their own row (phone feedback). -->
+    <div class="toolbar__actions">
+      @if (columnsCustomized()) {
+        <button
+          mat-stroked-button
+          type="button"
+          (click)="resetColumns()"
+          data-testid="columns-reset"
+        >
+          <span class="material-symbols-outlined" aria-hidden="true">undo</span>
+          {{ settings.t('transactions.columns.reset') }}
+        </button>
+      }
+
+      <button
+        mat-stroked-button
+        type="button"
+        (click)="clearFilters()"
+        data-testid="filters-clear"
+      >
+        <span class="material-symbols-outlined" aria-hidden="true">filter_alt_off</span>
+        {{ settings.t('transactions.filter.clear') }}
+      </button>
+    </div>
+  </div>
+
+  @if (loading()) {
+    <div class="state-block" data-testid="transactions-loading">
+      <mat-progress-spinner mode="indeterminate" diameter="36" />
+    </div>
+  } @else if (errorMessage()) {
+    <mat-card class="error-card" data-testid="transactions-error">
+      <mat-card-content>
+        <p class="error-card__title">{{ settings.t('common.error') }}</p>
+        <p class="error-card__detail">{{ errorMessage() }}</p>
+        <button mat-stroked-button type="button" (click)="load()">
+          {{ settings.t('common.retry') }}
+        </button>
+      </mat-card-content>
+    </mat-card>
+  } @else if ((page()?.transactions ?? []).length === 0) {
+    @if (anyFilterActive()) {
+      <xm-empty-state icon="filter_alt" [title]="settings.t('transactions.noResults')" />
+    } @else {
+      <xm-empty-state
+        icon="receipt_long"
+        [title]="settings.t('transactions.empty.title')"
+        [message]="settings.t('transactions.empty.message')"
+      />
+    }
+  } @else {
+    @if (page(); as current) {
+      <div class="table-scroll" data-testid="register-scroll">
+        <table class="register-table">
+          <thead>
+            <tr
+              cdkDropList
+              cdkDropListOrientation="horizontal"
+              (cdkDropListDropped)="moveColumn($event)"
+            >
+              @for (column of columnOrder(); track column) {
+                <th
+                  cdkDrag
+                  [cdkDragData]="column"
+                  class="draggable-col"
+                  [class.num]="column === 'amount'"
+                  [matTooltip]="settings.t('transactions.columns.dragHint')"
+                >
+                  {{ columnLabel(column) }}
+                </th>
+              }
+              <th class="actions-col"></th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (transaction of current.transactions; track transaction.id) {
+              <tr data-testid="transaction-row">
+                @for (column of columnOrder(); track column) {
+                  @switch (column) {
+                    @case ('date') {
+                      <td class="date-cell">
+                        {{ transaction.date ?? settings.t('transactions.noDate') }}
+                      </td>
+                    }
+                    @case ('account') {
+                      <td>
+                        <div class="tx-account">
+                          <span class="tx-account__name">{{ transaction.account_name }}</span>
+                          @if (transaction.transfer) {
+                            <span
+                              class="tx-account__transfer"
+                              [matTooltip]="
+                                settings.t('transactions.transferTo', {
+                                  account: transaction.transfer.account_name
+                                })
+                              "
+                            >
+                              <xm-badge
+                                [label]="settings.t('transactions.transfer')"
+                                iconId="transaction:transfer"
+                                tone="info"
+                              />
+                            </span>
+                          }
+                        </div>
+                      </td>
+                    }
+                    @case ('category') {
+                      <td>{{ transaction.category_name ?? settings.t('transactions.noDate') }}</td>
+                    }
+                    @case ('payee') {
+                      <td>{{ transaction.payee_name ?? settings.t('transactions.noDate') }}</td>
+                    }
+                    @case ('amount') {
+                      <td class="num">
+                        <xm-amount
+                          [value]="transaction.amount"
+                          [currency]="transaction.currency_iso"
+                        />
+                      </td>
+                    }
+                    @case ('status') {
+                      <td>
+                        <xm-badge
+                          [label]="statusLabel(transaction.status)"
+                          [tone]="statusTone(transaction.status)"
+                        />
+                      </td>
+                    }
+                  }
+                }
+                <td class="actions">
+                  <button
+                    mat-icon-button
+                    type="button"
+                    [matMenuTriggerFor]="rowMenu"
+                    [matTooltip]="settings.t('transactions.rowActions')"
+                    data-testid="tx-actions"
+                  >
+                    <span class="material-symbols-outlined" aria-hidden="true">more_horiz</span>
+                  </button>
+                  <mat-menu #rowMenu="matMenu">
+                    @for (status of statuses; track status) {
+                      <button
+                        mat-menu-item
+                        type="button"
+                        [disabled]="transaction.status === status"
+                        (click)="changeStatus(transaction, status)"
+                        [attr.data-testid]="'tx-status-' + status"
+                      >
+                        <xm-icon [icon]="statusIcon(status)" [size]="20" [decorative]="true" />
+                        {{ statusLabel(status) }}
+                      </button>
+                    }
+                    <mat-divider />
+                    <button
+                      mat-menu-item
+                      type="button"
+                      (click)="makeRecurring(transaction)"
+                      data-testid="tx-recurring"
+                    >
+                      <xm-icon icon="navigation:calendar" [size]="20" [decorative]="true" />
+                      {{ settings.t('transactions.action.recurring') }}
+                    </button>
+                    <button
+                      mat-menu-item
+                      type="button"
+                      (click)="openSplits(transaction)"
+                      data-testid="tx-splits"
+                    >
+                      <span class="material-symbols-outlined" aria-hidden="true">call_split</span>
+                      {{ settings.t('transactions.action.splits') }}
+                    </button>
+                  </mat-menu>
+                </td>
+              </tr>
+              @if (transaction.memo) {
+                <tr class="memo-row" data-testid="memo-row">
+                  <!-- Empty gutter: the sub-line starts under the second
+                       column, never under the first (phone feedback). -->
+                  <td class="memo-row__gutter" aria-hidden="true"></td>
+                  <td [attr.colspan]="columnOrder().length">
+                    <span class="material-symbols-outlined" aria-hidden="true">sticky_note_2</span>
+                    {{ transaction.memo }}
+                  </td>
+                </tr>
+              }
+            }
+          </tbody>
+        </table>
+      </div>
+
+      <footer class="pager" data-testid="transactions-pager">
+        <span class="pager__count">{{ countText() }}</span>
+        <span class="pager__spacer"></span>
+        <span class="pager__position">
+          {{ settings.t('common.page') }} {{ pageNumber() }} {{ settings.t('common.of') }}
+          {{ pageCount() }}
+        </span>
+        <button
+          mat-stroked-button
+          type="button"
+          (click)="previousPage()"
+          [disabled]="offset() === 0"
+          data-testid="page-prev"
+        >
+          <span class="material-symbols-outlined" aria-hidden="true">chevron_left</span>
+          {{ settings.t('common.previous') }}
+        </button>
+        <button
+          mat-stroked-button
+          type="button"
+          (click)="nextPage()"
+          [disabled]="!hasNext()"
+          data-testid="page-next"
+        >
+          {{ settings.t('common.next') }}
+          <span class="material-symbols-outlined" aria-hidden="true">chevron_right</span>
+        </button>
+      </footer>
+    }
+  }
+</div>

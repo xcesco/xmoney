@@ -1,0 +1,42 @@
+@use '../../styles/tokens' as xm;
+
+// The entity-icon pictogram (Task 016). The mask machinery mirrors
+// `<xm-institution-icon>`: one SVG shape tinted with `background-color`,
+// no per-colour/per-size asset copies. Sizes are the standard scale and
+// come from the design tokens (`--xmoney-icon-*`), selected by the
+// `data-size` attribute the component writes from its typed `size` input.
+
+.xm-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  width: var(--xmoney-icon-md);
+  height: var(--xmoney-icon-md);
+  vertical-align: middle;
+
+  @each $token, $px in xm.$icon-sizes {
+    &[data-size='#{$px}'] {
+      width: var(--xmoney-icon-#{$token});
+      height: var(--xmoney-icon-#{$token});
+    }
+  }
+
+  &__mask {
+    display: block;
+    width: 100%;
+    height: 100%;
+    mask: var(--xm-icon-mask) center / contain no-repeat;
+    -webkit-mask: var(--xm-icon-mask) center / contain no-repeat;
+  }
+}
+
+// The white chip variant (`[chip]="true"`, user decision 2026-12-26):
+// the same recipe as `<xm-institution-icon>`'s chip — white badge, token
+// border, token radius — so a row's pictogram and logo match. The glyph
+// keeps its own tint; the chip only guarantees a surface behind it.
+:host(.xm-icon--chip) {
+  box-sizing: border-box;
+  padding: 3px;
+  background: var(--xmoney-glyph-chip);
+  border: 1px solid var(--xmoney-border);
+  border-radius: var(--xmoney-radius-sm);
+}

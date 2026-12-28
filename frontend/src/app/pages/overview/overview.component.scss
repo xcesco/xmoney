@@ -1,0 +1,79 @@
+.loading {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 1rem 0;
+  color: var(--xmoney-text-muted);
+}
+
+.error-card p {
+  margin-top: 0;
+}
+
+.checks {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+
+  li {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.9rem;
+  }
+}
+
+h3 {
+  margin: 0.75rem 0 0;
+  font-size: 0.95rem;
+}
+
+.info-list {
+  margin: 0;
+
+  > div {
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.35rem 0;
+    border-bottom: 1px solid var(--xmoney-border);
+
+    &:last-child {
+      border-bottom: none;
+    }
+  }
+
+  dt {
+    color: var(--xmoney-text-muted);
+    font-size: 0.9rem;
+  }
+
+  dd {
+    margin: 0;
+    font-size: 0.9rem;
+    font-weight: 500;
+    text-align: right;
+    overflow-wrap: anywhere;
+  }
+}
+
+// --- Financial summary card (Task 009) -----------------------------------------
+
+.financial-year {
+  margin: 0 0 0.5rem;
+  font-size: 0.95rem;
+  font-weight: var(--xmoney-weight-semibold);
+}
+
+.financial-empty {
+  margin: 0 0 0.75rem;
+  font-size: 0.9rem;
+  color: var(--xmoney-text-muted);
+}
+
+mat-card-content > a {
+  margin-top: 0.75rem;
+}

@@ -1,0 +1,923 @@
+# Architecture decisions
+
+Lightweight ADRs. Format: context → decision → consequences.
+
+## ADR-001 — Docker-only toolchain
+
+**Context.** The development host is an NVIDIA Jetson (aarch64, Ubuntu
+Noble) with **no** local Rust, Node.js or SQLite toolchain, and installing
+them natively is painful (cross-compiled rustup, arm64 node builds, Jet 4
+converter absent).
+
+**Decision.** Every build, test and run happens inside Docker containers
+(`rust:1-bookworm`, `node:22-bookworm-slim`, `nginxinc/nginx-unprivileged`).
+The repo ships multi-stage Dockerfiles and a Compose stack; helper commands
+are documented in the README. Python (stdlib only, run with `-I`) is used
+for one-off documentation generation and the fixture script.
+
+**Consequences.** Reproducible builds anywhere; host stays clean. Costs:
+container startup time per test run, a cargo/npm cache volume to keep
+rebuilds fast, and `chown` fixups when containers write as root into the
+bind-mounted workspace.
+
+## ADR-002 — Three-crate layering with ports & adapters
+
+**Context.** The task mandates strict separation: a core with no Axum /
+SQLite / HTTP dependencies, a persistence layer, and an API adapter.
+
+**Decision.** Cargo workspace with `xmoney-core` (models, error enum,
+repository traits `DatabaseIntrospection` + `RecordAccess`, generic
+`DatabaseService<I, R>`, description catalogue, identifier/handle logic),
+`xmoney-persistence` (rusqlite, bundled SQLite) and `xmoney-api` (Axum,
+utoipa). Dependencies point inward only. The utoipa `ToJsonSchema` derives
+live on the **core models** so the OpenAPI spec and the TypeScript mirrors
+describe the same shapes.
+
+**Consequences.** Core is unit-testable without I/O; the API crate stays a
+thin adapter (~6 small modules); swapping SQLite for another store means
+implementing two traits. Slight cost: models carry utoipa derives (a
+serialization concern) in core — accepted because the OpenAPI contract is a
+product requirement.
+
+## ADR-003 — Immutable database enforcement (three layers)
+
+**Context.** The SQLite file is an export of `papa.mny` and must never be
+modified: no writes, no migrations, no WAL churn, no checksum drift.
+
+**Decision.** Enforce immutability at three levels:
+
+1. **Filesystem** — `./data` mounted `:ro` into the backend container;
+   `data/` and the `papa.*` sources are gitignored.
+2. **Connection** — `SQLITE_OPEN_READ_ONLY` **plus** an explicit
+   `PRAGMA query_only = 1` per connection (the open flag alone does not set
+   `query_only`; a test caught this).
+3. **Verification** — `scripts/smoke.sh` SHA-256s the file before and after
+   the run (`ec0e54ce…4ee167c9` for the current export).
+
+**Consequences.** Any accidental write fails loudly instead of silently
+mutating the source. WAL mode is irrelevant (read-only connections cannot
+checkpoint); health reports `read_only: true` from the live pragma.
+
+## ADR-004 — Per-call connections in `spawn_blocking`, no pool
+
+**Context.** rusqlite's `Connection` is `Send` but not `Sync`; Axum handlers
+are async and share state.
+
+**Decision.** Open a connection per call inside `spawn_blocking` instead of
+wrapping a pool (r2d2/deadpool) or a single mutexed connection.
+
+**Consequences.** Zero pool dependencies, trivially `Sync` state, and the
+read-only pragma is guaranteed per connection. A single-user local workload
+does not benefit from pooling; if concurrency grows, a `r2d2_sqlite` pool is
+the obvious next step.
+
+## ADR-005 — Synthetic fixture for tests, real DB for smoke/e2e
+
+**Context.** The real database holds personal financial data and must not
+enter the repo, CI logs, or test expectations verbatim.
+
+**Decision.** `scripts/make_test_db.py` generates `tests/fixtures/money_test.sqlite`
+(a miniature Money-shaped schema with synthetic rows, including tricky
+identifiers like `Odd"Name`). Backend integration tests and frontend tests
+use the fixture; `scripts/smoke.sh` and the Playwright suite run against
+the real stack and assert only structural facts (counts > 0, checksum,
+status codes), never financial values.
+
+**Consequences.** Tests are hermetic and shareable; e2e expectations must
+survive real-data quirks (e.g. the TRN filter matching 6 tables + 2 views).
+
+## ADR-006 — vitest + happy-dom, zoneless Angular
+
+**Context.** Angular 21's `@angular/build:unit-test` builder supersedes
+Karma; the app uses standalone components, lazy routes and signal-based
+state.
+
+**Decision.** Unit tests run on vitest (happy-dom environment); specs use
+`TestBed.flushEffects()` for signal effects and `HttpClientTesting`
+controller flushing. Change detection is zoneless
+(`provideZonelessChangeDetection`).
+
+**Consequences.** Fast, watch-capable test runs. npm 10.9.9's arborist had
+an `edgesOut` crash installing vitest 4 — resolved by regenerating the
+lockfile with npm 11 inside the container (documented in CLAUDE.md).
+`takeUntilDestroyed` comes from `@angular/core/rxjs-interop`, not `rxjs`.
+
+## ADR-007 — Single published port, backend internal-only, 127.0.0.1 bind
+
+**Context.** No authentication yet, and the database holds personal
+financial data; the app should not leak onto the LAN by accident.
+
+**Decision.** The frontend nginx is the **only** published port
+(`${XMONEY_BIND:-127.0.0.1}:${XMONEY_PORT:-8080}` — the bind interface is
+configurable; the loopback default keeps personal data off the LAN until
+auth exists, and this host sets `XMONEY_BIND=192.168.1.65`); the backend is
+`expose`d on the internal
+`xmoney` network only. nginx serves the SPA, reverse-proxies `/api/` and
+`/swagger-ui/` to `xmoney-backend:8080` (resolved via Docker's embedded DNS
+at request time, so nginx boots even if the backend is still starting).
+
+**Consequences.** One URL to remember; the backend can never be reached
+directly from the host. Both containers run unprivileged with healthchecks;
+`depends_on: service_healthy` orders startup.
+
+## ADR-008 — Relationship inference: handle convention + overrides
+
+**Context.** The Money schema declares **zero** foreign keys; relationships
+are implicit in `h<Table>` handle columns.
+
+**Decision.** Infer relationships in `xmoney-persistence::introspection`:
+declared FKs first (none today, honoured anyway), then the handle convention
+(`handle_candidates`: `hXxx` → `XXX`, plus the camel-case prefix before the
+first internal capital: `htrnFrom` → `TRN`), then a small `SPECIAL_HANDLES`
+table for columns whose target differs (`TRN_XFER.htrnFrom` → `TRN.htrn`,
+`ACCT.hcatInterest` → `CAT.hcat`, `CRNC_EXCHG.hcrncFrom/To` → `CRNC.hcrnc`,
+…). Classification: **verified** when the target column is the target's PK
+or an index covers source/target; otherwise **hypothesized**. Trivial PK
+self-matches are skipped; genuine hierarchy self-references are kept.
+
+**Consequences.** The UI can show real structure despite no declared FKs;
+docs and API cannot drift because `docs/database/entity-relationships.md`
+is generated from the live endpoint output.
+
+## ADR-009 — Typed i18n with key parity enforced by TypeScript
+
+**Context.** The UI must support Italian and English; technical docs and
+code stay English.
+
+**Decision.** `core/i18n.ts` defines the Italian dictionary as the source of
+truth (`TranslationKey = keyof typeof it`); the English dictionary is typed
+`Record<TranslationKey, string>`, so a missing key is a **compile error**.
+A spec additionally asserts no empty values and language-list integrity.
+Settings (language, theme) are signals persisted to `localStorage` and
+applied to `<html>` (`lang` attribute, `dark-theme` class).
+
+**Consequences.** Two languages cannot silently diverge; adding a key
+forces both translations at build time.
+
+## ADR-010 — Documentation generated from the live database
+
+**Context.** 60 tables / 6 views / 973 columns hand-written would rot
+immediately.
+
+**Decision.** `docs/database/schema.md`, `data-dictionary.md` and
+`entity-relationships.md` are generated by small Python scripts from a JSON
+inventory dumped from the real database (read-only) and from the live API
+(`/relationships`). The curated English prose (descriptions, domain
+mapping) lives in `xmoney-core/src/descriptions.rs` and the docs themselves.
+
+**Consequences.** Regenerating docs after a DB change is one command;
+numbers in docs always match the served API.
+
+## ADR-011 — No arbitrary client SQL
+
+**Context.** The explorer must browse any table without letting the client
+inject SQL.
+
+**Decision.** The records endpoint accepts only `limit`, `offset`,
+`order_by`, `order_desc`; table/column names pass `is_valid_identifier`
+(letters, digits, `_`, `"`, spaces allowed; quoting doubles inner quotes;
+`;`/comment bait rejected) and are quoted server-side. Values are bound
+parameters.
+
+**Consequences.** Injection surface is nil; the 400-error path is tested
+with hostile identifiers.
+## ADR-012 — Typed domain model over the immutable source (Task 002)
+
+**Context.** Tasks 002+ need typed entities (accounts, transactions,
+transfers, categories, payees, currencies, securities, budgets) without
+touching the source database, and without leaking the Money schema
+(`hacct`, `szFull`, ×10000 scales, control-char placeholders) into the
+API or the frontend.
+
+**Decision.** A new `xmoney-core::domain` module defines the entities and
+`DomainService`; a `DomainAccess` port (implemented by
+`xmoney-persistence::SqliteDatabase`) keeps SQL out of core. The Money
+quirks become invariants: `Amount` is an `i64` of ×10000 minor units with
+a **single** rounding step from the currency-unit reals the export
+actually stores (serde serves `f64` currency units, OpenAPI declares
+`value_type = f64`); balances are `SUM(TRN.amt)` per account, never
+`XACCT.amtBalance`; transfers are `TRN_XFER` pairs with both legs
+resolved (INNER JOIN is safe: 726 pairs, 0 duplicates, 0 orphans); names
+are denormalised via `LEFT JOIN`s and control-char-only names map to
+`None`; `lHcrncUser`/`amtUser` are exposed as
+`original_currency`/`original_amount`; ids are `i64` newtypes. The API is
+additive: eight `GET /api/v1/domain/...` routes, OpenAPI tag `domain`,
+validation (limit 1..=500, `YYYY-MM-DD` dates, `from <= to`) in core.
+
+**Consequences.** Core stays I/O-free and unit-testable against a fake
+`DomainAccess`; the Task 001 endpoints and their tests are untouched;
+frontend mirrors in `core/models.ts` must be kept in sync (vitest + e2e
+cover the shapes). Splits, recurrence, positions and price history stay
+unmodelled until Tasks 007/010/012 — the model does not invent meanings
+for empty tables.
+
+## ADR-013 — The XMoney-owned database: second file, declared FKs, append-only migrations (Task 003)
+
+**Context.** The source export must stay immutable (read-only mount, no
+writes, no migrations), yet the application needs writable storage with
+the integrity the source lacks: declared foreign keys (the Money export
+has none), provenance back to the source handles, and a migration story
+for the ETL of Task 004.
+
+**Decision.** A **second SQLite file** owned by XMoney
+(`/owned/xmoney.sqlite` on the named volume `xmoney-owned`; the source
+mount stays `:ro`). Rules encoded in
+[`migrations/0001_init.sql`](../../backend/crates/xmoney-persistence/src/migrations/0001_init.sql):
+surrogate `id` + `UNIQUE source_id` provenance on every table; amounts
+as `*_minor` INTEGER at the ×10000 scale (the single rounding step lives
+in `Amount`); balances never stored (computed from `transactions`);
+control-char names resolved to `NULL` at migration time; dates shape-
+checked by DDL; `PRAGMA foreign_keys = ON` per connection (like
+`query_only` on the source); `budget_items` cascade on budget delete.
+Migrations are a **static, append-only catalogue** embedded with
+`include_str!`, applied transactionally at `OwnedDatabase::open` and
+recorded in `schema_migrations` — idempotent re-opens, never edit an
+applied migration. The image pre-creates `/owned` owned by uid 10001 so
+a fresh named volume inherits ownership (no host `sudo` on the Jetson).
+`GET /api/v1/owned/info` exposes version/migrations/row counts only —
+no financial data.
+
+**Consequences.** The owned DB is disposable (`down -v` + restart
+rebuilds it; Task 004 refills it by upserting on `source_id`,
+reconciliation against `v_SALDI_CONTO`/`v_RENDCONTO_ANNUALE`). The
+source remains the only place where Money-schema knowledge lives; the
+owned schema mirrors the domain model, not the Money schema. The ETL
+cannot duplicate rows on re-runs, and the migration history is
+code-reviewable.
+
+## ADR-014 — The ETL: persistence-orchestrated, POST-triggered, view-reconciled (Task 004)
+
+**Context.** The owned database (ADR-013) is disposable: `docker compose
+down -v` wipes it and only the empty 0001 schema comes back. Something
+must move data from the immutable source into it — re-runnable, without
+duplicating rows, without hiding failures, and without leaking personal
+financial data into logs.
+
+**Decision.**
+- **Orchestration lives in `xmoney-persistence::etl`** — the only crate
+  that sees both adapters. Core holds only the *report* shapes
+  (`EtlReport`/`EtlCheck`/`EtlTableMigration`, counts and aggregates
+  only); the API merely triggers the run.
+- **Explicit trigger, not startup**: `POST /api/v1/owned/etl`. The run
+  is idempotent (every family upserts on `source_id`), so it can be
+  re-run after a volume wipe or to refresh from a re-exported source;
+  keeping it out of startup preserves fast boots and makes the run
+  observable and reproducible.
+- **One transaction, FK order**: currencies → categories → payees →
+  accounts → securities → transactions → transfers → budgets →
+  budget_items. A failure rolls the whole run back (no half-migrated
+  database). Categories resolve `parent_id` in a second pass, so
+  handle order does not matter.
+- **Quirk mapping is shared, not duplicated**: the ETL reuses the same
+  `xmoney-persistence::domain` helpers as the read path (control-char
+  names → `NULL`, single rounding step via `Amount::from_currency_units`,
+  memos verbatim) — widened to `pub(crate)` for this purpose.
+- **Reconciliation against Money's own views**: per-table row counts
+  (exact), per-account balances vs `v_SALDI_CONTO`, per-year
+  income/expense/net vs `v_RENDCONTO_ANNUALE` (recomputed from the
+  owned tables with the same exclusion rules: NULL dates, transfer
+  legs, `Trasf.%` categories). Tolerance 0.005 currency units — the
+  views round to 2 decimals, the owned side stores exact ×10000 minor
+  units. The report's `ok` is the acceptance verdict.
+- **No migration 0002**: the 0001 tables cover everything the ETL
+  writes. Positions, lots, price observations, FX, status and splits
+  stay deferred to Task 012 (which will add 0002).
+
+**Consequences.** After a volume wipe the database is refilled by one
+POST (or by `scripts/smoke.sh`, which probes it). The source remains
+immutable and is never written by the ETL. `TRN.htrnSrc` (import
+provenance, non-null on 59 rows) is *not* carried — 0001 has no column
+for it; it lands with migration 0002. The ETL report is the contract
+the frontend (Task 006+) and the smoke test can rely on: counts,
+checks and a boolean, nothing else.
+
+## ADR-015 — Design system as tokens + a skinned Material shell (Task 005)
+
+**Context.** Tasks 006–012 each add a financial page. Without a
+shared visual base every page would invent its own colours, spacing
+and component idioms, and the light/dark identity would drift. The
+brief (Task 005) asks for a recognisable identity — Material Design 3
+with discrete neon accents — centralised in a reusable design system
+and a responsive shell, with **no financial logic** in either.
+
+**Decision.**
+- **The design system is a SCSS token map emitted as CSS custom
+  properties** (`frontend/src/styles/_tokens.scss` → `--xmoney-*`):
+  colour per theme (`xm-color-tokens`), plus mode-independent
+  space/radius/elevation/type/motion/z-index/sidebar metrics
+  (`xm-static-tokens`). Components consume tokens only; the theme
+  switch is a class flip on `<html>`, applied before first paint.
+- **Material 21 is the engine, not the skin-owner**: `mat.theme()`
+  baselines are re-tuned by overriding `--mat-sys-*` with the same
+  brand maps, so Material surfaces and XMoney chrome stay coherent in
+  both themes. Neon accents are the dark-theme references; the light
+  theme uses AA-contrast tonal variants of the same hues.
+- **Generic financial-free components live in `frontend/src/app/ui/`**
+  (`xm-badge`, `xm-amount`, `xm-delta`, `xm-empty-state`,
+  `xm-loading`, `xm-error-state`) sharing one tone vocabulary
+  (`$tone-tokens` ↔ `ui/tone.ts`). Pages format via `Intl.NumberFormat`
+  in the active locale; `null` renders an em dash, never a fake zero.
+- **The shell is one component** (`app.{ts,html,scss}`): a nav-item
+  table (`core/nav-items.ts`) drives sidebar, breadcrumbs and mobile
+  drawer; the desktop sidebar collapses to an icons-only rail by
+  swapping `--mat-sidenav-container-width` (the drawer stays open);
+  below 960 px it becomes a Material overlay drawer. Theme mode is
+  light/dark/**system** with live `prefers-color-scheme` following,
+  persisted in `localStorage`.
+- **The UI Gallery (`/ui-gallery`) is a dev-build navigation entry
+  and an always-on route**: it renders every token, component and
+  state and is the review surface for the design system.
+- UI-local rationale and rejected alternatives:
+  [docs/ui-ux/design-decisions.md](../ui-ux/design-decisions.md);
+  the documentation set is [docs/ui-ux/](../ui-ux/README.md).
+
+**Consequences.** Adding a financial page means: one route, one nav
+entry (if it belongs in the rail), and composition of the generic
+components — no new colour literals, no new formatting code. The
+source database, the API and the owned schema are untouched by this
+task (the shell renders shell facts only; the Overview page keeps its
+database status from Tasks 001/003). Budgets: `angular.json` initial
+budget was raised to 600 kB warn / 1 MB error because the shell +
+Material pull the bundle past the old 500 kB warning line (the error
+line still guards regressions).
+
+## ADR-016 — The accounts write path: nullable provenance, handle-currency, monotonic close (Task 006)
+
+**Context.** ACC-001 of the coverage matrix required an account
+*write* path: create/edit, a kind classification (Money's `ACCT.at`
+was never interpreted), institution, and a non-destructive close —
+with balances still computed from the ledger, never stored. The owned
+`accounts` table predated this (Task 003) with `source_id NOT NULL`
+(ETL-only) and no classification columns, so the write path needed a
+schema change **plus** a policy for what a re-run of the idempotent
+ETL does to user edits.
+
+**Decision.**
+- **Migration 0002 rebuilds `accounts`** (create-copy-drop-rename;
+  the `transactions` FK re-resolves by name): `source_id` becomes
+  **nullable** (`NULL` = created inside XMoney), and adds
+  `account_kind` (TEXT CHECK over bank/cash/credit/investment/other),
+  `institution` (seeded via `ACCT.hfi → FI.szFull`) and `closed_on`
+  (GLOB date shape, stamped once via `COALESCE`, cleared on reopen).
+  Applied migrations are never edited (ADR-013's append-only rule).
+- **Currency identity is the source handle end-to-end**
+  (`CRNC.hcrnc`): `AccountInput.currency_id` carries the handle, the
+  write resolves it to the owned `currencies.id`
+  (`SELECT id … WHERE source_id = ?`), and the read model exposes the
+  handle back. A read → edit round trip needs no translation table —
+  the same identity the domain models and the ETL already use.
+- **ETL conflict policy on re-run** (`ON CONFLICT(source_id)`):
+  source-derived fields (name, currency, kind, institution) re-sync
+  from the source; `closed = MAX(closed, excluded.closed)` makes the
+  close **monotonic** (a user reopen is re-closed by the next ETL —
+  the source is authoritative about closure — while the reconcile
+  balance query skips user-created rows with `WHERE source_id IS
+  NOT NULL`); user-created rows are never touched.
+- **Close is non-destructive**: the row and its transactions remain;
+  the UI dims the row and offers reopen. Balance is always
+  `COALESCE(SUM(amount_minor), 0)` + `COUNT(id)` computed in SQL —
+  the no-stored-balance invariant (design rule 3) survives the write
+  path.
+- **API shape**: `GET/POST /owned/accounts`,
+  `PATCH /owned/accounts/{id}`, `POST …/{id}/close|reopen` — errors
+  map to `400 invalid_parameter` (empty name, unknown currency
+  handle) and `404 not_found`, like every other handler.
+- **Frontend**: one lazy-loaded page composing the Task 005 UI kit
+  (`xm-amount`/`xm-badge`/`xm-empty-state`), grouping accounts by
+  kind in a canonical order with **per-currency subtotals**
+  (ACC-002); search on name/institution; hide-closed toggle;
+  reactive-forms dialog for create/edit; snackbar feedback. The
+  grouping function is pure and unit-tested directly.
+
+**Consequences.** The owned database gains its first *user-visible*
+writes while the ETL stays idempotent and log-safe. The accounts page
+is the template for Tasks 007+ pages (lazy route + UI kit + dialog +
+snackbar). `xm-amount` learned to render a plain decimal when the
+currency is null (never an invented symbol). Budgets: the accounts
+chunk is lazy (≈56 kB raw); the initial bundle stays under the 600 kB
+warning line.
+
+---
+
+## ADR-017 — Persisted UI preferences behind a storage port
+
+- **Status**: accepted (2026-12-25, after Task 006)
+- **Context**: interface settings such as the accounts page's
+  *hide closed* filter must survive a reload — and a future desktop
+  build (Tauri/Electron) must be able to persist them somewhere other
+  than `localStorage` without touching any consumer. The shell
+  services (language, theme, sidebar) already persisted directly
+  against the browser global.
+- **Decision**:
+  - **A port, not an API**: `UiStorage` (`get`/`set`/`remove`) behind
+    the `UI_STORAGE` injection token (frontend flavour of the ADR-002
+    ports & adapters convention). The default adapter
+    `LocalUiStorage` wraps `localStorage` and degrades to no-persistence
+    when the engine refuses access (preferences then live in memory
+    only, exactly like before). A desktop build swaps the provider:
+    `{ provide: UI_STORAGE, useClass: MyNativeStore }` — services and
+    components keep depending on the token, never on the browser API.
+  - **A generic persisted-signal factory**:
+    `UiPreferencesService.persistedSignal<T>(key, fallback, { validate })`
+    returns a `WritableSignal<T>` seeded from the port (JSON-encoded;
+    a corrupt or wrong-typed entry falls back instead of breaking the
+    page) with a write-back effect. Components bind signals as usual;
+    the storage is invisible to them. The first consumer is
+    `accounts.hideClosed`.
+  - **The write-back effect is anchored to the service's own
+    injector**, not the caller's. A component-scoped effect (the naive
+    `effect()` inside a lazy route component) **never flushed in the
+    browser under zoneless change detection** — the e2e reload test
+    caught it while vitest stayed green because
+    `TestBed.flushEffects()` forces the flush.
+  - **Legacy keys keep their names and encodings**
+    (`xmoney.language`, `xmoney.theme`, `xmoney.sidebar`) so existing
+    preferences survive; `SettingsService` and `SidebarService` were
+    refactored onto the same port (their `'1'`/`'0'` sidebar encoding
+    is intentionally preserved). The `index.html` pre-boot theme
+    snippet still reads `localStorage` directly — it runs before DI
+    exists.
+- **Consequences**: interface preferences are one mechanism, tested
+  once (round-trip, corrupt JSON, validation, adapter swap). Desktop
+  readiness is a provider swap, not a refactor. The zoneless
+  component-effect trap is documented in CLAUDE.md so future pages do
+  not re-introduce it.
+
+---
+
+## ADR-018 — The transaction register: status as XMoney-native data, splits without a source, one counterpart link per leg (Task 007)
+
+- **Status**: accepted (2026-12-25, after Task 007)
+- **Context**: TRX-001…004 required a real transaction register:
+  filters (date range, account, category, payee), a cleared/reconciled
+  status (Money's `dtCleared` is empty on all 12,988 rows), splits
+  (`TRN_SPLIT` has **0 rows**) and a de-duplicated view of the 726
+  `TRN_XFER` pairs. The owned schema had no status column and no
+  splits table, and the domain read path exposed neither.
+- **Decision**:
+  - **Migration 0003 adds both, as XMoney-native features** — nothing
+    migrates into them (the ETL seeds every transaction `uncleared`;
+    splits start empty). `transactions.status` is a CHECKed enum
+    (uncleared/cleared/reconciled); `transaction_splits` carries
+    `amount_minor` + nullable `category_id`/`memo`, FK on the
+    transaction **ON DELETE CASCADE**. Status is the *stepping stone*
+    towards REC-001: reconciliation sessions (selections, residual
+    difference) build on per-item status rather than replacing it.
+  - **One counterpart link per leg, not a joined pair view**: the
+    register row carries `transfer: {transaction_id, account_name}`
+    when the transaction is a member of a `TRN_XFER` pair (the ETL's
+    pair table is verified pair-clean, so the join is exact and needs
+    no de-dup pass). Both legs stay visible and individually
+    filterable; the UI renders a single "transfer to «account»" badge
+    + tooltip instead of hiding the mirror leg. FX/fee columns stay
+    out until a task needs them (no invented data).
+  - **Filter dropdowns are fed by the owned tables**
+    (`GET /owned/categories`, `GET /owned/payees`, `/owned/accounts`):
+    the register is an *owned-DB* page — the filter set matches what
+    the write path can filter on, and the names shown are the owned
+    names (the source handles resolve to them at ETL time).
+  - **Ordering and pagination are backend-pinned**:
+    `(t.date IS NULL), t.date DESC, t.id DESC` with
+    `limit`/`offset` + `total` (50/page in the UI) — the NULL-date row
+    sorts last deterministically, and `id DESC` breaks date ties
+    stably. The page's pager is pure arithmetic over `total`.
+  - **Status changes go through the D11 confirm dialog** (title +
+    message naming date/account/target status); the PATCH returns the
+    updated row so the UI re-renders from the server's truth, then
+    reloads the page. Same rule for split removal.
+  - **Splits are a modal over the transaction**, not inline grid
+    editing: the dialog lists splits with a **live computed total**,
+    an add form (comma-decimal tolerant numeric validator — the
+    amount is stored as minor units by the existing `Amount` path) and
+    per-row remove-with-confirm. The source has no split data, so
+    inline editing would be editing fiction.
+- **Consequences**: the owned database gains user-visible writes on
+  `transactions` and its first `ON DELETE CASCADE` table. The register
+  becomes the template for later transaction features (recurrence 010,
+  reconciliation sessions, budgets 011): status filters, the memo
+  search and the pagination contract are already there. The
+  reconciliation *session* (REC-001) is the remaining gap — a session
+  table plus selection UI — deliberately deferred rather than half
+  built here.
+
+## ADR-019 — Categories & payees: provenance by nullable handle, monotonic hidden, delete-in-use as 409 (Task 008)
+
+- **Status**: accepted (2026-12-26, after Task 008)
+- **Context**: CAT-001…003 required a category hierarchy editor, a
+  payee directory and the SIC → category mapping as first-class
+  owned data. The 0001 `categories`/`payees` tables mirrored the
+  source with `source_id NOT NULL`, so an XMoney-created row could
+  not exist; `payees` had no `hidden`; the source's `SIC` table (127
+  rows, every `hcat` resolvable in `CAT`) had no owned home. The
+  register (Task 007) already filtered by category/payee, so the
+  names users see in dropdowns must come from the owned tables.
+- **Decision**:
+  - **Migration 0005 rebuilds both tables** (the 0002 pattern:
+    create-copy-drop-rename, `foreign_keys` toggled around it, FKs
+    re-resolving by name): `source_id` becomes **nullable** — `NULL`
+    is the marker "created inside XMoney", the same convention as
+    `accounts` (ADR-016); `payees.hidden` carries `PAY.fHidden`;
+    `sic_codes` is new (source-owned, read-only in the UI).
+  - **`level` is a derived value, not source data**: every
+    create/update recomputes `categories.level` through a recursive
+    CTE, so the stored level always matches the real parent chain
+    (Money's `nLevel` is a hint). A parent that would close a cycle
+    is rejected with `400`; the dialog additionally never offers the
+    edited category or its subtree.
+  - **Delete-in-use is a 409, not a cascade**: a category is
+    deletable only when no transaction, split, budget item, child or
+    SIC mapping references it — children must be moved or deleted
+    first (a cascade would silently re-home a whole branch); a
+    payee only when no transaction references it. The UI confirms
+    through D11 and renders the `in_use` conflict as a named
+    snackbar.
+  - **ETL re-run policy extends ADR-016/018**: source fields
+    re-sync (name/parent/level/tax); `payees.hidden` is **monotonic**
+    (`hidden = MAX(hidden, excluded.hidden)` — a source row that
+    hides a payee the user revealed stays hidden until the user
+    hides it again, never the reverse); `sic_codes` re-syncs
+    wholesale (the mapping is source-owned); user-created rows
+    (`source_id IS NULL`) are untouched. The reconcile row-count
+    checks count `accounts`/`categories`/`payees` with
+    `WHERE source_id IS NOT NULL`, so e2e-created rows never break
+    the verdict.
+  - **The UI is one page, three sections**: a lazy tree (expand/
+    collapse persisted in component state, search switches to a flat
+    filtered list), the payee directory with the persisted
+    show-hidden toggle (ADR-017: `persistedSignal`), and a read-only
+    SIC table. Rows carry 24 px `entity:category`/`entity:payee`/
+    `entity:tag` chips (D13) and provenance badges («Creato in
+    XMoney» when `source_id IS NULL`).
+- **Consequences**: the owned database gains user-visible writes on
+  `categories`/`payees` and its second SIC surface. The register's
+  category/payee dropdowns and the splits dialog now list *owned*
+  names (including user-created rows). The reconcile checks gained
+  the provenance filter, which also documents the e2e accumulation
+  quirk (the e2e volume keeps every run's rows). Later tasks
+  (budgets 011, reports 009) consume the same owned hierarchy.
+
+## ADR-020 — Reports: view-parity exclusions, Money's sign convention, one shared aggregation (Task 009)
+
+- **Status**: accepted (2026-12-26, after Task 009)
+- **Context**: REP-001…003 needed the annual income/expense/net
+  result, the per-account balances and a portfolio figure. Money's
+  own report layer is the shipped views (`v_RENDCONTO_ANNUALE`,
+  `v_SALDI_CONTO`), and the coverage matrix (§10, finding 5) asked
+  the reports to be *validated against the same views* — while the
+  ETL reconcile (ADR-014) already compares its annual checks against
+  `v_RENDCONTO_ANNUALE` with its own inline SQL. Three copies of one
+  aggregation would drift silently.
+- **Decision**:
+  - **One SQL constant, two consumers**: `ANNUAL_AGGREGATES_SQL`
+    (`xmoney-persistence/src/owned.rs`, `pub(crate)`) backs both
+    `GET /owned/reports/annual` and the reconcile's step-3
+    `annual/<year>/{n_operazioni,uscite,entrate,netto}` checks. The
+    reconcile therefore exercises the exact query the endpoint
+    serves, and the endpoint is validated against Money's view by
+    construction.
+  - **Exclusions follow the view's semantics**: NULL dates, both
+    legs of a `transfers` pair (the pair table, not the category
+    name alone) and rows whose category name starts `Trasf.` — the
+    real DB's transfer categories. `operations` counts only the
+    kept rows.
+  - **Money's sign convention is kept**: `income` sums positive
+    amounts, `expenses` sums negative amounts and stays ≤ 0, `net`
+    is the raw sum. The UI renders the negatives as-is (the register
+    already does) — re-signing in the backend would break parity
+    with the view and surprise a Money user.
+  - **Unconverted sums, stated as such**: each year is one set of
+    `f64` figures across all currencies (5 foreign-currency rows
+    exist; no FX policy until 012) — the backend never invents a
+    conversion rate. The report's note («Somma dei saldi dei conti
+    di investimento…») and the «Valore indicativo» label state the
+    limitation, the no-invented-data rule in the spirit of the
+    quote-staleness indicators.
+  - **The portfolio figure is best-effort and labelled**: the sum
+    of the `investment`-kind account balances, unconverted. It is a
+    *bridge* to REP-003, not the net-worth engine (valuation + FX
+    history → 012); a future engine replaces the computation, and
+    the note under the figure documents the limitation.
+  - **The dashboard reuses, never duplicates**: the overview card
+    imports `latestReport`/`portfolioValue` from the reports
+    component module (pure exported functions) and extends the
+    existing four-request `forkJoin` — no second data path.
+- **Consequences**: schema version stays 5 (no migration — the
+  reports read tables 004–008 populated). The `/reports` page and
+  the overview financial card are the first *report* surfaces; the
+  eight REP rows of the coverage matrix keep their gaps except
+  REP-001/002/003, which reach UI/best-effort levels. A non-numeric
+  year (impossible from `strftime('%Y', …)` today) surfaces as
+  `Error::Database` rather than being dropped, so a future schema
+  change cannot silently lose a year.
+
+## ADR-021 — Schedule: rule vs occurrence vs transaction, cursor-materialised grid, TRN-family backfill (Task 010)
+
+- **Status**: accepted (2026-12-26, after Task 010)
+- **Context**: BIL-001/002 needed a recurrence model, but the source
+  carries none: `PMT`/`AUTO` are empty and Money's own rule fields
+  (`fDefPmt*`, `cpmtsRemaining`) are all off — the recurrence truth
+  lives inside `TRN` as `frq IN (3,4,5)` on 29 rows (one family per
+  account/category/payee/frequency group). Recording an occurrence
+  also creates the **first user-written transaction**, which broke
+  two earlier invariants: `transactions.source_id` was `NOT NULL`
+  (provenance-by-handle, ADR-016/018/019) and the ETL reconcile
+  counted/summed *every* owned transaction against the source.
+- **Decision**:
+  - **Three-tier model** (migration `0006_recurrences`):
+    `recurrences` (the rule) → `recurrence_occurrences` (due dates,
+    `pending`/`recorded`/`skipped`, `UNIQUE(recurrence_id, due_date)`)
+    → `transactions` (the recorded instance). Occurrences store
+    **no amount/memo** — the read model joins the rule, so editing a
+    rule propagates to its pending occurrences for free, while
+    recording or moving one occurrence touches only that row (the
+    BIL-001 "change one without touching the others" requirement).
+  - **`transactions.source_id` becomes nullable** (the 0006 rebuild,
+    the standard create-copy-drop-rename pattern): `NULL` marks a row
+    created inside XMoney. The ETL never touches those rows — the
+    same policy as accounts/categories/payees and `status`
+    (ADR-016/018/019). `transfers`/`transaction_splits` re-resolve
+    by name; the four 0001 indexes are recreated verbatim.
+  - **Lazy materialisation with a per-rule cursor**: the read
+    endpoints (and the ETL backfill) call
+    `materialize_occurrences()`, which walks each unpaused rule's
+    grid (`start_date + n × frequency`) over a **−60 days / +365
+    days** window (`MATERIALIZE_LOOKBACK`/`HORIZON`) and inserts only
+    the due dates past `recurrences.materialized_until`
+    (`INSERT OR IGNORE` — a recorded/skipped row on the same date
+    survives). The cursor advances over every considered date, so a
+    re-run never rescans or resurrects a moved/skipped date;
+    `MAX_GRID_STEPS` (2000) caps a decades-old yearly anchor. The
+    window's lookback keeps **missed payments visible** (BIL-001).
+  - **Backfill from TRN families** (the ETL's 11th family): rows
+    with `frq IN (3,4,5) AND dt IS NOT NULL`, grouped in Rust by
+    (account, category, payee, frequency); the group's **last**
+    transaction (max `(dt, htrn)`) is the best-effort anchor — its
+    date seeds the grid, its amount/VAT/memo seed the rule, its
+    `htrn` is the rule's `source_id` (stable across re-runs).
+    `frq` 3/4/5 → monthly/quarterly/yearly. A group whose account is
+    dangling (or NULL) skips — the rule's `account_id` is NOT NULL.
+  - **ETL re-run policy** (extends ADR-016/018): source fields
+    (account/category/payee/amount/vat/memo/frequency/start_date)
+    re-sync; `paused`, `end_date` and `materialized_until` are
+    XMoney-native and never touched; a **changed anchor** (date or
+    frequency) drops the rule's *pending* occurrences and resets the
+    grid cursor — recorded/skipped rows survive, and the read
+    endpoints re-materialise.
+  - **The reconcile learns about user-created transactions**:
+    `rows/transactions` counts `WHERE source_id IS NOT NULL`; the
+    balance check's join carries `AND t.source_id IS NOT NULL`; the
+    annual aggregation gains a `ANNUAL_AGGREGATES_SQL_MIGRATED`
+    variant (the shared head/tail SQL is now two `concat!` macros —
+    `concat!` takes literals only) used by the reconcile, while the
+    endpoint keeps reporting every transaction. The ADR-020
+    "one SQL, two consumers" invariant survives: one definition
+    site, three derived constants.
+  - **Projection = opening balance + pending occurrences** (BIL-002):
+    `GET /owned/projection?account&from&to` computes the account's
+    **opening balance** (every transaction strictly before `from`,
+    NULL dates excluded) plus the materialised **pending**
+    occurrences inside the range — and folds every other in-window
+    transaction (a recorded occurrence's transaction included) into
+    one aggregate row, so the two families never overlap and actual
+    vs projected stays distinguishable by construction.
+- **Consequences**: schema version 6 (six migrations recorded);
+  the `/schedule` page (Scadenzario) replaces the Task 005
+  placeholder and the register's row menu gains «Rendi ricorrente»
+  (a deep link that prefills the rule dialog — no per-id GET exists,
+  the row's own fields travel as query params). The e2e volume
+  accumulates every run's recorded transactions, so the reconcile
+  filters and the e2e row lookups had to become provenance-aware.
+  BIL-001/BIL-002 reach L3; TRX-002's "recurring actions" gap
+  closes.
+
+## ADR-022 — Budgets: seed-once budget row, wholesale line re-sync, no category roll-up (Task 011)
+
+- **Status**: accepted (2026-12-26, after Task 011)
+- **Context**: BUD-001 needed a budget editor, but the source is
+  nearly empty: the real export carries **one** `BGT` row whose
+  `szFull` is control characters (→ `NULL` name) with **NULL dates**,
+  and five `BGT_ITM` lines (four with zero amounts, one with a 310.0
+  occasional). Money's own budget model — versions, period
+  rollovers — has no source counterpart, and the variance report has
+  to decide *how* a plan compares against the ledger.
+- **Decision**:
+  - **Migration `0007_budgets_write`** (schema version 7): the
+    standard create-copy-drop-rename rebuilds relax `source_id` to
+    **nullable** on `budgets` and `budget_items` (SQLite cannot relax
+    `NOT NULL` in place) and add `CHECK (... >= 0)` to the two amount
+    columns — a plan never holds a negative line. The rebuild's
+    implicit `DELETE FROM budgets` is why `migrate()` toggles
+    `foreign_keys` around each migration (the ADR-016 lesson, applied
+    to a populated volume).
+  - **ETL seed-once for the budget row, wholesale re-sync for the
+    lines**: the source budget's own fields are XMoney-**native**
+    after the first run — the export holds only junk and the user is
+    expected to rename/period the budget inside XMoney — so the
+    conflict clause **does nothing** (`ON CONFLICT(source_id) DO
+    NOTHING`): a re-run never clobbers a user's name or period. The
+    items are the real plan data and re-sync wholesale
+    (`budget_id`/`category_id`/amounts); user-created lines
+    (`source_id IS NULL`) are untouched. This extends the ADR-016/018
+    re-run policy: monotonic flags became *seed-once* fields, and
+    "source fields re-sync" no longer applies to the budget header.
+  - **Variance semantics** (`GET /owned/budgets/{id}/variance`):
+    `months` = the calendar months the **closed** period spans
+    (inclusive); `planned = monthly × months + occasional`; `actual`
+    = the category ledger sum inside the period under Money's
+    conventions (NULL dates excluded, **both legs of a transfer
+    pair** excluded, categorised transactions only); `variance =
+    actual + planned` — Money's sign convention, so **positive =
+    within budget**. A half-defined or dateless period leaves every
+    figure `null`: the plan stands alone, there is no window to
+    compare against.
+  - **No category roll-up**: a line's actual is *its own category's*
+    spend — a child category's spend belongs to the child, not the
+    parent (one grouped query keyed on `category_id`, never a
+    recursive walk; the fixture's parent/child pair
+    Alimentari/Supermercato is exactly the shape the rule is about).
+  - **Guard split** (the ADR-016/019 convention): an owned-table id
+    that does not exist → `404`; an input **source handle** that
+    dangles → `400`.
+- **Consequences**: the `/budget` page (Budget: selector over the
+  budgets, plan-vs-actual table with totals and the period note,
+  create/edit dialogs for the budget and its lines, D11 confirms)
+  replaces the Task 005 placeholder; the seed-once policy makes the
+  e2e volume's accumulated runs harmless (the seeded budget keeps its
+  identity). BUD-001 reaches L3; plan **versioning** (Money's
+  multi-version model) stays out of scope — one budget, one plan.
+
+## ADR-023 — Investments: quantities are real, quotes never invented, cost allocated by quantity (Task 012)
+
+- **Status**: accepted (2026-12-26, after Task 012)
+- **Context**: the P0 investment scope (Matrix B: INV-001, PFM-001,
+  SEC-001, INV-002, PRC-001, VAL-001, PER-001/002) needed positions,
+  prices and a valuation, over a source that is thin by design:
+  `SOQ` holds **4 positions — all with quantity 0.0** — `SP` 12 price
+  observations (2001–2003), `TRN_INV` 2 rows and `CRNC_EXCHG` 11
+  fixed pre-euro rates. Money's lot model (`LOT`, `SEC_SPLIT`,
+  `IVTY`) is empty, and the acceptance tests T05–T12 demand exact
+  behaviours (last-valid-quote, no future prices, missing ≠ zero,
+  historic FX) the data can only *demonstrate*.
+- **Decision**:
+  - **Migration `0008_investments`** (schema version 8): the
+    securities registry gains `watchlist`/`maturity_date`/
+    `coupon_rate` via plain ALTER (the 0004 pattern — no rebuild);
+    `positions`, `price_observations`, `investment_details` and
+    `fx_rates` are new tables. **Quantities are REAL, prices and
+    commissions are ×10000 minor integers**: Money's share quantity
+    is fractional (`TRN_INV.fFract` exists for it), not a currency
+    amount — one column type per *kind* of number, never per table.
+  - **`as_of` is a required parameter** of
+    `GET /owned/portfolio`: the valuation is a function of a date,
+    not of "now" — the page defaults the date control to today, the
+    API never guesses.
+  - **Quote rule (T05/T06)**: the newest observation with
+    `date <= as_of` (a correlated `MAX(date)` subquery — a future
+    price can never be picked); `fresh` within `STALE_QUOTE_DAYS`
+    (30) of `as_of`, else `stale`, else `missing`. The quote's date
+    and provider travel with the figure so the UI can show them.
+  - **Missing ≠ zero (T10)**: a security without a usable quote has
+    `value: null` and flips the valuation's `complete` flag; the
+    group subtotal/total sum the *convertible* items only (the
+    Task 009 best-effort policy, now flagged). A zero quantity is
+    honestly zero — the flag is about the missing quote, not the
+    quantity.
+  - **Cost = Σ(buy) − Σ(sell), allocated proportionally by
+    quantity**: the security's acquisition cost comes from its
+    investment transactions (sign from the transaction amount); it
+    is split across the security's positions by quantity share. No
+    lot model (PER-001's FIFO/specific-id question) — `LOT` is empty
+    in the source, the proportional split is the only rule the data
+    supports, and a zero total quantity (today's real data)
+    allocates nothing rather than inventing a basis.
+  - **FX (T11)**: the newest `fx_rates` row with
+    `effective_date <= as_of` per pair (ascending scan, last write
+    wins — the same last-valid rule as quotes); direct rate divides,
+    reversed rate multiplies (`fReversed` carried verbatim although
+    all source rows are 0 — the port is honest about the source);
+    no rate → `converted_value: null` + `fx_missing` (a warning
+    icon, never an invented rate). Post-euro history remains a
+    source **gap**: the 2001-01-10 ITL→EUR rate is what exists.
+  - **ETL re-run policy** (extends ADR-016/022): the five families
+    (securities incl. the new columns, positions, price
+    observations, investment details, fx rates) re-sync **wholesale**
+    per source handle; user-created rows (`source_id IS NULL` —
+    positions and manual price entries) are never touched. The
+    reconcile gained `rows/*` checks for the five families.
+  - **Deferred, deliberately**: lots and the FIFO/specific-id cost
+    basis (T07/T08's lot semantics), realised gain / XIRR / TWR
+    (PER-002 — with 2 investment transactions the metric would be
+    demonstration-only), a `MarketDataProvider` port (PRC-001's
+    provider contract — manual entries + the source's `SP` suffice
+    until a provider exists), and the benchmark series (REP-008 —
+    indices live in `SEC` as watch-list rows, not as a series).
+- **Consequences**: the `/investments` page (portfolio groups with
+  as-of control and quote badges, price history with manual entries
+  and D11 deletes, read-only watchlist/registry/ledger sections,
+  position dialog with the security/account/quantity form) replaces
+  the placeholder; the e2e volume's accumulated user rows stay
+  harmless. INV-001/PFM-001/SEC-001/PRC-001/VAL-001 reach L2–L3;
+  PER-001/002 stay L1 (cost basis without lots) pending the
+  deferrals above.
+
+## ADR-024 — Auth: single-user password gate, stateless signed tokens, open by default (Task 013)
+
+- **Status**: accepted (2026-12-26, after Task 013)
+- **Context**: the stack is published on the LAN (`XMONEY_BIND` =
+  192.168.1.65) and the owned database holds personal financial
+  data; the roadmap asked for "session/JWT auth, secrets handling".
+  A multi-user app would need a users table, hashing and a session
+  store — but the source database has no users, the deployment is
+  single-user, and the frontend already owns a persisted-preferences
+  port (ADR-017) that can hold a session.
+- **Decision**:
+  - **Enablement is environmental**: `XMONEY_AUTH_PASSWORD` (trimmed)
+    non-blank → the gate is on; unset or blank → the pre-013 open
+    behaviour. The password never touches SQLite — no migration, no
+    users table, no secrets file; it lives in `.env`/compose.
+  - **Stateless token, no session store**:
+    `<expires_at_epoch>.<hex HMAC-SHA256(password, expires_at_string)>`
+    (`hmac`/`sha2`/`hex` in `xmoney-api`, `SESSION_TTL_SECONDS` =
+    7 days). Verification is an expiry check plus a constant-time
+    signature compare — anything tampered with or expired fails.
+    Logout is client-side (the session signal drops); server-side
+    revocation is deferred (a stateless token cannot be unissued
+    without a store, and the TTL bounds the exposure).
+  - **Two open endpoints, one guard**: `GET /auth/status` (always
+    open — the frontend probes it to decide whether the login page
+    is even reachable) and `POST /auth/login` (wrong password →
+    401 `unauthenticated`; gate off → 409 `auth_disabled`). Every
+    other route sits behind the `require_auth` middleware (401
+    `unauthenticated` without/with a bad bearer). `/health` stays
+    open for the compose healthcheck.
+  - **Axum `nest` strips the prefix**: the middleware layered inside
+    `nest("/api/v1", …)` sees `/health` and `/auth/…`, **not** the
+    full URIs — the open-path check is written against the stripped
+    path (the first bug of the task).
+  - **Frontend**: the session persists through the ADR-017 port
+    (`persistedSignal<Session | null>('xmoney.session', …)` with an
+    `isSession` validator — a corrupt entry falls back to null);
+    `authInterceptor` attaches the bearer when the session is live;
+    `authGuard` covers every route except `/login` (a failed status
+    probe assumes the gate is on — a dead backend must not open the
+    app); the login page is the only unguarded route and renders
+    bare (no sidenav/topbar); the shell's settings menu gains
+    «Esci» (it/en).
+  - **Tests carry the token**: the e2e suite logs in once
+    (`beforeAll`) and seeds the persisted session via
+    `addInitScript` before every page boot; raw `page.request`
+    calls carry the bearer through a helper. `smoke.sh` overrides
+    `curl` as a shell function attaching the bearer, so every
+    existing probe keeps working in both modes. With a blank
+    password the auth e2e test skips itself.
+- **Consequences**: the LAN deployment is password-protected with a
+  7-day remember-me; a fresh browser lands on the login page. The
+  open mode keeps every pre-013 script, test and deployment working
+  unchanged. Deferred deliberately: server-side revocation/logout
+  invalidation, password change, rate limiting and a users table
+  (single-user scope), and per-route roles.
+
+## ADR-025 — Backup: SQLite online backup of the owned database, named volume, prune-on-backup (Task 014)
+
+- **Status**: accepted (2026-12-26, after Task 014)
+- **Context**: the owned database (`/owned/xmoney.sqlite`, the
+  `xmoney-owned` named volume) is the only writable state of the
+  stack — the Money source export stays immutable, and everything
+  the app writes (accounts, the register, the schedule, budgets,
+  investments, user rows) lives in that one file. The roadmap asked
+  for a backup strategy; a lost volume would otherwise lose every
+  user edit since the last ETL.
+- **Decision**:
+  - **Mechanism**: rusqlite's online backup API
+    (`Connection::backup`/`Connection::restore`, the `backup` cargo
+    feature), exposed as `OwnedDatabase::backup_to`/`restore_from`
+    in `xmoney-persistence`. The copy is page-by-page and safe
+    against the live connection; no VACUUM, no SQL dump, no stop.
+  - **Naming & retention**: backups are timestamped files
+    `xmoney-YYYYMMDD-HHMMSS.sqlite` (the stamp comes from SQLite's
+    own clock, `strftime('now')`, UTC) inside `XMONEY_BACKUP_DIR`
+    (default `/backups` — a second named volume, `xmoney-backups`,
+    pre-created and chowned like `/owned`). Each successful backup
+    prunes everything beyond the newest `XMONEY_BACKUP_KEEP` files
+    (default 10), so the directory can never grow unbounded.
+  - **API**: three endpoints under the owned tag —
+    `GET /owned/backups` (list, newest first; a missing directory
+    yields an empty list, not an error), `POST /owned/backups`
+    (create), `POST /owned/backups/{name}/restore` (replace in
+    place). The restore name is validated against the filename
+    pattern (no path separators, no traversal): anything else is
+    400 `invalid_parameter`, a valid-but-unknown name 404
+    `not_found`.
+  - **Frontend**: the Settings page gains a «Backup» card — the
+    list (humanised stamp + size), «Esegui backup», and per-row
+    «Ripristina» through the D11 confirm (the current database is
+    replaced, so the question names the backup file).
+- **Consequences**: recovery from the UI or by hand (`docker run
+  --rm -v xmoney-backups:/b … cp`); the backup volume survives
+  `compose down` (only `-v` removes it). Deliberately deferred:
+  scheduled/automatic backups (the task is user-triggered),
+  off-host replication, per-backup notes and compression — the
+  owned database is a few megabytes, so a plain file copy is the
+  honest tool. Two backups inside the same second share one name
+  (the second overwrites the first): accepted, the API is
+  human-driven.

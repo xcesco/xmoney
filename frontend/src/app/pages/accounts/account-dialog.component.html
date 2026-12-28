@@ -1,0 +1,119 @@
+<h2 mat-dialog-title data-testid="account-dialog-title">{{ title() }}</h2>
+<mat-dialog-content>
+  <form class="account-form">
+    <mat-form-field>
+      <mat-label>{{ settings.t('accounts.dialog.name') }}</mat-label>
+      <input matInput [formControl]="name" data-testid="dialog-name" required />
+      @if (name.invalid && name.touched) {
+        <mat-error data-testid="dialog-name-error">
+          {{ settings.t('accounts.dialog.nameError') }}
+        </mat-error>
+      }
+    </mat-form-field>
+
+    <mat-form-field>
+      <mat-label>{{ settings.t('accounts.dialog.currency') }}</mat-label>
+      <mat-select [formControl]="currencyId" data-testid="dialog-currency">
+        <mat-option [value]="null">{{ settings.t('accounts.dialog.noCurrency') }}</mat-option>
+        @for (currency of data.currencies; track currency.id) {
+          <mat-option [value]="currency.id">
+            {{ currency.iso_code ?? currency.name }}
+          </mat-option>
+        }
+      </mat-select>
+    </mat-form-field>
+
+    <mat-form-field>
+      <mat-label>{{ settings.t('accounts.dialog.kind') }}</mat-label>
+      <mat-select [formControl]="kind" data-testid="dialog-kind">
+        @for (k of kindOrder; track k) {
+          <mat-option [value]="k">
+            <xm-icon [icon]="kindIcon(k)" [size]="20" [decorative]="true" />
+            {{ kindLabel(k) }}
+          </mat-option>
+        }
+      </mat-select>
+    </mat-form-field>
+
+    <mat-form-field>
+      <mat-label>{{ settings.t('accounts.dialog.institution') }}</mat-label>
+      <input
+        matInput
+        [formControl]="institution"
+        [placeholder]="settings.t('accounts.dialog.institutionPlaceholder')"
+        data-testid="dialog-institution"
+      />
+    </mat-form-field>
+
+    <mat-form-field>
+      <mat-label>{{ settings.t('accounts.dialog.icon') }}</mat-label>
+      <mat-select [formControl]="iconId" data-testid="dialog-icon">
+        <mat-option [value]="null">
+          <xm-icon [icon]="kindIcon(kind.value)" [size]="20" [colorMode]="'semantic'" [decorative]="true" />
+          {{ settings.t('accounts.dialog.iconDefault') }}
+        </mat-option>
+        @for (bank of banks; track bank.id) {
+          <mat-option [value]="bank.id">
+            <xm-institution-icon
+              [institution]="bank.id"
+              mode="monochrome"
+              [size]="20"
+              [color]="bank.suggestedColor"
+              [decorative]="true"
+            />
+            {{ bank.name }}
+          </mat-option>
+        }
+      </mat-select>
+    </mat-form-field>
+
+    <div class="icon-color-row">
+      <mat-checkbox
+        [checked]="useSuggestedColor()"
+        (change)="useSuggestedColor.set($event.checked)"
+        data-testid="dialog-icon-color-suggested"
+      >
+        {{ settings.t('accounts.dialog.iconColorSuggested') }}
+      </mat-checkbox>
+      @if (!useSuggestedColor()) {
+        <label class="icon-color-row__label" for="dialog-icon-color-input">
+          {{ settings.t('accounts.dialog.iconColor') }}
+        </label>
+        <input
+          id="dialog-icon-color-input"
+          class="icon-color-input"
+          type="color"
+          [value]="customColor()"
+          (input)="customColor.set($any($event.target).value)"
+          data-testid="dialog-icon-color"
+        />
+        @if (previewBank(); as bank) {
+          <xm-institution-icon
+            [institution]="bank.id"
+            mode="monochrome"
+            [size]="24"
+            [color]="previewColor() ?? bank.suggestedColor"
+            [decorative]="true"
+          />
+        } @else {
+          <xm-icon
+            [icon]="previewIcon()"
+            [size]="24"
+            [chip]="true"
+            [colorMode]="previewColor() ? 'custom' : 'semantic'"
+            [color]="previewColor()"
+            [decorative]="true"
+          />
+        }
+      }
+    </div>
+  </form>
+</mat-dialog-content>
+<mat-dialog-actions align="end">
+  <button mat-button type="button" (click)="cancel()" data-testid="dialog-cancel">
+    {{ settings.t('common.cancel') }}
+  </button>
+  <button mat-flat-button type="button" (click)="save()" data-testid="dialog-save">
+    {{ settings.t('accounts.dialog.save') }}
+  </button>
+</mat-dialog-actions>

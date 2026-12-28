@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/xmoney-core",
+    "crates/xmoney-persistence",
+    "crates/xmoney-api",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+license = "MIT"
+
+[workspace.dependencies]
+xmoney-core = { path = "crates/xmoney-core" }
+xmoney-persistence = { path = "crates/xmoney-persistence" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+utoipa = "6"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1

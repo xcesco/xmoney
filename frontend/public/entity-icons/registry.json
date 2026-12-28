@@ -1,0 +1,2788 @@
+{
+  "version": "1.0",
+  "locale": "it-IT",
+  "style": "Material Symbols Outlined + original payment-card pictograms",
+  "assetFormat": "SVG currentColor",
+  "groups": [
+    {
+      "id": "account",
+      "labelIt": "Tipi di conto",
+      "count": 13
+    },
+    {
+      "id": "payment",
+      "labelIt": "Strumenti di pagamento",
+      "count": 12
+    },
+    {
+      "id": "investment",
+      "labelIt": "Strumenti e dati di investimento",
+      "count": 20
+    },
+    {
+      "id": "transaction",
+      "labelIt": "Operazioni",
+      "count": 20
+    },
+    {
+      "id": "category",
+      "labelIt": "Categorie di entrata e spesa",
+      "count": 26
+    },
+    {
+      "id": "entity",
+      "labelIt": "Entità e oggetti",
+      "count": 20
+    },
+    {
+      "id": "status",
+      "labelIt": "Stati",
+      "count": 10
+    },
+    {
+      "id": "navigation",
+      "labelIt": "Navigazione e azioni",
+      "count": 15
+    }
+  ],
+  "icons": [
+    {
+      "id": "account:bank-account",
+      "group": "account",
+      "key": "bank-account",
+      "labelIt": "Conto corrente",
+      "aliases": [
+        "checking",
+        "current-account",
+        "conto-corrente"
+      ],
+      "suggestedColor": "#2DD4BF",
+      "asset": "icons/account/bank-account.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/account_balance/materialsymbolsoutlined/account_balance_24px.svg",
+        "symbol": "account_balance",
+        "sourceSha256": "e1ce1874150c403acc7c1b27a0ed31e3425c12e523095d0655693f2b51449168"
+      },
+      "sha256": "f75c63261a4c73a7cd6d997eb907e3b51d913cb4265458a36769d61bc4a4556f"
+    },
+    {
+      "id": "account:savings-account",
+      "group": "account",
+      "key": "savings-account",
+      "labelIt": "Conto di risparmio",
+      "aliases": [
+        "savings",
+        "risparmio"
+      ],
+      "suggestedColor": "#A78BFA",
+      "asset": "icons/account/savings-account.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/savings/materialsymbolsoutlined/savings_24px.svg",
+        "symbol": "savings",
+        "sourceSha256": "4594a0973a575c78b17db4e8d201aefc92ca8ef332f95836fd64f59abe10bcf4"
+      },
+      "sha256": "4fdd98d5df5cdc88a844b656a48dd7d060b4df6f853cbef6ca95c954bc72d7dc"
+    },
+    {
+      "id": "account:deposit-account",
+      "group": "account",
+      "key": "deposit-account",
+      "labelIt": "Conto deposito",
+      "aliases": [
+        "deposit",
+        "term-deposit"
+      ],
+      "suggestedColor": "#A78BFA",
+      "asset": "icons/account/deposit-account.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/lock_clock/materialsymbolsoutlined/lock_clock_24px.svg",
+        "symbol": "lock_clock",
+        "sourceSha256": "7689c4274f677c3ff55bcc36bfb30e9def0f60dbf065e48d62c0746e7fa925e8"
+      },
+      "sha256": "6c201d7c3a0d13b4031626dd1c2f8330303eb635bd7c5905105fef4655ebc1f7"
+    },
+    {
+      "id": "account:cash-account",
+      "group": "account",
+      "key": "cash-account",
+      "labelIt": "Contanti",
+      "aliases": [
+        "cash",
+        "wallet"
+      ],
+      "suggestedColor": "#FBBF24",
+      "asset": "icons/account/cash-account.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/account_balance_wallet/materialsymbolsoutlined/account_balance_wallet_24px.svg",
+        "symbol": "account_balance_wallet",
+        "sourceSha256": "e3b5573589f4187e22cd1a89987da212f31e1c0f7c55cdd5c28350542c4cdaa7"
+      },
+      "sha256": "3f9f6341ea6831c9fcb5bc355843747474fd6adbe43678d63ca38401386ab329"
+    },
+    {
+      "id": "account:investment-account",
+      "group": "account",
+      "key": "investment-account",
+      "labelIt": "Deposito titoli",
+      "aliases": [
+        "brokerage",
+        "securities-account"
+      ],
+      "suggestedColor": "#60A5FA",
+      "asset": "icons/account/investment-account.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/work/materialsymbolsoutlined/work_24px.svg",
+        "symbol": "work",
+        "sourceSha256": "5de01618f5799f5224cc28f0f4ac322df0ef7d75d0b68344a257d797a360603b"
+      },
+      "sha256": "6b0b7cbc3cca8a0c2d4c921bcd4a7f1314f584f95882d78404b95913c32fd119"
+    },
+    {
+      "id": "account:credit-card-account",
+      "group": "account",
+      "key": "credit-card-account",
+      "labelIt": "Conto carta di credito",
+      "aliases": [
+        "credit-card-account"
+      ],
+      "suggestedColor": "#F472B6",
+      "asset": "icons/account/credit-card-account.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/credit_card/materialsymbolsoutlined/credit_card_24px.svg",
+        "symbol": "credit_card",
+        "sourceSha256": "9ba4368fa909af684f2fa603be9401aa8cc0f5ec40812eb3dc26e932c7bf7065"
+      },
+      "sha256": "df3ba8c5315082e5772c4b7cf3c2eeada7a5faf68874dcfc673f2f750cc660f3"
+    },
+    {
+      "id": "account:loan-account",
+      "group": "account",
+      "key": "loan-account",
+      "labelIt": "Finanziamento",
+      "aliases": [
+        "loan-account"
+      ],
+      "suggestedColor": "#FB7185",
+      "asset": "icons/account/loan-account.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/request_quote/materialsymbolsoutlined/request_quote_24px.svg",
+        "symbol": "request_quote",
+        "sourceSha256": "bfef15545d444083829190cf78b9a1d64dbec1113c11507c0aba999b8ec4a5cb"
+      },
+      "sha256": "19cf0cbeebe81eb92e1f3f89d0bae028f844d88202dea280a3ff4459f2800254"
+    },
+    {
+      "id": "account:mortgage-account",
+      "group": "account",
+      "key": "mortgage-account",
+      "labelIt": "Mutuo",
+      "aliases": [
+        "mortgage"
+      ],
+      "suggestedColor": "#FB923C",
+      "asset": "icons/account/mortgage-account.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/house/materialsymbolsoutlined/house_24px.svg",
+        "symbol": "house",
+        "sourceSha256": "c6a853e7ce4e258029b01ac7255afc41e5d1b923e10764fc8831b6c6bf8bb5af"
+      },
+      "sha256": "fc1cae363af7a9ccfa27ff516ef50b787968efbaebd770a38dec96efcf04de3e"
+    },
+    {
+      "id": "account:asset-account",
+      "group": "account",
+      "key": "asset-account",
+      "labelIt": "Bene patrimoniale",
+      "aliases": [
+        "asset"
+      ],
+      "suggestedColor": "#A78BFA",
+      "asset": "icons/account/asset-account.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/diamond/materialsymbolsoutlined/diamond_24px.svg",
+        "symbol": "diamond",
+        "sourceSha256": "48ed7554c8071ac3ad7b1678cafe82d9d32157c97b1609f8fdd26bafadfc6e05"
+      },
+      "sha256": "852b1edc3333883b6a8a2b00a4a5a584ed46b5bcc1ccde114168eb1967785056"
+    },
+    {
+      "id": "account:liability-account",
+      "group": "account",
+      "key": "liability-account",
+      "labelIt": "Passività",
+      "aliases": [
+        "liability"
+      ],
+      "suggestedColor": "#FB7185",
+      "asset": "icons/account/liability-account.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/money_off/materialsymbolsoutlined/money_off_24px.svg",
+        "symbol": "money_off",
+        "sourceSha256": "91b87acb64badc971b75d9e216cd052fb75433bc861978bd9be810769826ca0b"
+      },
+      "sha256": "d74ec151628e37d06f9c61548e0a2feec41b1b15c45082fbf0e91831eab28eee"
+    },
+    {
+      "id": "account:pension-account",
+      "group": "account",
+      "key": "pension-account",
+      "labelIt": "Previdenza",
+      "aliases": [
+        "pension"
+      ],
+      "suggestedColor": "#8B5CF6",
+      "asset": "icons/account/pension-account.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/elderly/materialsymbolsoutlined/elderly_24px.svg",
+        "symbol": "elderly",
+        "sourceSha256": "2c813b7640b9be860a9151682ef3deef991bb181210012133e086941c6754fce"
+      },
+      "sha256": "6628d0ba648fbefb3f70a0aa41632982cedd68c7cb7954605bfb0ab69279f517"
+    },
+    {
+      "id": "account:foreign-currency-account",
+      "group": "account",
+      "key": "foreign-currency-account",
+      "labelIt": "Conto in valuta",
+      "aliases": [
+        "foreign-currency"
+      ],
+      "suggestedColor": "#38BDF8",
+      "asset": "icons/account/foreign-currency-account.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/currency_exchange/materialsymbolsoutlined/currency_exchange_24px.svg",
+        "symbol": "currency_exchange",
+        "sourceSha256": "1f699627ba700b38102a7541dac307fc08fc96452e37abad94318d647772a89f"
+      },
+      "sha256": "2b38850a362242e18d72cc947ac750132a6acb0fbaa9fb29752e10b6c0118a18"
+    },
+    {
+      "id": "account:digital-wallet",
+      "group": "account",
+      "key": "digital-wallet",
+      "labelIt": "Portafoglio digitale",
+      "aliases": [
+        "digital-wallet"
+      ],
+      "suggestedColor": "#22D3EE",
+      "asset": "icons/account/digital-wallet.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/wallet/materialsymbolsoutlined/wallet_24px.svg",
+        "symbol": "wallet",
+        "sourceSha256": "6e3b7d1cbfa08306678ed02a1d0a46e16cfbc72d35e32d9fc84c7eec5dc60812"
+      },
+      "sha256": "1d7510d9111b1e62fb8103b39348fa19a297feb0c5de3b5e840de03833cf3924"
+    },
+    {
+      "id": "payment:credit-card",
+      "group": "payment",
+      "key": "credit-card",
+      "labelIt": "Carta di credito",
+      "aliases": [
+        "credit"
+      ],
+      "suggestedColor": "#A78BFA",
+      "asset": "icons/payment/credit-card.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/credit_card/materialsymbolsoutlined/credit_card_24px.svg",
+        "symbol": "credit_card",
+        "sourceSha256": "9ba4368fa909af684f2fa603be9401aa8cc0f5ec40812eb3dc26e932c7bf7065"
+      },
+      "sha256": "df3ba8c5315082e5772c4b7cf3c2eeada7a5faf68874dcfc673f2f750cc660f3"
+    },
+    {
+      "id": "payment:debit-card",
+      "group": "payment",
+      "key": "debit-card",
+      "labelIt": "Carta di debito",
+      "aliases": [
+        "debit",
+        "bancomat"
+      ],
+      "suggestedColor": "#2DD4BF",
+      "asset": "icons/payment/debit-card.svg",
+      "source": {
+        "type": "original",
+        "author": "XMoney icon pack (original geometry)",
+        "license": "Originale, riutilizzabile nel progetto XMoney",
+        "url": null,
+        "symbol": null
+      },
+      "sha256": "36bd081caa2a23cde7b56e5c28125a35e8d3bfb17620c694058218bdaa3291e1"
+    },
+    {
+      "id": "payment:prepaid-card",
+      "group": "payment",
+      "key": "prepaid-card",
+      "labelIt": "Carta prepagata",
+      "aliases": [
+        "prepaid"
+      ],
+      "suggestedColor": "#FBBF24",
+      "asset": "icons/payment/prepaid-card.svg",
+      "source": {
+        "type": "original",
+        "author": "XMoney icon pack (original geometry)",
+        "license": "Originale, riutilizzabile nel progetto XMoney",
+        "url": null,
+        "symbol": null
+      },
+      "sha256": "ef358c28ae6a6676335dbef0ac478745777ffd370000b9694398b3c039006f7a"
+    },
+    {
+      "id": "payment:virtual-card",
+      "group": "payment",
+      "key": "virtual-card",
+      "labelIt": "Carta virtuale",
+      "aliases": [
+        "virtual"
+      ],
+      "suggestedColor": "#38BDF8",
+      "asset": "icons/payment/virtual-card.svg",
+      "source": {
+        "type": "original",
+        "author": "XMoney icon pack (original geometry)",
+        "license": "Originale, riutilizzabile nel progetto XMoney",
+        "url": null,
+        "symbol": null
+      },
+      "sha256": "456fdfb613df9f151075a464aea507bab7074b96e0227facf6da920e6cd95a0e"
+    },
+    {
+      "id": "payment:cash",
+      "group": "payment",
+      "key": "cash",
+      "labelIt": "Contanti",
+      "aliases": [
+        "cash"
+      ],
+      "suggestedColor": "#FBBF24",
+      "asset": "icons/payment/cash.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/payments/materialsymbolsoutlined/payments_24px.svg",
+        "symbol": "payments",
+        "sourceSha256": "12a6063fdb110a2899caea4c3857ad37e18788e57a5e0a0c7dd7f43f0d0df5b6"
+      },
+      "sha256": "f9e34c75c852a258e6eae94ce9534fa0be5c1453f16b01a4e25fbe4fcc327518"
+    },
+    {
+      "id": "payment:bank-transfer",
+      "group": "payment",
+      "key": "bank-transfer",
+      "labelIt": "Bonifico",
+      "aliases": [
+        "wire-transfer"
+      ],
+      "suggestedColor": "#2DD4BF",
+      "asset": "icons/payment/bank-transfer.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/account_balance/materialsymbolsoutlined/account_balance_24px.svg",
+        "symbol": "account_balance",
+        "sourceSha256": "e1ce1874150c403acc7c1b27a0ed31e3425c12e523095d0655693f2b51449168"
+      },
+      "sha256": "f75c63261a4c73a7cd6d997eb907e3b51d913cb4265458a36769d61bc4a4556f"
+    },
+    {
+      "id": "payment:direct-debit",
+      "group": "payment",
+      "key": "direct-debit",
+      "labelIt": "Addebito diretto",
+      "aliases": [
+        "sdd",
+        "rid"
+      ],
+      "suggestedColor": "#60A5FA",
+      "asset": "icons/payment/direct-debit.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/published_with_changes/materialsymbolsoutlined/published_with_changes_24px.svg",
+        "symbol": "published_with_changes",
+        "sourceSha256": "64f233aa0be74fa863db01ebe3bd16c7d3004627850f6e7bc865f2c2c54513ae"
+      },
+      "sha256": "03cfcc34f473b7c7c3e9279ec0b95706c067f1cdfd84f067b17feee084de1c6e"
+    },
+    {
+      "id": "payment:check",
+      "group": "payment",
+      "key": "check",
+      "labelIt": "Assegno",
+      "aliases": [
+        "check",
+        "cheque"
+      ],
+      "suggestedColor": "#94A3B8",
+      "asset": "icons/payment/check.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/receipt_long/materialsymbolsoutlined/receipt_long_24px.svg",
+        "symbol": "receipt_long",
+        "sourceSha256": "03ac9b0db2cf67cdb561a10403e6bda20b54b72fbeb1e16bcb86ea9f7f3189de"
+      },
+      "sha256": "f0c9fcfb9602f081421c588e0c9811cc215af7c09d2939d82c704f2ec1ba56e6"
+    },
+    {
+      "id": "payment:atm",
+      "group": "payment",
+      "key": "atm",
+      "labelIt": "Prelievo bancomat",
+      "aliases": [
+        "atm"
+      ],
+      "suggestedColor": "#FBBF24",
+      "asset": "icons/payment/atm.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/local_atm/materialsymbolsoutlined/local_atm_24px.svg",
+        "symbol": "local_atm",
+        "sourceSha256": "81cb975de61c68cd4422e40b3e0480507c905b16ff2001626344ac768d222710"
+      },
+      "sha256": "e74044df0945c032749d3f5ee4936397ce417e78b10726f1e2a5e2c46897a995"
+    },
+    {
+      "id": "payment:contactless",
+      "group": "payment",
+      "key": "contactless",
+      "labelIt": "Contactless",
+      "aliases": [
+        "nfc"
+      ],
+      "suggestedColor": "#38BDF8",
+      "asset": "icons/payment/contactless.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/contactless/materialsymbolsoutlined/contactless_24px.svg",
+        "symbol": "contactless",
+        "sourceSha256": "021f1dd83b78666f7cf2830d4c79ad5f53e00457cfe9073f7cdbe9008754d6c9"
+      },
+      "sha256": "4f06e2d428da57f1dd5935cccfe56bae017aee87eace64188b6ea431d069b521"
+    },
+    {
+      "id": "payment:mobile-payment",
+      "group": "payment",
+      "key": "mobile-payment",
+      "labelIt": "Pagamento mobile",
+      "aliases": [
+        "mobile"
+      ],
+      "suggestedColor": "#A78BFA",
+      "asset": "icons/payment/mobile-payment.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/phone_android/materialsymbolsoutlined/phone_android_24px.svg",
+        "symbol": "phone_android",
+        "sourceSha256": "ba32b2fce3e23f3b61b0fea5b2872c3c91b0fa37fc808fbeeaf32796feac8caf"
+      },
+      "sha256": "88124783b2bc967409d1299f8557013ab8f6aaca667ce1af2a3a6b6ec9e87c39"
+    },
+    {
+      "id": "payment:qr-payment",
+      "group": "payment",
+      "key": "qr-payment",
+      "labelIt": "Pagamento QR",
+      "aliases": [
+        "qr"
+      ],
+      "suggestedColor": "#38BDF8",
+      "asset": "icons/payment/qr-payment.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/qr_code_scanner/materialsymbolsoutlined/qr_code_scanner_24px.svg",
+        "symbol": "qr_code_scanner",
+        "sourceSha256": "8dcc4ba603ba7fef3c8c515ab1a942e51a09383e8758adcf61e528672f597a2f"
+      },
+      "sha256": "de5ea0f2176bd72ec75fb0cf34fe05844a07c597df72049887829fe72d14d697"
+    },
+    {
+      "id": "investment:stock",
+      "group": "investment",
+      "key": "stock",
+      "labelIt": "Azione",
+      "aliases": [
+        "equity",
+        "share"
+      ],
+      "suggestedColor": "#2DD4BF",
+      "asset": "icons/investment/stock.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/show_chart/materialsymbolsoutlined/show_chart_24px.svg",
+        "symbol": "show_chart",
+        "sourceSha256": "2f49d77ba2a12cd87bcb3c4daee6a864f1748fe43d2be6a9b69079d4c713c36f"
+      },
+      "sha256": "92fbe614a2fe9faf2bb0cdadde5d95fe4f6eaec2d47d342f97272bf89f09e40c"
+    },
+    {
+      "id": "investment:etf",
+      "group": "investment",
+      "key": "etf",
+      "labelIt": "ETF",
+      "aliases": [
+        "etf"
+      ],
+      "suggestedColor": "#60A5FA",
+      "asset": "icons/investment/etf.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/stacked_line_chart/materialsymbolsoutlined/stacked_line_chart_24px.svg",
+        "symbol": "stacked_line_chart",
+        "sourceSha256": "1fe081b60553df4ed1adc88bc3cbf9ba7ded8467cec9337d0bddf64508aacde6"
+      },
+      "sha256": "5b881fabb28a3b6d4106e77ea91fdc0da168260512637fdfc1154d21ec22d5e8"
+    },
+    {
+      "id": "investment:bond",
+      "group": "investment",
+      "key": "bond",
+      "labelIt": "Obbligazione",
+      "aliases": [
+        "bond"
+      ],
+      "suggestedColor": "#A78BFA",
+      "asset": "icons/investment/bond.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/description/materialsymbolsoutlined/description_24px.svg",
+        "symbol": "description",
+        "sourceSha256": "65e2c1ac1ca2d0a894c8d8d89e530cb5df940d7ff0effbeb8c5f4b234a477670"
+      },
+      "sha256": "63aa1b68209792d95507dc384fa0de6596426b627ed559f5d63a7376888df57f"
+    },
+    {
+      "id": "investment:government-bond",
+      "group": "investment",
+      "key": "government-bond",
+      "labelIt": "Titolo di Stato",
+      "aliases": [
+        "btp",
+        "bot",
+        "cct"
+      ],
+      "suggestedColor": "#A78BFA",
+      "asset": "icons/investment/government-bond.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/assured_workload/materialsymbolsoutlined/assured_workload_24px.svg",
+        "symbol": "assured_workload",
+        "sourceSha256": "5ba4c6943331eba8625a7f1d29f151e5a99099a0c14e21df1c6162c957087d69"
+      },
+      "sha256": "c8134d0646621f4ea0941d272c53c68be94a196fe63cd15be08f5c80b4e229e1"
+    },
+    {
+      "id": "investment:mutual-fund",
+      "group": "investment",
+      "key": "mutual-fund",
+      "labelIt": "Fondo comune",
+      "aliases": [
+        "fund"
+      ],
+      "suggestedColor": "#60A5FA",
+      "asset": "icons/investment/mutual-fund.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/donut_large/materialsymbolsoutlined/donut_large_24px.svg",
+        "symbol": "donut_large",
+        "sourceSha256": "bf0e1522b0ba547d5e0e7aa5f3118d959a1f2160848e73e085c8066f138291ab"
+      },
+      "sha256": "d2a0f07c3866bfa4539107ec950e25b38cbf331f1f340abd631725c5e1b7f10f"
+    },
+    {
+      "id": "investment:money-market-fund",
+      "group": "investment",
+      "key": "money-market-fund",
+      "labelIt": "Fondo monetario",
+      "aliases": [
+        "money-market"
+      ],
+      "suggestedColor": "#2DD4BF",
+      "asset": "icons/investment/money-market-fund.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/monetization_on/materialsymbolsoutlined/monetization_on_24px.svg",
+        "symbol": "monetization_on",
+        "sourceSha256": "0647b5bae058466f0ad86078c5c01fc76f168322a0a161ff45a402eb259bb742"
+      },
+      "sha256": "da7159644311d83d87fa29f6f4523f900647a8960985287eda2129a245059ceb"
+    },
+    {
+      "id": "investment:certificate",
+      "group": "investment",
+      "key": "certificate",
+      "labelIt": "Certificato",
+      "aliases": [
+        "certificate"
+      ],
+      "suggestedColor": "#FBBF24",
+      "asset": "icons/investment/certificate.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/workspace_premium/materialsymbolsoutlined/workspace_premium_24px.svg",
+        "symbol": "workspace_premium",
+        "sourceSha256": "9ecc0a5f20ca60773638a89bd3106f70329fe97e101c63bae9b20720a77152a9"
+      },
+      "sha256": "482aed5f58f943f2245650dba284b8552c2d2933d05ce29fb666d6628ba70068"
+    },
+    {
+      "id": "investment:commodity",
+      "group": "investment",
+      "key": "commodity",
+      "labelIt": "Materia prima",
+      "aliases": [
+        "commodity"
+      ],
+      "suggestedColor": "#FBBF24",
+      "asset": "icons/investment/commodity.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/construction/materialsymbolsoutlined/construction_24px.svg",
+        "symbol": "construction",
+        "sourceSha256": "0e767ed70b73835986f715e33373b125a65816f66842756ba1bbc4fc36c2c5f6"
+      },
+      "sha256": "bd4afa0ef37affc01d4694cf5b2158a4f674a2da164d6565d14abb27b4575f51"
+    },
+    {
+      "id": "investment:precious-metal",
+      "group": "investment",
+      "key": "precious-metal",
+      "labelIt": "Metallo prezioso",
+      "aliases": [
+        "gold",
+        "silver"
+      ],
+      "suggestedColor": "#FBBF24",
+      "asset": "icons/investment/precious-metal.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/diamond/materialsymbolsoutlined/diamond_24px.svg",
+        "symbol": "diamond",
+        "sourceSha256": "48ed7554c8071ac3ad7b1678cafe82d9d32157c97b1609f8fdd26bafadfc6e05"
+      },
+      "sha256": "852b1edc3333883b6a8a2b00a4a5a584ed46b5bcc1ccde114168eb1967785056"
+    },
+    {
+      "id": "investment:real-estate",
+      "group": "investment",
+      "key": "real-estate",
+      "labelIt": "Immobiliare",
+      "aliases": [
+        "real-estate"
+      ],
+      "suggestedColor": "#FB923C",
+      "asset": "icons/investment/real-estate.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/apartment/materialsymbolsoutlined/apartment_24px.svg",
+        "symbol": "apartment",
+        "sourceSha256": "b13f84bafce194ad836ba6e3f5cc62723d35c6f07db597ff37a1368feeedb2d4"
+      },
+      "sha256": "9af581bbbb1f9ee3ceb7a3d611fd6a3cdbff7bf36d1dfe72b0d8056f3bacba62"
+    },
+    {
+      "id": "investment:crypto",
+      "group": "investment",
+      "key": "crypto",
+      "labelIt": "Criptovaluta",
+      "aliases": [
+        "crypto"
+      ],
+      "suggestedColor": "#FBBF24",
+      "asset": "icons/investment/crypto.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/currency_bitcoin/materialsymbolsoutlined/currency_bitcoin_24px.svg",
+        "symbol": "currency_bitcoin",
+        "sourceSha256": "6e7017b4ea6045119a86681ba06e3b9dd2deffe6949cee1e3db81e7470b7fda2"
+      },
+      "sha256": "c22de9d6f1aa4ba31a4df685fe45df1a1c06f4cf39800d90b2e0796a9c79cbd9"
+    },
+    {
+      "id": "investment:option",
+      "group": "investment",
+      "key": "option",
+      "labelIt": "Opzione",
+      "aliases": [
+        "option"
+      ],
+      "suggestedColor": "#A78BFA",
+      "asset": "icons/investment/option.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/timeline/materialsymbolsoutlined/timeline_24px.svg",
+        "symbol": "timeline",
+        "sourceSha256": "ebc78f44719ae74d891cf481ad305b344adfff104ae3fd7c51e5e26fc91b962b"
+      },
+      "sha256": "da552363faef1a402f369635f3c5609490652d51cf2c23de7e14c66bc701f66a"
+    },
+    {
+      "id": "investment:future",
+      "group": "investment",
+      "key": "future",
+      "labelIt": "Future",
+      "aliases": [
+        "future"
+      ],
+      "suggestedColor": "#A78BFA",
+      "asset": "icons/investment/future.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/event_upcoming/materialsymbolsoutlined/event_upcoming_24px.svg",
+        "symbol": "event_upcoming",
+        "sourceSha256": "b772283adbac6303ae66c6405a5e259dd36d635d280be941b2efa8593a8af215"
+      },
+      "sha256": "dd7a8b22ba0bf3288b4b9736572ce983bbd1cd992e737013d7616c22bbf84f3e"
+    },
+    {
+      "id": "investment:index",
+      "group": "investment",
+      "key": "index",
+      "labelIt": "Indice di mercato",
+      "aliases": [
+        "index",
+        "benchmark"
+      ],
+      "suggestedColor": "#38BDF8",
+      "asset": "icons/investment/index.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/query_stats/materialsymbolsoutlined/query_stats_24px.svg",
+        "symbol": "query_stats",
+        "sourceSha256": "7785a09b66520a87d6231b4687f9b5e0961a5c5311cfd10193cf75a06a3495eb"
+      },
+      "sha256": "c1468d1409adef5f56b2fe54d7fe3ca7daaf127e066cbafffac322ade8b8aa9b"
+    },
+    {
+      "id": "investment:forex",
+      "group": "investment",
+      "key": "forex",
+      "labelIt": "Cambio valuta",
+      "aliases": [
+        "fx",
+        "forex"
+      ],
+      "suggestedColor": "#38BDF8",
+      "asset": "icons/investment/forex.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/currency_exchange/materialsymbolsoutlined/currency_exchange_24px.svg",
+        "symbol": "currency_exchange",
+        "sourceSha256": "1f699627ba700b38102a7541dac307fc08fc96452e37abad94318d647772a89f"
+      },
+      "sha256": "2b38850a362242e18d72cc947ac750132a6acb0fbaa9fb29752e10b6c0118a18"
+    },
+    {
+      "id": "investment:watchlist",
+      "group": "investment",
+      "key": "watchlist",
+      "labelIt": "Lista di osservazione",
+      "aliases": [
+        "watchlist"
+      ],
+      "suggestedColor": "#94A3B8",
+      "asset": "icons/investment/watchlist.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/visibility/materialsymbolsoutlined/visibility_24px.svg",
+        "symbol": "visibility",
+        "sourceSha256": "07f07478fc58500ce05000c3b123cb95de57aad9b106b9cfa58720528ea09bd7"
+      },
+      "sha256": "95100f7a8e43994dbbaf175a658414cb77991467ed845e3cb1393284f2d45ee0"
+    },
+    {
+      "id": "investment:portfolio",
+      "group": "investment",
+      "key": "portfolio",
+      "labelIt": "Portafoglio",
+      "aliases": [
+        "portfolio"
+      ],
+      "suggestedColor": "#2DD4BF",
+      "asset": "icons/investment/portfolio.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/inventory_2/materialsymbolsoutlined/inventory_2_24px.svg",
+        "symbol": "inventory_2",
+        "sourceSha256": "89abaa4403e94b4c4f8e9ed8d6d90bb9b0a18f5ea66ecf4c243f006dea5b87e7"
+      },
+      "sha256": "69ad21a1ba2dc2be413f1d2a4a2563208d97c21ab4c12622c8f218633a307454"
+    },
+    {
+      "id": "investment:quote",
+      "group": "investment",
+      "key": "quote",
+      "labelIt": "Quotazione",
+      "aliases": [
+        "price",
+        "quote"
+      ],
+      "suggestedColor": "#38BDF8",
+      "asset": "icons/investment/quote.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/price_change/materialsymbolsoutlined/price_change_24px.svg",
+        "symbol": "price_change",
+        "sourceSha256": "eba2a43e4dde20541088411bdeae5036e579f2496c76f1eb3751d630b8cfc644"
+      },
+      "sha256": "f853872e3560fbd075bf082fd94155bdb063432671327ab475825c3198d5c2f6"
+    },
+    {
+      "id": "investment:price-history",
+      "group": "investment",
+      "key": "price-history",
+      "labelIt": "Storico quotazioni",
+      "aliases": [
+        "price-history"
+      ],
+      "suggestedColor": "#38BDF8",
+      "asset": "icons/investment/price-history.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/multiline_chart/materialsymbolsoutlined/multiline_chart_24px.svg",
+        "symbol": "multiline_chart",
+        "sourceSha256": "fd2c1ee713c667d56476c0dcaaffbf5d6cf8c3e09694eaca3cc462f7882ae6c2"
+      },
+      "sha256": "ed698a9b628ca9d016ec6da740e8adbfbc7da2b88532a739eedf4bdcfd15294c"
+    },
+    {
+      "id": "investment:yield",
+      "group": "investment",
+      "key": "yield",
+      "labelIt": "Rendimento",
+      "aliases": [
+        "yield",
+        "return"
+      ],
+      "suggestedColor": "#34D399",
+      "asset": "icons/investment/yield.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/percent/materialsymbolsoutlined/percent_24px.svg",
+        "symbol": "percent",
+        "sourceSha256": "c2ba298d2c090a83314cd7a0ec065eddbe3c11dae44f5d2f30c4cfd570acbe9f"
+      },
+      "sha256": "6653aecae8d3986d302d4d22176026d34eed428a928c78d1fae499481def995a"
+    },
+    {
+      "id": "transaction:income",
+      "group": "transaction",
+      "key": "income",
+      "labelIt": "Entrata",
+      "aliases": [
+        "income",
+        "deposit"
+      ],
+      "suggestedColor": "#34D399",
+      "asset": "icons/transaction/income.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/south_west/materialsymbolsoutlined/south_west_24px.svg",
+        "symbol": "south_west",
+        "sourceSha256": "251129db00be92963c8d44ca72d9f61d3e1002280aefc344d05f2c1d12242342"
+      },
+      "sha256": "ab2d920f3c2461103f96f9e0c3da7c2e80ccd8b6c29c728199b3e1120f8d5381"
+    },
+    {
+      "id": "transaction:expense",
+      "group": "transaction",
+      "key": "expense",
+      "labelIt": "Uscita",
+      "aliases": [
+        "expense",
+        "withdrawal"
+      ],
+      "suggestedColor": "#FB7185",
+      "asset": "icons/transaction/expense.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/north_east/materialsymbolsoutlined/north_east_24px.svg",
+        "symbol": "north_east",
+        "sourceSha256": "040fdda82aac268428f5bfebcb8ba13245f294a5ed63fd90c46e149109afe80e"
+      },
+      "sha256": "c66cef58e0dbae09c1c719bda32b986209e49eeefb18008a5c19ef580187cb0a"
+    },
+    {
+      "id": "transaction:transfer",
+      "group": "transaction",
+      "key": "transfer",
+      "labelIt": "Trasferimento",
+      "aliases": [
+        "transfer"
+      ],
+      "suggestedColor": "#60A5FA",
+      "asset": "icons/transaction/transfer.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/swap_horiz/materialsymbolsoutlined/swap_horiz_24px.svg",
+        "symbol": "swap_horiz",
+        "sourceSha256": "482276da5c5bc5c4c7850431cf6e9ba153163d4782fe9b252c22afdb60070692"
+      },
+      "sha256": "eadaf91e004d66193b1d2a0b69a565308af8d3eac52b9c48a15b973370d54cf5"
+    },
+    {
+      "id": "transaction:split-transaction",
+      "group": "transaction",
+      "key": "split-transaction",
+      "labelIt": "Movimento suddiviso",
+      "aliases": [
+        "split"
+      ],
+      "suggestedColor": "#A78BFA",
+      "asset": "icons/transaction/split-transaction.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/call_split/materialsymbolsoutlined/call_split_24px.svg",
+        "symbol": "call_split",
+        "sourceSha256": "66a060731c5f73660af6e3aff8a83e15de3ee5bb4b3b139cd9a61fcdc3a4b71e"
+      },
+      "sha256": "f8a49ec97ddce0a475f5d62701fd89069552ed25e18b916bb69981c0f9e83802"
+    },
+    {
+      "id": "transaction:recurring",
+      "group": "transaction",
+      "key": "recurring",
+      "labelIt": "Movimento ricorrente",
+      "aliases": [
+        "recurring"
+      ],
+      "suggestedColor": "#38BDF8",
+      "asset": "icons/transaction/recurring.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/repeat/materialsymbolsoutlined/repeat_24px.svg",
+        "symbol": "repeat",
+        "sourceSha256": "96daad841add17ebe430ae7087096ea1976c47c6795e6c44f79c3f9d9cf69112"
+      },
+      "sha256": "ff44098df11286b4bea6ef788f2501bbf33705efd231c6c361a4601b5b645204"
+    },
+    {
+      "id": "transaction:split-stock",
+      "group": "transaction",
+      "key": "split-stock",
+      "labelIt": "Split azionario",
+      "aliases": [
+        "stock-split"
+      ],
+      "suggestedColor": "#A78BFA",
+      "asset": "icons/transaction/split-stock.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/fork_right/materialsymbolsoutlined/fork_right_24px.svg",
+        "symbol": "fork_right",
+        "sourceSha256": "2fef58e7d891308efdca126a0f2ed20f24abb0e48f2239b23101d51be7012549"
+      },
+      "sha256": "de10493402873de7bdbdafd59a74c7f793a499a106223d4f8477e0d5ef6cc537"
+    },
+    {
+      "id": "transaction:buy",
+      "group": "transaction",
+      "key": "buy",
+      "labelIt": "Acquisto titoli",
+      "aliases": [
+        "buy"
+      ],
+      "suggestedColor": "#2DD4BF",
+      "asset": "icons/transaction/buy.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/add_shopping_cart/materialsymbolsoutlined/add_shopping_cart_24px.svg",
+        "symbol": "add_shopping_cart",
+        "sourceSha256": "2605fbcf2ea26da008a4de89c3e1fd15c3ece2b6970e769c4a0213096b44e004"
+      },
+      "sha256": "7793978c4d3d0d584b6858d3f2eb49c9e1b387637fc60b1521a8e3ba6abf18af"
+    },
+    {
+      "id": "transaction:sell",
+      "group": "transaction",
+      "key": "sell",
+      "labelIt": "Vendita titoli",
+      "aliases": [
+        "sell"
+      ],
+      "suggestedColor": "#FB923C",
+      "asset": "icons/transaction/sell.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/remove_shopping_cart/materialsymbolsoutlined/remove_shopping_cart_24px.svg",
+        "symbol": "remove_shopping_cart",
+        "sourceSha256": "0e50b074bb237e9398392eb7753875b243128a810a2143888536e7b7d3d6c117"
+      },
+      "sha256": "2b051a8ceb384caf2438f933436908ab0c3fe8ee181b36bdd977239b6d34ea24"
+    },
+    {
+      "id": "transaction:dividend",
+      "group": "transaction",
+      "key": "dividend",
+      "labelIt": "Dividendo",
+      "aliases": [
+        "dividend"
+      ],
+      "suggestedColor": "#34D399",
+      "asset": "icons/transaction/dividend.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/paid/materialsymbolsoutlined/paid_24px.svg",
+        "symbol": "paid",
+        "sourceSha256": "0647b5bae058466f0ad86078c5c01fc76f168322a0a161ff45a402eb259bb742"
+      },
+      "sha256": "da7159644311d83d87fa29f6f4523f900647a8960985287eda2129a245059ceb"
+    },
+    {
+      "id": "transaction:coupon",
+      "group": "transaction",
+      "key": "coupon",
+      "labelIt": "Cedola",
+      "aliases": [
+        "coupon"
+      ],
+      "suggestedColor": "#34D399",
+      "asset": "icons/transaction/coupon.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/confirmation_number/materialsymbolsoutlined/confirmation_number_24px.svg",
+        "symbol": "confirmation_number",
+        "sourceSha256": "02251f788a6637bd9b066768dda697711fce7315f4f6c7b48747a41f797a1595"
+      },
+      "sha256": "42c6e42d819feba8d2592fbdb5d9e45e67f1b3d6c93b1e5581b1ddab47d157c3"
+    },
+    {
+      "id": "transaction:reinvestment",
+      "group": "transaction",
+      "key": "reinvestment",
+      "labelIt": "Reinvestimento",
+      "aliases": [
+        "reinvestment"
+      ],
+      "suggestedColor": "#2DD4BF",
+      "asset": "icons/transaction/reinvestment.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/autorenew/materialsymbolsoutlined/autorenew_24px.svg",
+        "symbol": "autorenew",
+        "sourceSha256": "6a5cb4b60a70d126a19bdcf8deeca0be97d4a2133ac65ed54424892f0046e7f9"
+      },
+      "sha256": "144996c3b95a85d3f80c7cb0b10e65d647754364c2c1bf1318f4722b4d61c519"
+    },
+    {
+      "id": "transaction:fee",
+      "group": "transaction",
+      "key": "fee",
+      "labelIt": "Commissione",
+      "aliases": [
+        "fee"
+      ],
+      "suggestedColor": "#FB7185",
+      "asset": "icons/transaction/fee.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/receipt/materialsymbolsoutlined/receipt_24px.svg",
+        "symbol": "receipt",
+        "sourceSha256": "b06421ee21244f13e538214451ae12b9a2e31db3f1f8eecc624aac688f90887b"
+      },
+      "sha256": "2f2816a1c329a71d26790fe6c646c12020730399aff1d00396092082d398eadb"
+    },
+    {
+      "id": "transaction:interest",
+      "group": "transaction",
+      "key": "interest",
+      "labelIt": "Interesse",
+      "aliases": [
+        "interest"
+      ],
+      "suggestedColor": "#34D399",
+      "asset": "icons/transaction/interest.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/percent/materialsymbolsoutlined/percent_24px.svg",
+        "symbol": "percent",
+        "sourceSha256": "c2ba298d2c090a83314cd7a0ec065eddbe3c11dae44f5d2f30c4cfd570acbe9f"
+      },
+      "sha256": "6653aecae8d3986d302d4d22176026d34eed428a928c78d1fae499481def995a"
+    },
+    {
+      "id": "transaction:tax",
+      "group": "transaction",
+      "key": "tax",
+      "labelIt": "Imposta",
+      "aliases": [
+        "tax"
+      ],
+      "suggestedColor": "#FB923C",
+      "asset": "icons/transaction/tax.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/gavel/materialsymbolsoutlined/gavel_24px.svg",
+        "symbol": "gavel",
+        "sourceSha256": "71adf8ecaa51321ac9fd2d0c6c9716bf055bee4ce5742a1a9227a91f2320ba1c"
+      },
+      "sha256": "eac9d95bb02f5d5aebdac7f74841b1b5fd80e4b228afa989355d1080bacffca8"
+    },
+    {
+      "id": "transaction:refund",
+      "group": "transaction",
+      "key": "refund",
+      "labelIt": "Rimborso",
+      "aliases": [
+        "refund"
+      ],
+      "suggestedColor": "#34D399",
+      "asset": "icons/transaction/refund.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/undo/materialsymbolsoutlined/undo_24px.svg",
+        "symbol": "undo",
+        "sourceSha256": "ed40d5c1ea954d7bd5e292e744b315662252685374dc7a86ed5ad872014244be"
+      },
+      "sha256": "0481eee06dc2c6cd6ae7b02ab90c9316ec99eb6fa4c1b9a33156464c4de97e23"
+    },
+    {
+      "id": "transaction:redemption",
+      "group": "transaction",
+      "key": "redemption",
+      "labelIt": "Rimborso a scadenza",
+      "aliases": [
+        "redemption"
+      ],
+      "suggestedColor": "#34D399",
+      "asset": "icons/transaction/redemption.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/event_available/materialsymbolsoutlined/event_available_24px.svg",
+        "symbol": "event_available",
+        "sourceSha256": "0fab34a76a4d26cee07b3f50183606c29873a2b6689d911ce60ed7ef99b16477"
+      },
+      "sha256": "50627306246ed089c2aa7726c9106d6e8304cc3250690f6d6b9659c1b367c25a"
+    },
+    {
+      "id": "transaction:adjustment",
+      "group": "transaction",
+      "key": "adjustment",
+      "labelIt": "Rettifica",
+      "aliases": [
+        "adjustment"
+      ],
+      "suggestedColor": "#94A3B8",
+      "asset": "icons/transaction/adjustment.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/tune/materialsymbolsoutlined/tune_24px.svg",
+        "symbol": "tune",
+        "sourceSha256": "b1a4320c966b3f7c421bf3dad47cabdb1ac8a18c1dfff1d8a51236beb2aa697e"
+      },
+      "sha256": "2345c602bcf1a4e8f0d116cab50c22c7f1936ed8e4c998cbf1368d863372297b"
+    },
+    {
+      "id": "transaction:corporate-action",
+      "group": "transaction",
+      "key": "corporate-action",
+      "labelIt": "Operazione societaria",
+      "aliases": [
+        "corporate-action"
+      ],
+      "suggestedColor": "#A78BFA",
+      "asset": "icons/transaction/corporate-action.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/account_tree/materialsymbolsoutlined/account_tree_24px.svg",
+        "symbol": "account_tree",
+        "sourceSha256": "08bfde0d8c318a7ffb30daebae1aa90466506427ed33e53928537fc7534b1579"
+      },
+      "sha256": "f2667cb68d81f102510186574f30e28d7d3bc59e560ea72ccecd00f5185225df"
+    },
+    {
+      "id": "transaction:securities-transfer",
+      "group": "transaction",
+      "key": "securities-transfer",
+      "labelIt": "Trasferimento titoli",
+      "aliases": [
+        "securities-transfer"
+      ],
+      "suggestedColor": "#60A5FA",
+      "asset": "icons/transaction/securities-transfer.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/move_up/materialsymbolsoutlined/move_up_24px.svg",
+        "symbol": "move_up",
+        "sourceSha256": "7591cd376dc0b0067fd4c908cb49e9b1545916d8cf8a755eb83c34042dfedcbf"
+      },
+      "sha256": "a3b16bc5b6a1a1754ae319add25f352651cd045e756bb478094200d214acb54d"
+    },
+    {
+      "id": "transaction:exchange",
+      "group": "transaction",
+      "key": "exchange",
+      "labelIt": "Cambio valuta",
+      "aliases": [
+        "exchange"
+      ],
+      "suggestedColor": "#38DFF8",
+      "asset": "icons/transaction/exchange.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/currency_exchange/materialsymbolsoutlined/currency_exchange_24px.svg",
+        "symbol": "currency_exchange",
+        "sourceSha256": "1f699627ba700b38102a7541dac307fc08fc96452e37abad94318d647772a89f"
+      },
+      "sha256": "2b38850a362242e18d72cc947ac750132a6acb0fbaa9fb29752e10b6c0118a18"
+    },
+    {
+      "id": "category:salary",
+      "group": "category",
+      "key": "salary",
+      "labelIt": "Stipendio",
+      "aliases": [
+        "salary"
+      ],
+      "suggestedColor": "#34D399",
+      "asset": "icons/category/salary.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/badge/materialsymbolsoutlined/badge_24px.svg",
+        "symbol": "badge",
+        "sourceSha256": "3a96667aca77f0dda0bcd0179cfcf3cb2ea461a11069382660bb70976bf2a5c2"
+      },
+      "sha256": "7a8a7c090e4bb55cca54fa5afa94e030488aef201d8c9a6ecdee59aaa8fa9a33"
+    },
+    {
+      "id": "category:housing",
+      "group": "category",
+      "key": "housing",
+      "labelIt": "Casa",
+      "aliases": [
+        "housing"
+      ],
+      "suggestedColor": "#FB923C",
+      "asset": "icons/category/housing.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/home/materialsymbolsoutlined/home_24px.svg",
+        "symbol": "home",
+        "sourceSha256": "41735f056fa43ed570585a294210f4c32dad1481bdf0a617b86b1007b2a8a913"
+      },
+      "sha256": "e60578cc4c5b0c35070f52b5357850a4a275ed130f2a6eeaa0d7052e971bef98"
+    },
+    {
+      "id": "category:rent",
+      "group": "category",
+      "key": "rent",
+      "labelIt": "Affitto",
+      "aliases": [
+        "rent"
+      ],
+      "suggestedColor": "#FB923C",
+      "asset": "icons/category/rent.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/key/materialsymbolsoutlined/key_24px.svg",
+        "symbol": "key",
+        "sourceSha256": "395a811db6f02319a9ad7ffffb2f34693fcbd5bd0e88ed519ac98e33c5e3de1c"
+      },
+      "sha256": "554fbc8652f3f4634ba5b1182bb6caab72dca3fee5bf1a54b6fcea3776a7f0e9"
+    },
+    {
+      "id": "category:utilities",
+      "group": "category",
+      "key": "utilities",
+      "labelIt": "Utenze",
+      "aliases": [
+        "utilities"
+      ],
+      "suggestedColor": "#FBBF24",
+      "asset": "icons/category/utilities.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/bolt/materialsymbolsoutlined/bolt_24px.svg",
+        "symbol": "bolt",
+        "sourceSha256": "efc632df3302b78537d07d8fd674a66cb911b132515cd4f84c6a6a995ecff8e7"
+      },
+      "sha256": "0def6ab98102426971570a3931152628019d83ff7f6add143556acc1ea00396b"
+    },
+    {
+      "id": "category:groceries",
+      "group": "category",
+      "key": "groceries",
+      "labelIt": "Alimentari",
+      "aliases": [
+        "groceries"
+      ],
+      "suggestedColor": "#34D399",
+      "asset": "icons/category/groceries.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/shopping_basket/materialsymbolsoutlined/shopping_basket_24px.svg",
+        "symbol": "shopping_basket",
+        "sourceSha256": "8c76f1858fb126a241cb79ac3b98e0997da3fd5acea8e99e6706a14f37a92bc8"
+      },
+      "sha256": "86577a4ceaaf17d9f5f6dfb9e0ab472ce4062fd414eec5782f7333d562e335c8"
+    },
+    {
+      "id": "category:shopping",
+      "group": "category",
+      "key": "shopping",
+      "labelIt": "Acquisti",
+      "aliases": [
+        "shopping"
+      ],
+      "suggestedColor": "#F472B6",
+      "asset": "icons/category/shopping.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/shopping_bag/materialsymbolsoutlined/shopping_bag_24px.svg",
+        "symbol": "shopping_bag",
+        "sourceSha256": "2d49debfdfc6f2c7fcea9a0bac49ba422a8cb8849752e5a24d65fcca109dea06"
+      },
+      "sha256": "c94262c5ff1f11d356129d624fa4989fdf584e5479eabfd2aab2e1a8ba365df2"
+    },
+    {
+      "id": "category:restaurant",
+      "group": "category",
+      "key": "restaurant",
+      "labelIt": "Ristorazione",
+      "aliases": [
+        "restaurant"
+      ],
+      "suggestedColor": "#FB923C",
+      "asset": "icons/category/restaurant.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/restaurant/materialsymbolsoutlined/restaurant_24px.svg",
+        "symbol": "restaurant",
+        "sourceSha256": "5b93a8c25a34c244cfb8894746ba90664cf2bb4639f97a0b5f7613e4a86d1159"
+      },
+      "sha256": "fdada730ac14d055ce4f5b5363829ee5356994f61ebe1227c9655cdbf3855c9f"
+    },
+    {
+      "id": "category:transport",
+      "group": "category",
+      "key": "transport",
+      "labelIt": "Trasporti",
+      "aliases": [
+        "transport"
+      ],
+      "suggestedColor": "#60A5FA",
+      "asset": "icons/category/transport.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/directions_car/materialsymbolsoutlined/directions_car_24px.svg",
+        "symbol": "directions_car",
+        "sourceSha256": "8f0a18a0a7a8ad65529fef7917a4aa7fdd4e9a7de784578c744e26cb6f3be2f1"
+      },
+      "sha256": "c649938b89250fdfb4f67b360a4479de3d8321ee15aad83f0df941ff72d78c1a"
+    },
+    {
+      "id": "category:fuel",
+      "group": "category",
+      "key": "fuel",
+      "labelIt": "Carburante",
+      "aliases": [
+        "fuel"
+      ],
+      "suggestedColor": "#FB923C",
+      "asset": "icons/category/fuel.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/local_gas_station/materialsymbolsoutlined/local_gas_station_24px.svg",
+        "symbol": "local_gas_station",
+        "sourceSha256": "e53026970561ad5f0dd868b9035fa03b466b9723db95360317e08cb55713ade4"
+      },
+      "sha256": "5fc1bd7d316f2d7f791d5d658ee2d97e0b51eddb90bbc628ea9d84055bfa0250"
+    },
+    {
+      "id": "category:public-transport",
+      "group": "category",
+      "key": "public-transport",
+      "labelIt": "Trasporto pubblico",
+      "aliases": [
+        "public-transport"
+      ],
+      "suggestedColor": "#60A5FA",
+      "asset": "icons/category/public-transport.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/directions_bus/materialsymbolsoutlined/directions_bus_24px.svg",
+        "symbol": "directions_bus",
+        "sourceSha256": "dde80b9567a4961c397193ac86ac371b6f9edb18aaed78b55fd3b71abc0157bb"
+      },
+      "sha256": "346c566ac5ab732dba2dc34736224aa6f260acf982459af475331cba2c4a6b01"
+    },
+    {
+      "id": "category:health",
+      "group": "category",
+      "key": "health",
+      "labelIt": "Salute",
+      "aliases": [
+        "health"
+      ],
+      "suggestedColor": "#FB7185",
+      "asset": "icons/category/health.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/medical_services/materialsymbolsoutlined/medical_services_24px.svg",
+        "symbol": "medical_services",
+        "sourceSha256": "140b945367ea4a2a72deaca4599c5d5ce69173c3d37d7c0152031795a027dad2"
+      },
+      "sha256": "63b5133a1647b15624766b0544ddc9190354e4f4ad10c3ba54424afec998949a"
+    },
+    {
+      "id": "category:insurance",
+      "group": "category",
+      "key": "insurance",
+      "labelIt": "Assicurazione",
+      "aliases": [
+        "insurance"
+      ],
+      "suggestedColor": "#60A5FA",
+      "asset": "icons/category/insurance.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/shield/materialsymbolsoutlined/shield_24px.svg",
+        "symbol": "shield",
+        "sourceSha256": "06e04825326fb2bfa5ca911f8d9379da8b09bc36b3f04b371ddaebee71bd3f8f"
+      },
+      "sha256": "324f47a799e141f86052af662012844f6478f592f4222a5a186e44a4f14b43de"
+    },
+    {
+      "id": "category:education",
+      "group": "category",
+      "key": "education",
+      "labelIt": "Istruzione",
+      "aliases": [
+        "education"
+      ],
+      "suggestedColor": "#A78BFA",
+      "asset": "icons/category/education.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/school/materialsymbolsoutlined/school_24px.svg",
+        "symbol": "school",
+        "sourceSha256": "5ac340f354f0b88de29a55deafa47b47946243383a6b91fab25047061a63bda5"
+      },
+      "sha256": "0a9898f8e3cec147b2f1a2f83defe4078b2202d4f45828a50d9a1db6d78661fa"
+    },
+    {
+      "id": "category:leisure",
+      "group": "category",
+      "key": "leisure",
+      "labelIt": "Tempo libero",
+      "aliases": [
+        "leisure"
+      ],
+      "suggestedColor": "#A78BFA",
+      "asset": "icons/category/leisure.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/sports_esports/materialsymbolsoutlined/sports_esports_24px.svg",
+        "symbol": "sports_esports",
+        "sourceSha256": "656495d83cb82b0f20c9cc26621a6c262f97b082fbf2c7279e1cc3b59ceeeeb1"
+      },
+      "sha256": "e3789adf2377f45bffc5726c4f876ca9aa479b753a61d27f67264719b60c4274"
+    },
+    {
+      "id": "category:travel",
+      "group": "category",
+      "key": "travel",
+      "labelIt": "Viaggi",
+      "aliases": [
+        "travel"
+      ],
+      "suggestedColor": "#38BDF8",
+      "asset": "icons/category/travel.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/flight/materialsymbolsoutlined/flight_24px.svg",
+        "symbol": "flight",
+        "sourceSha256": "4f2a2b08cde2d3cfc83ec879b50d0bbadabe41cc11973f377eddcad60cba2cfb"
+      },
+      "sha256": "7ea5a9205e115520e50b0663ff816c87a5cfd79210c673ca7fc4a5591f0f46a7"
+    },
+    {
+      "id": "category:subscription",
+      "group": "category",
+      "key": "subscription",
+      "labelIt": "Abbonamenti",
+      "aliases": [
+        "subscription"
+      ],
+      "suggestedColor": "#A78BFA",
+      "asset": "icons/category/subscription.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/subscriptions/materialsymbolsoutlined/subscriptions_24px.svg",
+        "symbol": "subscriptions",
+        "sourceSha256": "74576d513b42865743f4ad85e61aecba02351c92561719185f8e70bf8e58782e"
+      },
+      "sha256": "17335398a2a9a4cf4acffc58d38c721b4deeb1c7a6aa0c60d4d92e9c94657e55"
+    },
+    {
+      "id": "category:communications",
+      "group": "category",
+      "key": "communications",
+      "labelIt": "Comunicazioni",
+      "aliases": [
+        "communications"
+      ],
+      "suggestedColor": "#38BDF8",
+      "asset": "icons/category/communications.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/wifi/materialsymbolsoutlined/wifi_24px.svg",
+        "symbol": "wifi",
+        "sourceSha256": "dc8d418b687726a857da5e718046d410d378c829d96231149cdf358c1851396b"
+      },
+      "sha256": "9572430fe263a4263bfec5d9fb942d95818474cf9700b339b54ed5ad86edcc2a"
+    },
+    {
+      "id": "category:pets",
+      "group": "category",
+      "key": "pets",
+      "labelIt": "Animali",
+      "aliases": [
+        "pets"
+      ],
+      "suggestedColor": "#FBBF24",
+      "asset": "icons/category/pets.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/pets/materialsymbolsoutlined/pets_24px.svg",
+        "symbol": "pets",
+        "sourceSha256": "36de9fdf4f0dd9b9df0240bd3a88ad26a648bfbffe8fd53caf1de4a8f4114fb9"
+      },
+      "sha256": "548fc66a08100d2417560247503167222a848bcd89fb7a509c11bc2e1b07b0f1"
+    },
+    {
+      "id": "category:gifts",
+      "group": "category",
+      "key": "gifts",
+      "labelIt": "Regali",
+      "aliases": [
+        "gifts"
+      ],
+      "suggestedColor": "#F472B6",
+      "asset": "icons/category/gifts.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/redeem/materialsymbolsoutlined/redeem_24px.svg",
+        "symbol": "redeem",
+        "sourceSha256": "41826c7825b9bdace613e792b1a6aae4171010ef4d4cd8e4f49460bf5125857b"
+      },
+      "sha256": "d7ea65173733c6409dd63e4bec103a7ef81f60be8d93287db209a4687cc1ffe0"
+    },
+    {
+      "id": "category:charity",
+      "group": "category",
+      "key": "charity",
+      "labelIt": "Donazioni",
+      "aliases": [
+        "charity"
+      ],
+      "suggestedColor": "#F472B6",
+      "asset": "icons/category/charity.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/volunteer_activism/materialsymbolsoutlined/volunteer_activism_24px.svg",
+        "symbol": "volunteer_activism",
+        "sourceSha256": "6e642d662e6ab09391a3bee9aa4c9cdeabf1103a5ba8a3a6c8cd97aefff1fec9"
+      },
+      "sha256": "485ee0dddcfcd45f00d15c62e701fe0cbb6e870f7d2bf1cbfa859cea4d39a7ec"
+    },
+    {
+      "id": "category:clothing",
+      "group": "category",
+      "key": "clothing",
+      "labelIt": "Abbigliamento",
+      "aliases": [
+        "clothing"
+      ],
+      "suggestedColor": "#F472B6",
+      "asset": "icons/category/clothing.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/checkroom/materialsymbolsoutlined/checkroom_24px.svg",
+        "symbol": "checkroom",
+        "sourceSha256": "f33144ee35a6e45354d217b2b705bd94db1490dd8bf9f9e4dc42a6b23630f2e3"
+      },
+      "sha256": "cd9e09baf613abc528bf019d3316dec9f3d5a16b3c6a3d74291db6cb9d6c71a8"
+    },
+    {
+      "id": "category:personal-care",
+      "group": "category",
+      "key": "personal-care",
+      "labelIt": "Cura della persona",
+      "aliases": [
+        "personal-care"
+      ],
+      "suggestedColor": "#34D399",
+      "asset": "icons/category/personal-care.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/spa/materialsymbolsoutlined/spa_24px.svg",
+        "symbol": "spa",
+        "sourceSha256": "6b07373490021813a0500456d10582f53731320f11d7bd0df66a3423001ebfc4"
+      },
+      "sha256": "46fc13a724c771a61bc24c7a991c432aaa20b421282ae90cf205fa5fd57e926e"
+    },
+    {
+      "id": "category:maintenance",
+      "group": "category",
+      "key": "maintenance",
+      "labelIt": "Manutenzione",
+      "aliases": [
+        "maintenance"
+      ],
+      "suggestedColor": "#94A3B8",
+      "asset": "icons/category/maintenance.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/build/materialsymbolsoutlined/build_24px.svg",
+        "symbol": "build",
+        "sourceSha256": "50ee5a9864ac7c63d533c28c2f05ddb3195e49f1e9a955e642c8fa273940e113"
+      },
+      "sha256": "cace0aa3bd17d9d364f46d0c455cb86bd4222a760d3c85eae68b0340a72218e1"
+    },
+    {
+      "id": "category:fees",
+      "group": "category",
+      "key": "fees",
+      "labelIt": "Spese bancarie",
+      "aliases": [
+        "bank-fees"
+      ],
+      "suggestedColor": "#FB7185",
+      "asset": "icons/category/fees.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/receipt_long/materialsymbolsoutlined/receipt_long_24px.svg",
+        "symbol": "receipt_long",
+        "sourceSha256": "03ac9b0db2cf67cdb561a10403e6bda20b54b72fbeb1e16bcb86ea9f7f3189de"
+      },
+      "sha256": "f0c9fcfb9602f081421c588e0c9811cc215af7c09d2939d82c704f2ec1ba56e6"
+    },
+    {
+      "id": "category:taxes",
+      "group": "category",
+      "key": "taxes",
+      "labelIt": "Tasse",
+      "aliases": [
+        "taxes"
+      ],
+      "suggestedColor": "#FB923C",
+      "asset": "icons/category/taxes.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/gavel/materialsymbolsoutlined/gavel_24px.svg",
+        "symbol": "gavel",
+        "sourceSha256": "71adf8ecaa51321ac9fd2d0c6c9716bf055bee4ce5742a1a9227a91f2320ba1c"
+      },
+      "sha256": "eac9d95bb02f5d5aebdac7f74841b1b5fd80e4b228afa989355d1080bacffca8"
+    },
+    {
+      "id": "category:other",
+      "group": "category",
+      "key": "other",
+      "labelIt": "Altro",
+      "aliases": [
+        "other"
+      ],
+      "suggestedColor": "#94A3B8",
+      "asset": "icons/category/other.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/more_horiz/materialsymbolsoutlined/more_horiz_24px.svg",
+        "symbol": "more_horiz",
+        "sourceSha256": "498ade89fbbdd4f4ab9b90bb49bae4cc6b2dc0ff0f019b6b051ac641a7bd5872"
+      },
+      "sha256": "353f8bbd5f419c4c1872e9253739be637a68dffbbee968e501dea45afa1fcc9b"
+    },
+    {
+      "id": "entity:payee",
+      "group": "entity",
+      "key": "payee",
+      "labelIt": "Beneficiario",
+      "aliases": [
+        "payee"
+      ],
+      "suggestedColor": "#A78BFA",
+      "asset": "icons/entity/payee.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/person/materialsymbolsoutlined/person_24px.svg",
+        "symbol": "person",
+        "sourceSha256": "42f1c6f70aaea6be1bce078d1bd3bdc027a343943827443fe3ea46320b9dac96"
+      },
+      "sha256": "24fb061bcfb0d008ba8cd467b79585ec78a19c7d04ad20d5bd95c5fe50a48e5a"
+    },
+    {
+      "id": "entity:merchant",
+      "group": "entity",
+      "key": "merchant",
+      "labelIt": "Esercente",
+      "aliases": [
+        "merchant"
+      ],
+      "suggestedColor": "#60A5FA",
+      "asset": "icons/entity/merchant.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/storefront/materialsymbolsoutlined/storefront_24px.svg",
+        "symbol": "storefront",
+        "sourceSha256": "ec781c4db5d5651337b66a5813e02b471c68f61c6a8ff8e6684515c40ac5b5dd"
+      },
+      "sha256": "71a93e7ef622c937826afbdc782e9848f98d56bd0180fd4ad6833b8afd012dcf"
+    },
+    {
+      "id": "entity:category",
+      "group": "entity",
+      "key": "category",
+      "labelIt": "Categoria",
+      "aliases": [
+        "category"
+      ],
+      "suggestedColor": "#A78BFA",
+      "asset": "icons/entity/category.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/label/materialsymbolsoutlined/label_24px.svg",
+        "symbol": "label",
+        "sourceSha256": "d1fd08190936a7e223906fce6d4f243d5966f2972161b4236108bd55bd0816f9"
+      },
+      "sha256": "e17f1eb7d2800075bf4a0f6d2734f331fe434db88192e613bfbc99c8ab24a308"
+    },
+    {
+      "id": "entity:tag",
+      "group": "entity",
+      "key": "tag",
+      "labelIt": "Tag",
+      "aliases": [
+        "tag"
+      ],
+      "suggestedColor": "#94A3B8",
+      "asset": "icons/entity/tag.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/sell/materialsymbolsoutlined/sell_24px.svg",
+        "symbol": "sell",
+        "sourceSha256": "e777a0e748dfc929b56e13a65384b20f556c619316814153c0a4883b75703963"
+      },
+      "sha256": "24fab774ec305279e766af3b186748f83e8f91b58f85e40394486ac1c888576f"
+    },
+    {
+      "id": "entity:attachment",
+      "group": "entity",
+      "key": "attachment",
+      "labelIt": "Allegato",
+      "aliases": [
+        "attachment"
+      ],
+      "suggestedColor": "#94A3B8",
+      "asset": "icons/entity/attachment.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/attach_file/materialsymbolsoutlined/attach_file_24px.svg",
+        "symbol": "attach_file",
+        "sourceSha256": "bda830a41301e50623e7ed9b2e823d8ca653f1ef6f1b3f52f4ae2c59862a7448"
+      },
+      "sha256": "1facea01eb5bc6061b1342045897289f92c4f0212448f4c0f8054b5ede1fe270"
+    },
+    {
+      "id": "entity:document",
+      "group": "entity",
+      "key": "document",
+      "labelIt": "Documento",
+      "aliases": [
+        "document"
+      ],
+      "suggestedColor": "#94A3B8",
+      "asset": "icons/entity/document.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/description/materialsymbolsoutlined/description_24px.svg",
+        "symbol": "description",
+        "sourceSha256": "65e2c1ac1ca2d0a894c8d8d89e530cb5df940d7ff0effbeb8c5f4b234a477670"
+      },
+      "sha256": "63aa1b68209792d95507dc384fa0de6596426b627ed559f5d63a7376888df57f"
+    },
+    {
+      "id": "entity:bill",
+      "group": "entity",
+      "key": "bill",
+      "labelIt": "Bolletta",
+      "aliases": [
+        "bill"
+      ],
+      "suggestedColor": "#FBBF24",
+      "asset": "icons/entity/bill.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/request_quote/materialsymbolsoutlined/request_quote_24px.svg",
+        "symbol": "request_quote",
+        "sourceSha256": "bfef15545d444083829190cf78b9a1d64dbec1113c11507c0aba999b8ec4a5cb"
+      },
+      "sha256": "19cf0cbeebe81eb92e1f3f89d0bae028f844d88202dea280a3ff4459f2800254"
+    },
+    {
+      "id": "entity:schedule",
+      "group": "entity",
+      "key": "schedule",
+      "labelIt": "Scadenza",
+      "aliases": [
+        "schedule"
+      ],
+      "suggestedColor": "#FBBF24",
+      "asset": "icons/entity/schedule.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/event/materialsymbolsoutlined/event_24px.svg",
+        "symbol": "event",
+        "sourceSha256": "dced1b7742166edca190a130d30877bbd63446ebc2bbba7ced29dbfc5ebfd435"
+      },
+      "sha256": "3afbde196e13848010bd0669d4c2481403955a8bee962f37ff17dbdcb5b77f40"
+    },
+    {
+      "id": "entity:budget",
+      "group": "entity",
+      "key": "budget",
+      "labelIt": "Budget",
+      "aliases": [
+        "budget"
+      ],
+      "suggestedColor": "#A78BFA",
+      "asset": "icons/entity/budget.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/pie_chart/materialsymbolsoutlined/pie_chart_24px.svg",
+        "symbol": "pie_chart",
+        "sourceSha256": "26e184bdbe3d6614181ca3f36a51ef42f1b06298b3f4704b0529a25546358341"
+      },
+      "sha256": "bedccd1e8d1d96a120129f5d639001b3bef88cb7f804a9749ecbc489eeba8431"
+    },
+    {
+      "id": "entity:goal",
+      "group": "entity",
+      "key": "goal",
+      "labelIt": "Obiettivo",
+      "aliases": [
+        "goal"
+      ],
+      "suggestedColor": "#2DD4BF",
+      "asset": "icons/entity/goal.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/track_changes/materialsymbolsoutlined/track_changes_24px.svg",
+        "symbol": "track_changes",
+        "sourceSha256": "f523b9c1dbcba827b67e1e28f3cd1493cb8e1ffb8b64e55278b01af40d2f566e"
+      },
+      "sha256": "088aaebb9e2e60a3115a933f4cdbbfcccbb8671336ac542b54cca050602d15dc"
+    },
+    {
+      "id": "entity:net-worth",
+      "group": "entity",
+      "key": "net-worth",
+      "labelIt": "Patrimonio netto",
+      "aliases": [
+        "net-worth"
+      ],
+      "suggestedColor": "#2DD4BF",
+      "asset": "icons/entity/net-worth.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/account_balance/materialsymbolsoutlined/account_balance_24px.svg",
+        "symbol": "account_balance",
+        "sourceSha256": "e1ce1874150c403acc7c1b27a0ed31e3425c12e523095d0655693f2b51449168"
+      },
+      "sha256": "f75c63261a4c73a7cd6d997eb907e3b51d913cb4265458a36769d61bc4a4556f"
+    },
+    {
+      "id": "entity:account-balance",
+      "group": "entity",
+      "key": "account-balance",
+      "labelIt": "Saldo",
+      "aliases": [
+        "balance"
+      ],
+      "suggestedColor": "#2DD4BF",
+      "asset": "icons/entity/account-balance.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/account_balance_wallet/materialsymbolsoutlined/account_balance_wallet_24px.svg",
+        "symbol": "account_balance_wallet",
+        "sourceSha256": "e3b5573589f4187e22cd1a89987da212f31e1c0f7c55cdd5c28350542c4cdaa7"
+      },
+      "sha256": "3f9f6341ea6831c9fcb5bc355843747474fd6adbe43678d63ca38401386ab329"
+    },
+    {
+      "id": "entity:cash-flow",
+      "group": "entity",
+      "key": "cash-flow",
+      "labelIt": "Flusso di cassa",
+      "aliases": [
+        "cash-flow"
+      ],
+      "suggestedColor": "#38BDF8",
+      "asset": "icons/entity/cash-flow.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/waterfall_chart/materialsymbolsoutlined/waterfall_chart_24px.svg",
+        "symbol": "waterfall_chart",
+        "sourceSha256": "6574457ea539ce4e1f9489eea889115ce337bea71ac5209483ac8837b4076bab"
+      },
+      "sha256": "c771103169ca8b88f9998eaae15f958eed20185c99cdaa85209a85f2df521035"
+    },
+    {
+      "id": "entity:report",
+      "group": "entity",
+      "key": "report",
+      "labelIt": "Report",
+      "aliases": [
+        "report"
+      ],
+      "suggestedColor": "#60A5FA",
+      "asset": "icons/entity/report.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/summarize/materialsymbolsoutlined/summarize_24px.svg",
+        "symbol": "summarize",
+        "sourceSha256": "d4fd17eaea0a76bb9e6f3d0255194e67af5d5e83fe48202b835779a00daa332a"
+      },
+      "sha256": "42d3f577f16177f20752b0b32cd0e44ea208803bdf9a7c37ab23f4101b528b23"
+    },
+    {
+      "id": "entity:chart",
+      "group": "entity",
+      "key": "chart",
+      "labelIt": "Grafico",
+      "aliases": [
+        "chart"
+      ],
+      "suggestedColor": "#60A5FA",
+      "asset": "icons/entity/chart.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/bar_chart/materialsymbolsoutlined/bar_chart_24px.svg",
+        "symbol": "bar_chart",
+        "sourceSha256": "20fe01f4d43fb4afb0b58461424e27dd4dcb712c1bb0233e2b0140b626d0412a"
+      },
+      "sha256": "4a67ee2c98349b69561b588636ed7c6000d62fb171f9f557c03ad336812ba19c"
+    },
+    {
+      "id": "entity:reconciliation",
+      "group": "entity",
+      "key": "reconciliation",
+      "labelIt": "Riconciliazione",
+      "aliases": [
+        "reconciliation"
+      ],
+      "suggestedColor": "#34D399",
+      "asset": "icons/entity/reconciliation.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/fact_check/materialsymbolsoutlined/fact_check_24px.svg",
+        "symbol": "fact_check",
+        "sourceSha256": "5b869147b842c3cf1f7e5d0bb758fd2a218a6d68097147d744d13230200cb2af"
+      },
+      "sha256": "4fef83112b81c3dd77febd8086513fb645bcc0eb56b382f059d3731dc18b4776"
+    },
+    {
+      "id": "entity:currency",
+      "group": "entity",
+      "key": "currency",
+      "labelIt": "Valuta",
+      "aliases": [
+        "currency"
+      ],
+      "suggestedColor": "#38BDF8",
+      "asset": "icons/entity/currency.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/currency_exchange/materialsymbolsoutlined/currency_exchange_24px.svg",
+        "symbol": "currency_exchange",
+        "sourceSha256": "1f699627ba700b38102a7541dac307fc08fc96452e37abad94318d647772a89f"
+      },
+      "sha256": "2b38850a362242e18d72cc947ac750132a6acb0fbaa9fb29752e10b6c0118a18"
+    },
+    {
+      "id": "entity:import",
+      "group": "entity",
+      "key": "import",
+      "labelIt": "Importazione",
+      "aliases": [
+        "import"
+      ],
+      "suggestedColor": "#38BDF8",
+      "asset": "icons/entity/import.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/file_download/materialsymbolsoutlined/file_download_24px.svg",
+        "symbol": "file_download",
+        "sourceSha256": "9aed124bf9ec2140e32004aad636b9c61c445fdbd285a4f34c0ff3bc8b18eb6b"
+      },
+      "sha256": "aaef9cb07354f91693d3dc223595a093e3f9f231395bda9e59ef3ce56f099005"
+    },
+    {
+      "id": "entity:export",
+      "group": "entity",
+      "key": "export",
+      "labelIt": "Esportazione",
+      "aliases": [
+        "export"
+      ],
+      "suggestedColor": "#38BDF8",
+      "asset": "icons/entity/export.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/file_upload/materialsymbolsoutlined/file_upload_24px.svg",
+        "symbol": "file_upload",
+        "sourceSha256": "10239679b96206749c5b30117121da00529aa631cf3019759627dd1bfb686a63"
+      },
+      "sha256": "7f819b1661be10e19bd3582a68ce3775f7c324cf95f7b442ce5f7968664dfd8e"
+    },
+    {
+      "id": "entity:backup",
+      "group": "entity",
+      "key": "backup",
+      "labelIt": "Backup",
+      "aliases": [
+        "backup"
+      ],
+      "suggestedColor": "#94A3B8",
+      "asset": "icons/entity/backup.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/backup/materialsymbolsoutlined/backup_24px.svg",
+        "symbol": "backup",
+        "sourceSha256": "397dddd8bac8711d39ed7f21f26593659404ca4cba1f7a0d67f845b248f5836f"
+      },
+      "sha256": "82f1a20dce94c0fc7ad9c5e9208a852cd148e4755b543049205603b161eedc34"
+    },
+    {
+      "id": "status:reconciled",
+      "group": "status",
+      "key": "reconciled",
+      "labelIt": "Riconciliato",
+      "aliases": [
+        "reconciled"
+      ],
+      "suggestedColor": "#34D399",
+      "asset": "icons/status/reconciled.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/check_circle/materialsymbolsoutlined/check_circle_24px.svg",
+        "symbol": "check_circle",
+        "sourceSha256": "42bf0950bc12ecf7952a8c3be86e0131f225095a7dc6c824a659a13df442e373"
+      },
+      "sha256": "7e74171200cf3dc0558210a6a772ab8b19dec2cd75aa290b5afe4b3b78d862eb"
+    },
+    {
+      "id": "status:pending",
+      "group": "status",
+      "key": "pending",
+      "labelIt": "In sospeso",
+      "aliases": [
+        "pending"
+      ],
+      "suggestedColor": "#FBBF24",
+      "asset": "icons/status/pending.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/schedule/materialsymbolsoutlined/schedule_24px.svg",
+        "symbol": "schedule",
+        "sourceSha256": "6b6606472e4d807e4b2afc8cd667a48fa634341d44487580a7b350f8dd790170"
+      },
+      "sha256": "06176b1bab8e57f5e3986355f800b79c8a611e7c16f5a32c99553fcd163465cb"
+    },
+    {
+      "id": "status:planned",
+      "group": "status",
+      "key": "planned",
+      "labelIt": "Pianificato",
+      "aliases": [
+        "planned"
+      ],
+      "suggestedColor": "#60A5FA",
+      "asset": "icons/status/planned.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/event_note/materialsymbolsoutlined/event_note_24px.svg",
+        "symbol": "event_note",
+        "sourceSha256": "e9e97110ff55c4e151c6b37f514df3c6d42f6b6392773b3a3d3236e0207f5e4e"
+      },
+      "sha256": "6ed61de44f63a28a9f94f0c5c504518d33071b96843028d48147f781dbdb39ec"
+    },
+    {
+      "id": "status:overdue",
+      "group": "status",
+      "key": "overdue",
+      "labelIt": "Scaduto",
+      "aliases": [
+        "overdue"
+      ],
+      "suggestedColor": "#FB7185",
+      "asset": "icons/status/overdue.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/event_busy/materialsymbolsoutlined/event_busy_24px.svg",
+        "symbol": "event_busy",
+        "sourceSha256": "a32b93b546824b752017359fa047785a554d5844f6ff182f08811036584f03d7"
+      },
+      "sha256": "7cc2d8a1f6fe3507b7fca0c7c491beb4b23329770f255d7831e7bfd3e1d12703"
+    },
+    {
+      "id": "status:warning",
+      "group": "status",
+      "key": "warning",
+      "labelIt": "Attenzione",
+      "aliases": [
+        "warning"
+      ],
+      "suggestedColor": "#FBBF24",
+      "asset": "icons/status/warning.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/warning/materialsymbolsoutlined/warning_24px.svg",
+        "symbol": "warning",
+        "sourceSha256": "0212c59cfa1e2da887b0b36c7d89886de94b019feaaba5c063ec8dc7d32be436"
+      },
+      "sha256": "85b449c7aec2c0984a37972a6de160ac946e1908a7d3b574c5b0021d59f15f1d"
+    },
+    {
+      "id": "status:error",
+      "group": "status",
+      "key": "error",
+      "labelIt": "Errore",
+      "aliases": [
+        "error"
+      ],
+      "suggestedColor": "#FB7185",
+      "asset": "icons/status/error.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/error/materialsymbolsoutlined/error_24px.svg",
+        "symbol": "error",
+        "sourceSha256": "f02b30c23e0c004e47a128526ab417832b2fd475c4cfbcdfff58e9df8f6c30ab"
+      },
+      "sha256": "1df6566d93d86eb91cdf4a05dfe2c28fe5d6418ab678dbeac1c144d3cb06b8e8"
+    },
+    {
+      "id": "status:stale",
+      "group": "status",
+      "key": "stale",
+      "labelIt": "Dato non aggiornato",
+      "aliases": [
+        "stale"
+      ],
+      "suggestedColor": "#FBBF24",
+      "asset": "icons/status/stale.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/update_disabled/materialsymbolsoutlined/update_disabled_24px.svg",
+        "symbol": "update_disabled",
+        "sourceSha256": "c1a741bc59c466e337b7bfac73ee67de183cb19500d0c9f39d2f957452448cfa"
+      },
+      "sha256": "f664c1eb2faed71ee5f429f3dd7f1b0cfbaf38f7b4a34b6d9a80ac4c06be826c"
+    },
+    {
+      "id": "status:missing",
+      "group": "status",
+      "key": "missing",
+      "labelIt": "Dato mancante",
+      "aliases": [
+        "missing"
+      ],
+      "suggestedColor": "#94A3B8",
+      "asset": "icons/status/missing.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/help/materialsymbolsoutlined/help_24px.svg",
+        "symbol": "help",
+        "sourceSha256": "9f2bdd969cefc5843f95ccbd560c4281b1eec87c78b68bd4daf694d19fc9c5f9"
+      },
+      "sha256": "9cf5f0f6d07d0ae65ddc9208014023cf5ad5c9b043057500ced0e63968a8483e"
+    },
+    {
+      "id": "status:closed",
+      "group": "status",
+      "key": "closed",
+      "labelIt": "Chiuso",
+      "aliases": [
+        "closed"
+      ],
+      "suggestedColor": "#94A3B8",
+      "asset": "icons/status/closed.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/lock/materialsymbolsoutlined/lock_24px.svg",
+        "symbol": "lock",
+        "sourceSha256": "148a3da500ee74920d4f80984e8f73830b1f4e613bac095502d854b9c700315c"
+      },
+      "sha256": "aba6a784aa6fa2127fa63e01c7df4238a0f3bff66bcecb66fe6170f98b8aa9db"
+    },
+    {
+      "id": "status:archived",
+      "group": "status",
+      "key": "archived",
+      "labelIt": "Archiviato",
+      "aliases": [
+        "archived"
+      ],
+      "suggestedColor": "#94A3B8",
+      "asset": "icons/status/archived.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/archive/materialsymbolsoutlined/archive_24px.svg",
+        "symbol": "archive",
+        "sourceSha256": "3ba7422beedd4e1058ee7a3676d079eac48fc840ca2d64f50444811e8b1c37bf"
+      },
+      "sha256": "54ff81dd998832282f2e17740e308b86a0796645a3d3534f2c0499e163caea5c"
+    },
+    {
+      "id": "navigation:dashboard",
+      "group": "navigation",
+      "key": "dashboard",
+      "labelIt": "Dashboard",
+      "aliases": [
+        "dashboard"
+      ],
+      "suggestedColor": "#2DD4BF",
+      "asset": "icons/navigation/dashboard.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/dashboard/materialsymbolsoutlined/dashboard_24px.svg",
+        "symbol": "dashboard",
+        "sourceSha256": "b9de40587e23293bbd7328bafbc1e3963da0166a3aacb9844f8317dd014bf9f0"
+      },
+      "sha256": "e34cce137883611ba4d9a7e9a8a9eaa26844dc31c80a239cfc243eaeab6531f6"
+    },
+    {
+      "id": "navigation:accounts",
+      "group": "navigation",
+      "key": "accounts",
+      "labelIt": "Conti",
+      "aliases": [
+        "accounts"
+      ],
+      "suggestedColor": "#2DD4BF",
+      "asset": "icons/navigation/accounts.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/account_balance_wallet/materialsymbolsoutlined/account_balance_wallet_24px.svg",
+        "symbol": "account_balance_wallet",
+        "sourceSha256": "e3b5573589f4187e22cd1a89987da212f31e1c0f7c55cdd5c28350542c4cdaa7"
+      },
+      "sha256": "3f9f6341ea6831c9fcb5bc355843747474fd6adbe43678d63ca38401386ab329"
+    },
+    {
+      "id": "navigation:transactions",
+      "group": "navigation",
+      "key": "transactions",
+      "labelIt": "Movimenti",
+      "aliases": [
+        "transactions"
+      ],
+      "suggestedColor": "#2DD4BF",
+      "asset": "icons/navigation/transactions.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/swap_vert/materialsymbolsoutlined/swap_vert_24px.svg",
+        "symbol": "swap_vert",
+        "sourceSha256": "246628e8efd0914fb1358c5fc53fea6f03dc4fad424aad4e1933abcdeae8f11a"
+      },
+      "sha256": "c21e09272432c40f549e66fc5d7b2cb36fc9f5f9699f01be032067e8638018c4"
+    },
+    {
+      "id": "navigation:investments",
+      "group": "navigation",
+      "key": "investments",
+      "labelIt": "Investimenti",
+      "aliases": [
+        "investments"
+      ],
+      "suggestedColor": "#2DD4BF",
+      "asset": "icons/navigation/investments.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/trending_up/materialsymbolsoutlined/trending_up_24px.svg",
+        "symbol": "trending_up",
+        "sourceSha256": "3ccc94744a01546d576eb6c9418c62942fb8f70414577720a6ef3d318a1cfc37"
+      },
+      "sha256": "37e478a32314817497012a8d0ebcd085d6812d449b535256799ae99975f19708"
+    },
+    {
+      "id": "navigation:calendar",
+      "group": "navigation",
+      "key": "calendar",
+      "labelIt": "Scadenzario",
+      "aliases": [
+        "calendar"
+      ],
+      "suggestedColor": "#2DD4BF",
+      "asset": "icons/navigation/calendar.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/calendar_month/materialsymbolsoutlined/calendar_month_24px.svg",
+        "symbol": "calendar_month",
+        "sourceSha256": "bdc60a3e813b0db2928261ff7376870a7af445a0bd498bcb83f43a7e6ef26987"
+      },
+      "sha256": "937eb64182753e5571cea4d23a4caef073c9b17cd0ce5f831e4efe5302c16ce9"
+    },
+    {
+      "id": "navigation:budgets",
+      "group": "navigation",
+      "key": "budgets",
+      "labelIt": "Budget",
+      "aliases": [
+        "budgets"
+      ],
+      "suggestedColor": "#2DD4BF",
+      "asset": "icons/navigation/budgets.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/donut_small/materialsymbolsoutlined/donut_small_24px.svg",
+        "symbol": "donut_small",
+        "sourceSha256": "9d98265b0d7c5449390a9aac243b16b4b54eb22f394155e6554c6c7c0ef7f5fc"
+      },
+      "sha256": "560e0fe32edb77d7603c2d5c7d392bf246122bd757f6dfea428f63cd97e1e8a2"
+    },
+    {
+      "id": "navigation:reports",
+      "group": "navigation",
+      "key": "reports",
+      "labelIt": "Report",
+      "aliases": [
+        "reports"
+      ],
+      "suggestedColor": "#2DD4BF",
+      "asset": "icons/navigation/reports.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/analytics/materialsymbolsoutlined/analytics_24px.svg",
+        "symbol": "analytics",
+        "sourceSha256": "05c19ec5e2f31ab395a0ea574c08017eeaec20288ddb21711169f2dbd9cfb449"
+      },
+      "sha256": "be32c8de66a5602967b1e770cb72ec4a8ed3b22314b93fd7fee9618a991e68b2"
+    },
+    {
+      "id": "navigation:settings",
+      "group": "navigation",
+      "key": "settings",
+      "labelIt": "Impostazioni",
+      "aliases": [
+        "settings"
+      ],
+      "suggestedColor": "#94A3B8",
+      "asset": "icons/navigation/settings.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/settings/materialsymbolsoutlined/settings_24px.svg",
+        "symbol": "settings",
+        "sourceSha256": "6aebb4a88b40a5bf1ce378ca532e4a885aedc402a0574562c6ed4ded03360fd2"
+      },
+      "sha256": "7511e1ef8f1390d5ff0a65eec847f65ac0012ad7d40af6b08d6ddd109ccc4136"
+    },
+    {
+      "id": "navigation:search",
+      "group": "navigation",
+      "key": "search",
+      "labelIt": "Ricerca",
+      "aliases": [
+        "search"
+      ],
+      "suggestedColor": "#94A3B8",
+      "asset": "icons/navigation/search.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/search/materialsymbolsoutlined/search_24px.svg",
+        "symbol": "search",
+        "sourceSha256": "46d4ab85eba6eb4fe7c9a9a4c4db2fdf8fa9cc74c1f398ac72e7d872d490dd4c"
+      },
+      "sha256": "2e60a54c84e0b14d8ec007baa7416740e5bdf3549dc8d34141e2d4b14270748c"
+    },
+    {
+      "id": "navigation:add",
+      "group": "navigation",
+      "key": "add",
+      "labelIt": "Aggiungi",
+      "aliases": [
+        "add"
+      ],
+      "suggestedColor": "#2DD4BF",
+      "asset": "icons/navigation/add.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/add_circle/materialsymbolsoutlined/add_circle_24px.svg",
+        "symbol": "add_circle",
+        "sourceSha256": "b68e8939e124cfd4d7608f32e2422db033b2c6ef393308e78c4e6e9a4b779b0f"
+      },
+      "sha256": "d6ec6f5dbeb0e5a2e1137c9d6b13aff652da47f7b571801298c6d0dc353e18c4"
+    },
+    {
+      "id": "navigation:edit",
+      "group": "navigation",
+      "key": "edit",
+      "labelIt": "Modifica",
+      "aliases": [
+        "edit"
+      ],
+      "suggestedColor": "#94A3B8",
+      "asset": "icons/navigation/edit.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/edit/materialsymbolsoutlined/edit_24px.svg",
+        "symbol": "edit",
+        "sourceSha256": "f3f51206ef9bf7d34db55058aa6be3e4f307c2d749fb8071785c360a84fa1622"
+      },
+      "sha256": "91e50fdb09e7a70b6992a4b8a11132bb344f279a659c8305c8548ebf1e5732dd"
+    },
+    {
+      "id": "navigation:delete",
+      "group": "navigation",
+      "key": "delete",
+      "labelIt": "Elimina",
+      "aliases": [
+        "delete"
+      ],
+      "suggestedColor": "#FB7185",
+      "asset": "icons/navigation/delete.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/delete/materialsymbolsoutlined/delete_24px.svg",
+        "symbol": "delete",
+        "sourceSha256": "ec75e756af4e37a926a2f64ef8f59eac85276a658fc8a7aef0cc12c5e871e971"
+      },
+      "sha256": "42a089fbee545cabf96c22067db0915d39b85b013eacb8208626d52521fce28d"
+    },
+    {
+      "id": "navigation:filter",
+      "group": "navigation",
+      "key": "filter",
+      "labelIt": "Filtri",
+      "aliases": [
+        "filter"
+      ],
+      "suggestedColor": "#94A3B8",
+      "asset": "icons/navigation/filter.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/filter_list/materialsymbolsoutlined/filter_list_24px.svg",
+        "symbol": "filter_list",
+        "sourceSha256": "0607fbd24e76dfb4af08ca50f784291fc0b85fe3bfd1451bb55a369df8af1b55"
+      },
+      "sha256": "1a3e5cc454d88b9bacbb8c47210bce7115856289dad409c9fd091b62bbd8d9d9"
+    },
+    {
+      "id": "navigation:refresh",
+      "group": "navigation",
+      "key": "refresh",
+      "labelIt": "Aggiorna",
+      "aliases": [
+        "refresh"
+      ],
+      "suggestedColor": "#2DD4BF",
+      "asset": "icons/navigation/refresh.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/refresh/materialsymbolsoutlined/refresh_24px.svg",
+        "symbol": "refresh",
+        "sourceSha256": "e56d7ee330abd6d410cca7778419c524cebacf300c3b6e1b97ca9d0f3c3c1f7c"
+      },
+      "sha256": "d3f19040ed3eeb02c535fc769d9a296630e30867c1352598aa785e0c0f456cc0"
+    },
+    {
+      "id": "navigation:generic",
+      "group": "navigation",
+      "key": "generic",
+      "labelIt": "Generico",
+      "aliases": [
+        "generic"
+      ],
+      "suggestedColor": "#94A3B8",
+      "asset": "icons/navigation/generic.svg",
+      "source": {
+        "type": "google-material-symbols-outlined",
+        "author": "Google",
+        "license": "Apache-2.0",
+        "url": "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/category/materialsymbolsoutlined/category_24px.svg",
+        "symbol": "category",
+        "sourceSha256": "2467d4ed0b8f40de9d3c46b2eb0c5f703084885c030e5a71193904062c0b34b7"
+      },
+      "sha256": "f2b449cff30fc0bfb522d1eb56fb82fd5092898a5182839d3145dc2982bc434a"
+    }
+  ],
+  "fallback": "navigation:generic",
+  "mappingPolicy": "IDs grafici proposti, non mapping verificato delle enumerazioni o dello schema SQLite XMoney/Money; gli alias sono scoped per gruppo."
+}

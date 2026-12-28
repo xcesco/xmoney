@@ -1,0 +1,15 @@
+[package]
+name = "xmoney-core"
+description = "XMoney core: domain models, repository contracts and application services. No Axum, no SQLite, no HTTP."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+utoipa = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

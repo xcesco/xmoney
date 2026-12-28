@@ -1,0 +1,26 @@
+<h2 mat-dialog-title data-testid="payee-dialog-title">{{ title() }}</h2>
+<mat-dialog-content>
+  <form class="payee-form">
+    <mat-form-field>
+      <mat-label>{{ settings.t('categories.payees.dialog.name') }}</mat-label>
+      <input matInput [formControl]="name" data-testid="dialog-name" required />
+      @if (name.invalid && name.touched) {
+        <mat-error data-testid="dialog-name-error">
+          {{ settings.t('categories.payees.dialog.nameError') }}
+        </mat-error>
+      }
+    </mat-form-field>
+
+    <mat-checkbox [formControl]="hidden" data-testid="dialog-hidden">
+      {{ settings.t('categories.payees.dialog.hidden') }}
+    </mat-checkbox>
+  </form>
+</mat-dialog-content>
+<mat-dialog-actions align="end">
+  <button mat-button type="button" (click)="cancel()" data-testid="dialog-cancel">
+    {{ settings.t('common.cancel') }}
+  </button>
+  <button mat-flat-button type="button" (click)="save()" data-testid="dialog-save">
+    {{ settings.t('categories.payees.dialog.save') }}
+  </button>
+</mat-dialog-actions>

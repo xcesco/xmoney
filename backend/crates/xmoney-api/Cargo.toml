@@ -1,0 +1,30 @@
+[package]
+name = "xmoney-api"
+description = "XMoney REST API: Axum adapter exposing the core services, with OpenAPI / Swagger UI."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "xmoney-api"
+path = "src/main.rs"
+
+[dependencies]
+xmoney-core = { workspace = true }
+xmoney-persistence = { workspace = true }
+axum = "0.8"
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+utoipa = { workspace = true }
+utoipa-swagger-ui = { version = "10", features = ["axum"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http = "1"

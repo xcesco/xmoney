@@ -1,0 +1,161 @@
+import { HttpClientTestingModule, HttpTestingController } from '@angular/common/http/testing';
+import { TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+
+import { AnnualReport, OwnedAccount } from '../../core/models';
+import { formatBytes, OverviewComponent } from './overview.component';
+
+describe('formatBytes', () => {
+  it('formats bytes with units', () => {
+    expect(formatBytes(512)).toBe('512 B');
+    expect(formatBytes(2048)).toBe('2.0 KiB');
+    expect(formatBytes(61440)).toBe('60.0 KiB');
+    expect(formatBytes(5 * 1024 * 1024)).toBe('5.0 MiB');
+  });
+});
+
+describe('OverviewComponent', () => {
+  let http: HttpTestingController;
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      imports: [OverviewComponent, HttpClientTestingModule],
+      // The financial card's "open reports" link needs a router.
+      providers: [provideRouter([])],
+    });
+    http = TestBed.inject(HttpTestingController);
+  });
+
+  afterEach(() => http.verify());
+
+  const INFO = {
+    path: '/data/money.sqlite',
+    sqlite_version: '3.45.1',
+    page_size: 4096,
+    size_bytes: 61440,
+    read_only: true,
+    integrity: 'ok',
+    table_count: 60,
+    view_count: 6,
+    index_count: 11,
+    trigger_count: 0,
+    total_records: 19954,
+  };
+
+  const ANNUAL: AnnualReport[] = [
+    { year: 2026, operations: 432, income: 46350.24, expenses: -15571.33, net: 30778.91 },
+  ];
+
+  const ACCOUNTS: OwnedAccount[] = [
+    {
+      id: 3,
+      source_id: 3,
+      name: 'Titoli',
+      currency_id: 43,
+      currency_iso: 'EUR',
+      account_kind: 'investment',
+      institution: null,
+      icon_id: null,
+      icon_color: null,
+      closed: false,
+      closed_on: null,
+      balance: 5000,
+      transactions: 2,
+    },
+  ];
+
+  /** Flushes the four GETs the page fires (health, info, annual, accounts). */
+  function flushAll(annual: AnnualReport[] = [], accounts: OwnedAccount[] = []): void {
+    http.expectOne('/api/v1/health').flush({
+      status: 'ok',
+      checks: [{ name: 'database_file', ok: true, detail: '61440 bytes' }],
+    });
+    http.expectOne('/api/v1/database/info').flush(INFO);
+    http.expectOne('/api/v1/owned/reports/annual').flush(annual);
+    http.expectOne('/api/v1/owned/accounts').flush(accounts);
+  }
+
+  function render(annual: AnnualReport[] = [], accounts: OwnedAccount[] = []): HTMLElement {
+    const fixture = TestBed.createComponent(OverviewComponent);
+    flushAll(annual, accounts);
+    fixture.detectChanges();
+    return fixture.nativeElement as HTMLElement;
+  }
+
+  it('shows backend status ok and database counters', () => {
+    const root = render();
+    expect(root.querySelector('[data-testid="backend-status"]')?.textContent).toContain('OK');
+    expect(root.querySelector('[data-testid="db-integrity"]')?.textContent).toContain('ok');
+    expect(root.querySelector('[data-testid="db-table-count"]')?.textContent?.trim()).toBe('60');
+    expect(root.querySelector('[data-testid="db-size"]')?.textContent?.trim()).toBe('60.0 KiB');
+    expect(root.querySelector('[data-testid="db-total-records"]')?.textContent?.trim()).toBe('19954');
+  });
+
+  it('shows the degraded status when a check fails', () => {
+    const fixture = TestBed.createComponent(OverviewComponent);
+    http.expectOne('/api/v1/health').flush({
+      status: 'degraded',
+      checks: [{ name: 'integrity_check', ok: false, detail: null }],
+    });
+    http.expectOne('/api/v1/database/info').flush({
+      path: '/data/money.sqlite',
+      sqlite_version: '3.45.1',
+      page_size: null,
+      size_bytes: 0,
+      read_only: true,
+      integrity: 'ok',
+      table_count: 0,
+      view_count: 0,
+      index_count: 0,
+      trigger_count: 0,
+      total_records: 0,
+    });
+    http.expectOne('/api/v1/owned/reports/annual').flush([]);
+    http.expectOne('/api/v1/owned/accounts').flush([]);
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('[data-testid="backend-status"]')?.textContent).toContain(
+      'Degradato',
+    );
+  });
+
+  it('shows the financial summary card when the ledger has data', () => {
+    const root = render(ANNUAL, ACCOUNTS);
+    expect(root.querySelector('[data-testid="financial-year"]')?.textContent).toContain('2026');
+    expect(root.querySelector('[data-testid="financial-income"]')?.textContent).toContain(
+      "46'350,24",
+    );
+    expect(root.querySelector('[data-testid="financial-net"]')?.textContent).toContain(
+      "30'778,91",
+    );
+    expect(root.querySelector('[data-testid="financial-portfolio"]')?.textContent).toContain(
+      "5'000,00",
+    );
+    expect(root.querySelector('[data-testid="financial-open"]')).toBeTruthy();
+  });
+
+  it('shows the empty hint when the ETL has not run', () => {
+    const root = render();
+    expect(root.querySelector('[data-testid="financial-empty"]')).toBeTruthy();
+    expect(root.querySelector('[data-testid="financial-year"]')).toBeNull();
+  });
+
+  it('shows an error card when the API fails', () => {
+    const fixture = TestBed.createComponent(OverviewComponent);
+    // Grab every request handle first: forkJoin cancels the pending
+    // siblings once one errors, and a cancelled request can no longer be
+    // flushed. Flushing the healthy ones first keeps them flushable.
+    const infoReq = http.expectOne('/api/v1/database/info');
+    const healthReq = http.expectOne('/api/v1/health');
+    const annualReq = http.expectOne('/api/v1/owned/reports/annual');
+    const accountsReq = http.expectOne('/api/v1/owned/accounts');
+    infoReq.flush({});
+    annualReq.flush([]);
+    accountsReq.flush([]);
+    healthReq.flush('boom', { status: 500, statusText: 'Server Error' });
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('[data-testid="overview-page"]')).toBeTruthy();
+    expect(root.textContent).toContain('Errore');
+  });
+});

@@ -1,0 +1,28 @@
+.xm-error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--xmoney-space-3);
+  padding: var(--xmoney-space-6) var(--xmoney-space-4);
+  text-align: center;
+}
+
+.xm-error__icon {
+  font-size: 2.5rem;
+  width: auto;
+  color: var(--xmoney-negative);
+}
+
+.xm-error__title {
+  margin: 0;
+  font-size: var(--xmoney-text-lg-size);
+  font-weight: var(--xmoney-weight-semibold);
+  color: var(--xmoney-text);
+}
+
+.xm-error__message {
+  margin: 0;
+  max-width: 32rem;
+  font-size: var(--xmoney-text-sm-size);
+  color: var(--xmoney-text-muted);
+}

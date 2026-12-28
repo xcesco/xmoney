@@ -1,0 +1,681 @@
+import { HttpClientTestingModule, HttpTestingController } from '@angular/common/http/testing';
+import { TestBed } from '@angular/core/testing';
+import { provideZonelessChangeDetection, WritableSignal } from '@angular/core';
+import { MAT_DIALOG_DATA, MatDialogRef } from '@angular/material/dialog';
+import { ActivatedRoute } from '@angular/router';
+
+import {
+  OwnedAccount,
+  OwnedCategory,
+  OwnedPayee,
+  OwnedTransaction,
+  OwnedTransactionPage,
+  TransactionSplit,
+} from '../../core/models';
+import {
+  DEFAULT_REGISTER_COLUMNS,
+  PAGE_SIZE,
+  RegisterColumn,
+  isColumnOrder,
+  reorderColumns,
+  statusTone,
+  TransactionsComponent,
+} from './transactions.component';
+import { SplitsDialogComponent, SplitsDialogData } from './splits-dialog.component';
+
+// --- Fixtures ---------------------------------------------------------------
+
+function account(
+  overrides: Partial<OwnedAccount> & Pick<OwnedAccount, 'id' | 'name'>,
+): OwnedAccount {
+  return {
+    source_id: overrides.id,
+    currency_id: 43,
+    currency_iso: 'EUR',
+    account_kind: 'bank',
+    institution: null,
+    icon_id: null,
+    icon_color: null,
+    closed: false,
+    closed_on: null,
+    balance: 0,
+    transactions: 0,
+    ...overrides,
+  };
+}
+
+function tx(overrides: Partial<OwnedTransaction> & Pick<OwnedTransaction, 'id'>): OwnedTransaction {
+  return {
+    source_id: 1000 + overrides.id,
+    account_id: 1,
+    account_name: 'Test corrente',
+    currency_iso: 'EUR',
+    category_id: null,
+    category_name: null,
+    payee_id: null,
+    payee_name: null,
+    date: '2026-03-01',
+    amount: -10,
+    vat: null,
+    memo: null,
+    status: 'uncleared',
+    transfer: null,
+    ...overrides,
+  };
+}
+
+function pageOf(transactions: OwnedTransaction[], total = transactions.length): OwnedTransactionPage {
+  return { transactions, total, limit: PAGE_SIZE, offset: 0 };
+}
+
+function normalize(text: string | null): string {
+  return (text ?? '').replace(/\s+/g, ' ').trim();
+}
+
+// --- statusTone (pure) -------------------------------------------------------
+
+describe('statusTone', () => {
+  it('maps each clearing status to its semantic tone', () => {
+    expect(statusTone('uncleared')).toBe('neutral');
+    expect(statusTone('cleared')).toBe('info');
+    expect(statusTone('reconciled')).toBe('positive');
+  });
+});
+
+// --- Column order (pure) -------------------------------------------------------
+
+describe('reorderColumns / isColumnOrder', () => {
+  it('moves a column from one position to another, leaving the rest stable', () => {
+    expect(reorderColumns(DEFAULT_REGISTER_COLUMNS, 0, 3)).toEqual([
+      'account',
+      'category',
+      'payee',
+      'date',
+      'amount',
+      'status',
+    ]);
+    expect(reorderColumns(DEFAULT_REGISTER_COLUMNS, 4, 0)).toEqual([
+      'amount',
+      'date',
+      'account',
+      'category',
+      'payee',
+      'status',
+    ]);
+  });
+
+  it('is a no-op for same-position or out-of-range indices', () => {
+    expect(reorderColumns(DEFAULT_REGISTER_COLUMNS, 2, 2)).toEqual(DEFAULT_REGISTER_COLUMNS);
+    expect(reorderColumns(DEFAULT_REGISTER_COLUMNS, -1, 3)).toEqual(DEFAULT_REGISTER_COLUMNS);
+    expect(reorderColumns(DEFAULT_REGISTER_COLUMNS, 0, 99)).toEqual(DEFAULT_REGISTER_COLUMNS);
+  });
+
+  it('accepts only permutations of the canonical order', () => {
+    expect(isColumnOrder([...DEFAULT_REGISTER_COLUMNS])).toBe(true);
+    expect(isColumnOrder(reorderColumns(DEFAULT_REGISTER_COLUMNS, 4, 0))).toBe(true);
+    expect(isColumnOrder(['date'])).toBe(false); // missing columns
+    expect(isColumnOrder(['date', 'date', ...DEFAULT_REGISTER_COLUMNS.slice(2)])).toBe(false);
+    expect(isColumnOrder(['bogus', ...DEFAULT_REGISTER_COLUMNS.slice(1)])).toBe(false);
+    expect(isColumnOrder('date')).toBe(false);
+  });
+});
+
+// --- Transactions page --------------------------------------------------------
+
+describe('TransactionsComponent', () => {
+  let http: HttpTestingController;
+
+  const ACCOUNTS: OwnedAccount[] = [
+    account({ id: 1, name: 'Test corrente' }),
+    account({ id: 2, name: 'Test risparmi' }),
+  ];
+  const CATEGORIES: OwnedCategory[] = [
+    { id: 10, name: 'Alimentari', source_id: 10, parent_id: null, level: 1, tax: false, transaction_count: 0 },
+    { id: 12, name: 'Stipendio', source_id: 12, parent_id: null, level: 0, tax: false, transaction_count: 0 },
+  ];
+  const PAYEES: OwnedPayee[] = [
+    { id: 100, name: 'Supermercati Test', source_id: 100, hidden: false, transaction_count: 0 },
+  ];
+
+  const ROW_A = tx({
+    id: 1,
+    date: '2026-03-02',
+    memo: 'SPESA Caffetteria',
+    amount: -2.5,
+    status: 'uncleared',
+  });
+  const ROW_B = tx({
+    id: 2,
+    date: '2026-03-01',
+    account_id: 2,
+    account_name: 'Test risparmi',
+    category_id: 10,
+    category_name: 'Alimentari',
+    payee_id: 100,
+    payee_name: 'Supermercati Test',
+    amount: -50.25,
+    status: 'cleared',
+    transfer: { transaction_id: 1, account_name: 'Test corrente' },
+  });
+
+  // The accounts page deep-links here with `?account=<id>`; the fake
+  // route exposes whatever the current test sets before creating the
+  // component (null = no query param, the default for every other test).
+  let queryAccount: string | null = null;
+
+  beforeEach(() => {
+    localStorage.clear();
+    queryAccount = null;
+    TestBed.configureTestingModule({
+      imports: [TransactionsComponent, HttpClientTestingModule],
+      providers: [
+        provideZonelessChangeDetection(),
+        {
+          provide: ActivatedRoute,
+          useValue: {
+            snapshot: {
+              queryParamMap: { get: (key: string) => (key === 'account' ? queryAccount : null) },
+            },
+          },
+        },
+      ],
+    });
+    http = TestBed.inject(HttpTestingController);
+  });
+
+  afterEach(() => http.verify());
+
+  function flushDropdowns(): void {
+    http.expectOne('/api/v1/owned/accounts').flush(ACCOUNTS);
+    http.expectOne('/api/v1/owned/categories').flush(CATEGORIES);
+    http.expectOne('/api/v1/owned/payees').flush(PAYEES);
+  }
+
+  function renderFixture(rows: OwnedTransaction[] = [ROW_A, ROW_B], total?: number) {
+    const fixture = TestBed.createComponent(TransactionsComponent);
+    flushDropdowns();
+    http
+      .expectOne((request) => request.url === '/api/v1/owned/transactions')
+      .flush(pageOf(rows, total));
+    fixture.detectChanges();
+    return fixture;
+  }
+
+  function render(rows: OwnedTransaction[] = [ROW_A, ROW_B], total?: number): HTMLElement {
+    return renderFixture(rows, total).nativeElement as HTMLElement;
+  }
+
+  it('renders the register with resolved names, amounts and status badges', () => {
+    const root = render();
+    const rows = root.querySelectorAll('[data-testid="transaction-row"]');
+    expect(rows.length).toBe(2);
+
+    expect(normalize(rows[0].textContent)).toContain('Non registrata');
+    expect(normalize(rows[0].textContent)).toContain('2,50');
+
+    // Row B carries the transfer badge (counterpart resolved) and "cleared".
+    expect(normalize(rows[1].textContent)).toContain('Trasferimento');
+    expect(normalize(rows[1].textContent)).toContain('Registrata');
+    expect(normalize(rows[1].textContent)).toContain('Supermercati Test');
+  });
+
+  it('renders the memo as a sub-line under its row — never as a column', () => {
+    const root = render();
+    const memoRows = root.querySelectorAll('[data-testid="memo-row"]');
+    // ROW_A has the memo, ROW_B does not: exactly one sub-line, right
+    // after ROW_A, starting under the second column.
+    expect(memoRows.length).toBe(1);
+    expect(normalize(memoRows[0].textContent)).toContain('SPESA Caffetteria');
+    expect(memoRows[0].previousElementSibling?.getAttribute('data-testid')).toBe(
+      'transaction-row',
+    );
+    // The sub-line starts under the second column: an empty gutter
+    // occupies the first column's track, the memo spans the rest.
+    const cells = memoRows[0].querySelectorAll('td');
+    expect(cells.length).toBe(2);
+    expect(normalize(cells[0].textContent)).toBe('');
+    expect(cells[1].getAttribute('colspan')).toBe(String(DEFAULT_REGISTER_COLUMNS.length));
+    // The memo is gone from the transaction row itself.
+    const rows = root.querySelectorAll('[data-testid="transaction-row"]');
+    expect(normalize(rows[0].textContent)).not.toContain('SPESA Caffetteria');
+  });
+
+  it('reorders the columns (and persists the order), then restores it', async () => {
+    localStorage.clear();
+    const fixture = renderFixture();
+    let root = fixture.nativeElement as HTMLElement;
+
+    const headers = () =>
+      Array.from(root.querySelectorAll('thead th.draggable-col')).map((th) =>
+        normalize(th.textContent),
+      );
+    expect(headers()).toEqual(['Data', 'Conto', 'Categoria', 'Contropartito', 'Importo', 'Stato']);
+
+    const instance = fixture.componentInstance as unknown as {
+      columnOrder: WritableSignal<RegisterColumn[]>;
+      moveColumn: (event: { previousIndex: number; currentIndex: number }) => void;
+      resetColumns: () => void;
+      columnsCustomized: () => boolean;
+    };
+
+    // Drag "Data" onto the last position.
+    instance.moveColumn({ previousIndex: 0, currentIndex: 5 });
+    fixture.detectChanges();
+    expect(headers()).toEqual(['Conto', 'Categoria', 'Contropartito', 'Importo', 'Stato', 'Data']);
+    // The cells follow the headers (the first row's first cell is the account).
+    const firstRow = root.querySelector('[data-testid="transaction-row"]')!;
+    expect(normalize(firstRow.querySelector('td')?.textContent ?? null)).toContain('Test corrente');
+    // The order is persisted (ADR-017 write-back) and the reset appears.
+    await vi.waitFor(() =>
+      expect(localStorage.getItem('transactions.columns')).toContain('["account"'),
+    );
+    expect(root.querySelector('[data-testid="columns-reset"]')).not.toBeNull();
+
+    instance.resetColumns();
+    fixture.detectChanges();
+    expect(headers()).toEqual(['Data', 'Conto', 'Categoria', 'Contropartito', 'Importo', 'Stato']);
+    expect(root.querySelector('[data-testid="columns-reset"]')).toBeNull();
+  });
+
+  it('re-queries the register when the account filter changes', () => {
+    const fixture = renderFixture();
+    const root = fixture.nativeElement as HTMLElement;
+
+    const instance = fixture.componentInstance as unknown as {
+      accountFilter: WritableSignal<number | null>;
+      applyFilters: () => void;
+    };
+    instance.accountFilter.set(2);
+    instance.applyFilters();
+    fixture.detectChanges();
+
+    const request = http.expectOne((candidate) => candidate.url === '/api/v1/owned/transactions');
+    expect(request.request.params.get('account')).toBe('2');
+    expect(request.request.params.get('limit')).toBe('50');
+    expect(request.request.params.get('offset')).toBe('0');
+    request.flush(pageOf([ROW_B], 1));
+    fixture.detectChanges();
+
+    expect(root.querySelectorAll('[data-testid="transaction-row"]').length).toBe(1);
+  });
+
+  it('seeds the account filter from the ?account= query param (accounts deep link)', () => {
+    queryAccount = '2';
+    const fixture = TestBed.createComponent(TransactionsComponent);
+    flushDropdowns();
+
+    // The first register query must already carry the seeded filter.
+    const request = http.expectOne((candidate) => candidate.url === '/api/v1/owned/transactions');
+    expect(request.request.params.get('account')).toBe('2');
+    request.flush(pageOf([ROW_B], 1));
+    fixture.detectChanges();
+
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelectorAll('[data-testid="transaction-row"]').length).toBe(1);
+    // A non-numeric param is ignored (no crash, plain first query).
+  });
+
+  it('ignores a non-numeric ?account= param', () => {
+    queryAccount = 'not-a-number';
+    const fixture = TestBed.createComponent(TransactionsComponent);
+    flushDropdowns();
+    const request = http.expectOne((candidate) => candidate.url === '/api/v1/owned/transactions');
+    expect(request.request.params.get('account')).toBeNull();
+    request.flush(pageOf([ROW_A, ROW_B]));
+    fixture.detectChanges();
+  });
+
+  it('applies the memo search on Enter', () => {
+    const fixture = renderFixture();
+    const root = fixture.nativeElement as HTMLElement;
+
+    const input = root.querySelector<HTMLInputElement>('[data-testid="filter-memo"]')!;
+    input.value = 'caff';
+    input.dispatchEvent(new Event('input'));
+    input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter' }));
+    fixture.detectChanges();
+
+    const request = http.expectOne((candidate) => candidate.url === '/api/v1/owned/transactions');
+    expect(request.request.params.get('q')).toBe('caff');
+    request.flush(pageOf([ROW_A], 1));
+    fixture.detectChanges();
+  });
+
+  it('resets every filter through the clear button', () => {
+    const fixture = renderFixture();
+    const root = fixture.nativeElement as HTMLElement;
+
+    const instance = fixture.componentInstance as unknown as {
+      accountFilter: WritableSignal<number | null>;
+      memoQuery: WritableSignal<string>;
+      applyFilters: () => void;
+    };
+    instance.accountFilter.set(2);
+    instance.memoQuery.set('caff');
+    instance.applyFilters();
+    http
+      .expectOne((candidate) => candidate.url === '/api/v1/owned/transactions')
+      .flush(pageOf([ROW_B], 1));
+    fixture.detectChanges();
+
+    root.querySelector<HTMLButtonElement>('[data-testid="filters-clear"]')!.click();
+    fixture.detectChanges();
+
+    const request = http.expectOne((candidate) => candidate.url === '/api/v1/owned/transactions');
+    expect(request.request.params.has('account')).toBe(false);
+    expect(request.request.params.has('q')).toBe(false);
+    request.flush(pageOf([ROW_A, ROW_B]));
+    fixture.detectChanges();
+
+    // The memo search field stays visible like the other filters.
+    const memo = root.querySelector<HTMLInputElement>('[data-testid="filter-memo"]')!;
+    expect(memo).not.toBeNull();
+    expect(memo.value).toBe('');
+  });
+
+  it('changes the status through the row menu and the confirmation dialog', async () => {
+    const fixture = renderFixture([ROW_A]);
+    const root = fixture.nativeElement as HTMLElement;
+
+    root.querySelector<HTMLButtonElement>('[data-testid="tx-actions"]')!.click();
+    fixture.detectChanges();
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="tx-status-cleared"]')).toBeTruthy();
+    });
+
+    // The row's current status is disabled in the menu.
+    const current = document.querySelector('[data-testid="tx-status-uncleared"]')!;
+    expect(current.hasAttribute('disabled')).toBe(true);
+
+    (document.querySelector('[data-testid="tx-status-cleared"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="confirm-dialog"]')).toBeTruthy();
+    });
+    const dialog = document.querySelector('[data-testid="confirm-dialog"]')!;
+    expect(normalize(dialog.textContent)).toContain('Cambiare lo stato?');
+    expect(normalize(dialog.textContent)).toContain('Registrata');
+
+    (dialog.querySelector('[data-testid="confirm-accept"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => {
+      const request = http.expectOne(
+        (candidate) =>
+          candidate.method === 'PATCH' &&
+          candidate.url === '/api/v1/owned/transactions/1/status',
+      );
+      expect(request.request.body).toEqual({ status: 'cleared' });
+      request.flush(tx({ id: 1, status: 'cleared' }));
+    });
+    // The page reloads the register after the change.
+    http
+      .expectOne((candidate) => candidate.url === '/api/v1/owned/transactions')
+      .flush(pageOf([tx({ id: 1, status: 'cleared' })]));
+    fixture.detectChanges();
+
+    expect(normalize(root.textContent)).toContain('Registrata');
+  });
+
+  it('leaves the status untouched when the confirmation is cancelled', async () => {
+    const fixture = renderFixture([ROW_A]);
+    const root = fixture.nativeElement as HTMLElement;
+
+    root.querySelector<HTMLButtonElement>('[data-testid="tx-actions"]')!.click();
+    fixture.detectChanges();
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="tx-status-reconciled"]')).toBeTruthy();
+    });
+    (document.querySelector('[data-testid="tx-status-reconciled"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="confirm-dialog"]')).toBeTruthy();
+    });
+    const dialog = document.querySelector('[data-testid="confirm-dialog"]')!;
+    (dialog.querySelector('[data-testid="confirm-cancel"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="confirm-dialog"]')).toBeNull();
+    });
+
+    // No PATCH was made — afterEach `http.verify()` would catch one.
+    expect(normalize(root.textContent)).toContain('Non registrata');
+  });
+
+  it('pages through the register with the prev/next controls', () => {
+    const rows = Array.from({ length: PAGE_SIZE }, (_, index) => tx({ id: index + 1 }));
+    const fixture = renderFixture(rows, PAGE_SIZE + 1);
+    const root = fixture.nativeElement as HTMLElement;
+
+    // Re-query after every load: the pager block re-renders with the page.
+    const pager = () => normalize(root.querySelector('[data-testid="transactions-pager"]')!.textContent);
+    const prev = () => root.querySelector<HTMLButtonElement>('[data-testid="page-prev"]')!;
+    const next = () => root.querySelector<HTMLButtonElement>('[data-testid="page-next"]')!;
+    expect(pager()).toContain('Pagina 1 di 2');
+    expect(pager()).toContain(`${PAGE_SIZE + 1} movimenti`);
+    expect(prev().disabled).toBe(true);
+    expect(next().disabled).toBe(false);
+
+    next().click();
+    fixture.detectChanges();
+    const second = http.expectOne((candidate) => candidate.url === '/api/v1/owned/transactions');
+    expect(second.request.params.get('offset')).toBe('50');
+    second.flush(pageOf([tx({ id: PAGE_SIZE + 1 })], PAGE_SIZE + 1));
+    fixture.detectChanges();
+
+    expect(pager()).toContain('Pagina 2 di 2');
+    expect(next().disabled).toBe(true);
+    expect(prev().disabled).toBe(false);
+  });
+
+  it('distinguishes the empty register from the no-results state', () => {
+    const fixture = renderFixture([]);
+    const root = fixture.nativeElement as HTMLElement;
+    expect(normalize(root.querySelector('[data-testid="xm-empty-state"]')!.textContent)).toContain(
+      'Nessun movimento',
+    );
+
+    // With a filter active the empty page is a no-results state.
+    const instance = fixture.componentInstance as unknown as {
+      statusFilter: WritableSignal<string | null>;
+      applyFilters: () => void;
+    };
+    instance.statusFilter.set('cleared');
+    instance.applyFilters();
+    fixture.detectChanges();
+    http
+      .expectOne((candidate) => candidate.url === '/api/v1/owned/transactions')
+      .flush(pageOf([], 0));
+    fixture.detectChanges();
+
+    expect(normalize(root.querySelector('[data-testid="xm-empty-state"]')!.textContent)).toContain(
+      'corrisponde ai filtri',
+    );
+  });
+
+  it('shows the error card when the register query fails', () => {
+    const fixture = TestBed.createComponent(TransactionsComponent);
+    flushDropdowns();
+    http
+      .expectOne((request) => request.url === '/api/v1/owned/transactions')
+      .flush('boom', { status: 500, statusText: 'Server Error' });
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('[data-testid="transactions-error"]')).toBeTruthy();
+  });
+
+  it('opens the splits dialog from the row menu', async () => {
+    const fixture = renderFixture([ROW_A]);
+    const root = fixture.nativeElement as HTMLElement;
+
+    root.querySelector<HTMLButtonElement>('[data-testid="tx-actions"]')!.click();
+    fixture.detectChanges();
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="tx-splits"]')).toBeTruthy();
+    });
+    (document.querySelector('[data-testid="tx-splits"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    await vi.waitFor(() => {
+      expect(document.querySelector('app-splits-dialog')).toBeTruthy();
+    });
+    http
+      .expectOne((request) => request.url === '/api/v1/owned/transactions/1/splits')
+      .flush([]);
+    fixture.detectChanges();
+
+    const dialog = document.querySelector('app-splits-dialog')!;
+    expect(normalize(dialog.textContent)).toContain('Ripartizioni');
+    expect(normalize(dialog.querySelector('[data-testid="splits-empty"]')!.textContent)).toContain(
+      'Nessuna ripartizione',
+    );
+  });
+});
+
+// --- Splits dialog ------------------------------------------------------------
+
+describe('SplitsDialogComponent', () => {
+  let http: HttpTestingController;
+
+  const TRANSACTION = tx({
+    id: 7,
+    date: '2026-03-01',
+    account_name: 'Test corrente',
+    amount: -50.25,
+  });
+  const SPLITS: TransactionSplit[] = [
+    {
+      id: 1,
+      transaction_id: 7,
+      category_id: 10,
+      category_name: 'Alimentari',
+      amount: -25.125,
+      memo: 'Prima parte',
+    },
+    { id: 2, transaction_id: 7, category_id: null, category_name: null, amount: -25.125, memo: null },
+  ];
+
+  function setup(closeSpy = vi.fn()) {
+    TestBed.configureTestingModule({
+      imports: [SplitsDialogComponent, HttpClientTestingModule],
+      providers: [
+        provideZonelessChangeDetection(),
+        {
+          provide: MAT_DIALOG_DATA,
+          useValue: { transaction: TRANSACTION, categories: CATEGORIES_FOR_DIALOG } satisfies SplitsDialogData,
+        },
+        { provide: MatDialogRef, useValue: { close: closeSpy } },
+      ],
+    });
+    http = TestBed.inject(HttpTestingController);
+    const fixture = TestBed.createComponent(SplitsDialogComponent);
+    http
+      .expectOne((request) => request.url === '/api/v1/owned/transactions/7/splits')
+      .flush(SPLITS);
+    fixture.detectChanges();
+    return { fixture, closeSpy };
+  }
+
+  afterEach(() => http.verify());
+
+  const CATEGORIES_FOR_DIALOG: OwnedCategory[] = [
+    { id: 10, name: 'Alimentari', source_id: 10, parent_id: null, level: 1, tax: false, transaction_count: 0 },
+  ];
+
+  it('lists the splits with names, memos and the split total', () => {
+    const { fixture } = setup();
+    const root = fixture.nativeElement as HTMLElement;
+
+    expect(root.querySelectorAll('[data-testid="split-row"]').length).toBe(2);
+    expect(normalize(root.textContent)).toContain('Alimentari');
+    expect(normalize(root.textContent)).toContain('Prima parte');
+    expect(normalize(root.querySelector('[data-testid="split-total"]')!.textContent)).toContain(
+      'Totale ripartito',
+    );
+    expect(normalize(root.textContent)).toContain('50,25');
+  });
+
+  it('adds a split with a comma-decimal amount and reloads the list', async () => {
+    const { fixture } = setup();
+    const root = fixture.nativeElement as HTMLElement;
+
+    const amount = root.querySelector<HTMLInputElement>('[data-testid="splits-add-amount"]')!;
+    amount.value = '25,5';
+    amount.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    root.querySelector<HTMLButtonElement>('[data-testid="splits-add"]')!.click();
+    fixture.detectChanges();
+
+    const added: TransactionSplit = {
+      id: 3,
+      transaction_id: 7,
+      category_id: null,
+      category_name: null,
+      amount: 25.5,
+      memo: null,
+    };
+    const post = http.expectOne((request) => request.method === 'POST');
+    expect(post.request.body).toEqual({ category_id: null, amount: 25.5, memo: null });
+    post.flush(added);
+
+    http
+      .expectOne((request) => request.url === '/api/v1/owned/transactions/7/splits')
+      .flush([...SPLITS, added]);
+    fixture.detectChanges();
+
+    expect(root.querySelectorAll('[data-testid="split-row"]').length).toBe(3);
+  });
+
+  it('rejects a non-numeric amount and shows the field error', () => {
+    const { fixture } = setup();
+    const root = fixture.nativeElement as HTMLElement;
+
+    const amount = root.querySelector<HTMLInputElement>('[data-testid="splits-add-amount"]')!;
+    amount.value = 'abc';
+    amount.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    root.querySelector<HTMLButtonElement>('[data-testid="splits-add"]')!.click();
+    fixture.detectChanges();
+
+    expect(normalize(root.querySelector('mat-error')?.textContent ?? '')).toContain(
+      'deve essere un numero',
+    );
+    // No POST was made — afterEach `http.verify()` would catch one.
+  });
+
+  it('removes a split through the confirmation dialog', async () => {
+    const { fixture } = setup();
+    const root = fixture.nativeElement as HTMLElement;
+
+    root.querySelector<HTMLButtonElement>('[data-testid="split-remove"]')!.click();
+    fixture.detectChanges();
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="confirm-dialog"]')).toBeTruthy();
+    });
+    const dialog = document.querySelector('[data-testid="confirm-dialog"]')!;
+    expect(normalize(dialog.textContent)).toContain('Rimuovere la ripartizione?');
+
+    (dialog.querySelector('[data-testid="confirm-accept"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => {
+      http
+        .expectOne(
+          (request) => request.method === 'DELETE' && request.url === '/api/v1/owned/splits/1',
+        )
+        .flush(null);
+    });
+    http
+      .expectOne((request) => request.url === '/api/v1/owned/transactions/7/splits')
+      .flush([SPLITS[1]]);
+    fixture.detectChanges();
+
+    expect(root.querySelectorAll('[data-testid="split-row"]').length).toBe(1);
+  });
+
+  it('closes through the dialog action button', () => {
+    const { fixture, closeSpy } = setup();
+    const root = fixture.nativeElement as HTMLElement;
+    root.querySelector<HTMLButtonElement>('[data-testid="splits-close"]')!.click();
+    expect(closeSpy).toHaveBeenCalled();
+  });
+});

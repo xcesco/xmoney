@@ -1,0 +1,262 @@
+<div class="categories-page">
+  <header class="page-header">
+    <div>
+      <h1>{{ settings.t('categories.title') }}</h1>
+      <p class="page-subtitle">{{ settings.t('categories.subtitle') }}</p>
+    </div>
+    <button mat-flat-button type="button" data-testid="categories-new" (click)="openCategoryDialog(null)">
+      <span class="material-symbols-outlined" aria-hidden="true">add</span>
+      {{ settings.t('categories.new') }}
+    </button>
+  </header>
+
+  <div class="toolbar">
+    <mat-form-field class="search-field" subscriptSizing="dynamic">
+      <mat-label>{{ settings.t('categories.searchPlaceholder') }}</mat-label>
+      <input
+        matInput
+        type="search"
+        [value]="search()"
+        (input)="search.set($any($event.target).value)"
+        data-testid="categories-search"
+      />
+    </mat-form-field>
+    <span class="toolbar__spacer"></span>
+    @if (search().trim().length === 0) {
+      <button mat-stroked-button type="button" data-testid="expand-all" (click)="expandAll()">
+        <span class="material-symbols-outlined" aria-hidden="true">unfold_more</span>
+        {{ settings.t('categories.expandAll') }}
+      </button>
+      <button mat-stroked-button type="button" data-testid="collapse-all" (click)="collapseAll()">
+        <span class="material-symbols-outlined" aria-hidden="true">unfold_less</span>
+        {{ settings.t('categories.collapseAll') }}
+      </button>
+    }
+  </div>
+
+  @if (loading()) {
+    <div class="state-block" data-testid="categories-loading">
+      <mat-progress-spinner mode="indeterminate" diameter="36" />
+    </div>
+  } @else if (errorMessage()) {
+    <mat-card class="error-card" data-testid="categories-error">
+      <mat-card-content>
+        <p class="error-card__title">{{ settings.t('common.error') }}</p>
+        <p class="error-card__detail">{{ errorMessage() }}</p>
+        <button mat-stroked-button type="button" (click)="load()">
+          {{ settings.t('common.retry') }}
+        </button>
+      </mat-card-content>
+    </mat-card>
+  } @else {
+    <!-- --- Category tree ------------------------------------------------ -->
+    @if (categories().length === 0) {
+      <xm-empty-state
+        icon="category"
+        [title]="settings.t('categories.empty.title')"
+      />
+    } @else if (rows().length === 0) {
+      <xm-empty-state icon="filter_alt" [title]="settings.t('categories.noResults')" />
+    } @else {
+      <table class="row-table" data-testid="category-table">
+        <tr class="head-row">
+          <th>{{ settings.t('categories.col.name') }}</th>
+          <th class="num">{{ settings.t('categories.col.transactions') }}</th>
+          <th class="actions-col"></th>
+        </tr>
+        @for (row of rows(); track row.category.id) {
+          <tr class="category-row" data-testid="category-row" [attr.data-id]="row.category.id">
+            <td>
+              <div class="name-cell">
+                @if (row.childCount > 0) {
+                  <button
+                    mat-icon-button
+                    type="button"
+                    class="name-cell__toggle"
+                    [attr.aria-expanded]="expanded().has(row.category.id)"
+                    [matTooltip]="
+                      expanded().has(row.category.id)
+                        ? settings.t('categories.collapseAll')
+                        : settings.t('categories.expandAll')
+                    "
+                    (click)="toggle(row.category.id)"
+                    data-testid="category-toggle"
+                  >
+                    <span class="material-symbols-outlined" aria-hidden="true">
+                      {{ expanded().has(row.category.id) ? 'expand_more' : 'chevron_right' }}
+                    </span>
+                  </button>
+                } @else {
+                  <span class="name-cell__gutter" aria-hidden="true"></span>
+                }
+                <span class="name-cell__indent" [style.width.px]="row.depth * 24"></span>
+                <xm-icon
+                  class="name-cell__icon"
+                  [icon]="'entity:category'"
+                  [size]="24"
+                  [chip]="true"
+                  [decorative]="true"
+                />
+                <span class="name-cell__body">
+                  <span class="name-cell__text">{{ row.category.name }}</span>
+                  @if (row.category.tax) {
+                    <xm-badge [label]="settings.t('categories.tax')" tone="info" />
+                  }
+                  @if (row.category.source_id === null) {
+                    <xm-badge [label]="settings.t('categories.source.xmoney')" tone="info" />
+                  }
+                  @if (row.childCount > 0) {
+                    <span class="child-count" [matTooltip]="settings.t('categories.childCount')">
+                      {{ row.childCount }}
+                    </span>
+                  }
+                </span>
+              </div>
+            </td>
+            <td class="num">{{ row.category.transaction_count }}</td>
+            <td class="actions">
+              <button
+                mat-icon-button
+                type="button"
+                [matTooltip]="settings.t('categories.edit')"
+                (click)="openCategoryDialog(row.category)"
+                data-testid="category-edit"
+              >
+                <span class="material-symbols-outlined" aria-hidden="true">edit</span>
+              </button>
+              <button
+                mat-icon-button
+                type="button"
+                [matTooltip]="settings.t('categories.delete')"
+                (click)="deleteCategory(row.category)"
+                data-testid="category-delete"
+              >
+                <span class="material-symbols-outlined" aria-hidden="true">delete</span>
+              </button>
+            </td>
+          </tr>
+        }
+      </table>
+    }
+
+    <!-- --- Payees ---------------------------------------------------------- -->
+    <section class="section" data-testid="payee-section">
+      <header class="section__header">
+        <xm-icon [icon]="'entity:payee'" [size]="24" [chip]="true" [decorative]="true" />
+        <h2>{{ settings.t('categories.payees.title') }}</h2>
+        <span class="toolbar__spacer"></span>
+        <mat-checkbox
+          [checked]="showHiddenPayees()"
+          (change)="showHiddenPayees.set($event.checked)"
+          data-testid="show-hidden-payees"
+        >
+          {{ settings.t('categories.payees.showHidden') }}
+        </mat-checkbox>
+        <button
+          mat-flat-button
+          type="button"
+          data-testid="payee-new"
+          (click)="openPayeeDialog(null)"
+        >
+          <span class="material-symbols-outlined" aria-hidden="true">add</span>
+          {{ settings.t('categories.payees.new') }}
+        </button>
+      </header>
+
+      @if (payees().length === 0) {
+        <xm-empty-state icon="person" [title]="settings.t('categories.payees.empty.title')" />
+      } @else if (visiblePayees().length === 0) {
+        <xm-empty-state
+          icon="filter_alt"
+          [title]="settings.t('categories.payees.noResults')"
+        />
+      } @else {
+        <table class="row-table" data-testid="payee-table">
+          <tr class="head-row">
+            <th>{{ settings.t('categories.col.name') }}</th>
+            <th class="num">{{ settings.t('categories.col.transactions') }}</th>
+            <th class="actions-col"></th>
+          </tr>
+          @for (payee of visiblePayees(); track payee.id) {
+            <tr class="category-row" data-testid="payee-row" [attr.data-id]="payee.id">
+              <td>
+                <div class="name-cell">
+                  <span class="name-cell__gutter" aria-hidden="true"></span>
+                  <span class="name-cell__indent"></span>
+                  <xm-icon
+                    class="name-cell__icon"
+                    [icon]="'entity:payee'"
+                    [size]="24"
+                    [chip]="true"
+                    [decorative]="true"
+                  />
+                  <span class="name-cell__body">
+                    <span class="name-cell__text">{{ payee.name }}</span>
+                    @if (payee.hidden) {
+                      <xm-badge [label]="settings.t('categories.payees.hidden')" tone="neutral" />
+                    }
+                    @if (payee.source_id === null) {
+                      <xm-badge [label]="settings.t('categories.source.xmoney')" tone="info" />
+                    }
+                  </span>
+                </div>
+              </td>
+              <td class="num">{{ payee.transaction_count }}</td>
+              <td class="actions">
+                <button
+                  mat-icon-button
+                  type="button"
+                  [matTooltip]="settings.t('categories.payees.edit')"
+                  (click)="openPayeeDialog(payee)"
+                  data-testid="payee-edit"
+                >
+                  <span class="material-symbols-outlined" aria-hidden="true">edit</span>
+                </button>
+                <button
+                  mat-icon-button
+                  type="button"
+                  [matTooltip]="settings.t('categories.payees.delete')"
+                  (click)="deletePayee(payee)"
+                  data-testid="payee-delete"
+                >
+                  <span class="material-symbols-outlined" aria-hidden="true">delete</span>
+                </button>
+              </td>
+            </tr>
+          }
+        </table>
+      }
+    </section>
+
+    <!-- --- SIC mappings (read-only) ---------------------------------------- -->
+    <section class="section" data-testid="sic-section">
+      <header class="section__header">
+        <xm-icon [icon]="'entity:tag'" [size]="24" [chip]="true" [decorative]="true" />
+        <h2>{{ settings.t('categories.sic.title') }}</h2>
+        <xm-badge
+          [label]="sicMappings().length.toString()"
+          [matTooltip]="settings.t('categories.sic.count')"
+        />
+      </header>
+      <p class="section__subtitle">{{ settings.t('categories.sic.subtitle') }}</p>
+      @if (sicMappings().length === 0) {
+        <xm-empty-state icon="sell" [title]="settings.t('categories.sic.title')" />
+      } @else {
+        <div class="sic-scroll">
+          <table class="row-table" data-testid="sic-table">
+            <tr class="head-row">
+              <th>{{ settings.t('categories.sic.code') }}</th>
+              <th>{{ settings.t('categories.sic.category') }}</th>
+            </tr>
+            @for (mapping of sicMappings(); track mapping.sic) {
+              <tr class="category-row" data-testid="sic-row">
+                <td class="num">{{ mapping.sic }}</td>
+                <td>{{ mapping.category_name }}</td>
+              </tr>
+            }
+          </table>
+        </div>
+      }
+    </section>
+  }
+</div>

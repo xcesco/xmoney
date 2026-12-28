@@ -1,0 +1,107 @@
+<h2 mat-dialog-title data-testid="recurrence-dialog-title">{{ title() }}</h2>
+<mat-dialog-content>
+  <form class="recurrence-form">
+    @if (prefilled()) {
+      <p class="prefill-hint" data-testid="recurrence-dialog-prefill">
+        {{ settings.t('schedule.prefilled') }}
+      </p>
+    }
+
+    <mat-form-field>
+      <mat-label>{{ settings.t('schedule.dialog.account') }}</mat-label>
+      <mat-select [formControl]="accountId" data-testid="dialog-account">
+        @for (account of data.accounts; track account.id) {
+          <mat-option [value]="account.id">{{ account.name }}</mat-option>
+        }
+      </mat-select>
+      @if (accountId.invalid && accountId.touched) {
+        <mat-error data-testid="dialog-account-error">
+          {{ settings.t('schedule.dialog.accountError') }}
+        </mat-error>
+      }
+    </mat-form-field>
+
+    <mat-form-field>
+      <mat-label>{{ settings.t('schedule.dialog.category') }}</mat-label>
+      <mat-select [formControl]="categoryId" data-testid="dialog-category">
+        <mat-option [value]="null">{{ settings.t('schedule.dialog.categoryNone') }}</mat-option>
+        @for (category of data.categories; track category.id) {
+          <mat-option [value]="category.id">{{ category.name }}</mat-option>
+        }
+      </mat-select>
+    </mat-form-field>
+
+    <mat-form-field>
+      <mat-label>{{ settings.t('schedule.dialog.payee') }}</mat-label>
+      <mat-select [formControl]="payeeId" data-testid="dialog-payee">
+        <mat-option [value]="null">{{ settings.t('schedule.dialog.payeeNone') }}</mat-option>
+        @for (payee of data.payees; track payee.id) {
+          <mat-option [value]="payee.id">{{ payee.name }}</mat-option>
+        }
+      </mat-select>
+    </mat-form-field>
+
+    <mat-form-field>
+      <mat-label>{{ settings.t('schedule.dialog.amount') }}</mat-label>
+      <input
+        matInput
+        type="number"
+        step="0.01"
+        [formControl]="amount"
+        data-testid="dialog-amount"
+      />
+      @if (amount.invalid && amount.touched) {
+        <mat-error data-testid="dialog-amount-error">
+          {{ settings.t('schedule.dialog.amountError') }}
+        </mat-error>
+      }
+    </mat-form-field>
+
+    <mat-form-field>
+      <mat-label>{{ settings.t('schedule.dialog.vat') }}</mat-label>
+      <input matInput type="number" step="0.01" [formControl]="vat" data-testid="dialog-vat" />
+    </mat-form-field>
+
+    <mat-form-field>
+      <mat-label>{{ settings.t('schedule.dialog.memo') }}</mat-label>
+      <input matInput [formControl]="memo" data-testid="dialog-memo" />
+    </mat-form-field>
+
+    <mat-form-field>
+      <mat-label>{{ settings.t('schedule.dialog.frequency') }}</mat-label>
+      <mat-select [formControl]="frequency" data-testid="dialog-frequency">
+        @for (f of frequencies; track f) {
+          <mat-option [value]="f">{{ frequencyLabel(f) }}</mat-option>
+        }
+      </mat-select>
+    </mat-form-field>
+
+    <mat-form-field>
+      <mat-label>{{ settings.t('schedule.dialog.startDate') }}</mat-label>
+      <input matInput type="date" [formControl]="startDate" data-testid="dialog-start-date" />
+      @if (startDate.invalid && startDate.touched) {
+        <mat-error data-testid="dialog-start-date-error">
+          {{ settings.t('schedule.dialog.startDateError') }}
+        </mat-error>
+      }
+    </mat-form-field>
+
+    <mat-form-field>
+      <mat-label>{{ settings.t('schedule.dialog.endDate') }}</mat-label>
+      <input matInput type="date" [formControl]="endDate" data-testid="dialog-end-date" />
+      @if (endDate.touched && endDate.value && startDate.value && endDate.value < startDate.value) {
+        <mat-error data-testid="dialog-end-date-error">
+          {{ settings.t('schedule.dialog.endDateError') }}
+        </mat-error>
+      }
+    </mat-form-field>
+  </form>
+</mat-dialog-content>
+<mat-dialog-actions align="end">
+  <button mat-button type="button" (click)="cancel()" data-testid="dialog-cancel">
+    {{ settings.t('common.cancel') }}
+  </button>
+  <button mat-flat-button type="button" (click)="save()" data-testid="dialog-save">
+    {{ settings.t('schedule.dialog.save') }}
+  </button>
+</mat-dialog-actions>

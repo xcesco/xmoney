@@ -1,0 +1,268 @@
+<section class="page" data-testid="explorer-page">
+  <header class="page-header">
+    <h1>{{ settings.t('explorer.title') }}</h1>
+    <p>{{ settings.t('explorer.subtitle') }}</p>
+  </header>
+
+  <div class="explorer-layout">
+    <!-- Table list pane -->
+    <aside class="table-pane" [attr.aria-label]="settings.t('explorer.tableList')">
+      <input
+        type="search"
+        class="table-search"
+        data-testid="table-search"
+        [value]="filter()"
+        (input)="onFilter($event)"
+        [placeholder]="settings.t('explorer.searchPlaceholder')"
+        [attr.aria-label]="settings.t('common.search')"
+      />
+
+      @if (tablesLoading()) {
+        <div class="pane-loading">
+          <mat-progress-spinner mode="indeterminate" diameter="32" />
+        </div>
+      } @else if (tablesError(); as err) {
+        <p class="pane-error">
+          {{ settings.t('common.error') }}: {{ err }}
+          <button mat-stroked-button type="button" (click)="loadTables()">
+            {{ settings.t('common.retry') }}
+          </button>
+        </p>
+      } @else {
+        <ul class="table-list" data-testid="table-list">
+          @for (table of filteredTables(); track table.name) {
+            <li>
+              <button
+                type="button"
+                class="table-item"
+                data-testid="table-item"
+                [class.selected]="selected()?.name === table.name"
+                (click)="select(table)"
+              >
+                <span class="item-name">{{ table.name }}</span>
+                <span class="item-kind">{{ table.kind }}</span>
+                <span class="item-count">
+                  {{ table.row_count ?? '—' }} {{ settings.t('common.rows') }}
+                </span>
+              </button>
+            </li>
+          } @empty {
+            <li class="empty">{{ settings.t('explorer.noResults') }}</li>
+          }
+        </ul>
+      }
+    </aside>
+
+    <!-- Detail pane -->
+    <div class="detail-pane">
+      @if (!selected()) {
+        <p class="hint">{{ settings.t('common.selectTable') }}</p>
+      }
+
+      @if (selected(); as table) {
+        <section class="detail" data-testid="table-detail">
+          <header class="detail-header">
+            <div>
+              <h2>{{ table.name }}</h2>
+              <p class="detail-meta">
+                {{ table.kind }} ·
+                {{ table.row_count ?? '—' }} {{ settings.t('common.rows') }} ·
+                {{ table.column_count }} {{ settings.t('common.columns') }}
+              </p>
+              <p class="detail-description">
+                {{ table.description ?? settings.t('common.noDescription') }}
+              </p>
+            </div>
+            <button mat-stroked-button type="button" (click)="clearSelection()">
+              {{ settings.t('common.cancel') }}
+            </button>
+          </header>
+
+          <!-- Schema -->
+          @if (schemaLoading()) {
+            <div class="pane-loading">
+              <mat-progress-spinner mode="indeterminate" diameter="32" />
+            </div>
+          } @else if (schema(); as schemaValue) {
+            <h3>{{ settings.t('common.schema') }}</h3>
+            <table class="schema-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Name</th>
+                  <th>Type</th>
+                  <th>NULL</th>
+                  <th>Default</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (column of schemaValue.columns; track column.name) {
+                  <tr data-testid="column-row">
+                    <td>{{ $index + 1 }}</td>
+                    <td>
+                      {{ column.name }}
+                      @if (column.is_primary_key) {
+                        <span class="status-chip ok" [title]="settings.t('common.primaryKey')">
+                          PK{{ column.primary_key_position ?? '' }}
+                        </span>
+                      }
+                    </td>
+                    <td>{{ column.data_type ?? '' }}</td>
+                    <td>{{ column.not_null ? 'NOT NULL' : '' }}</td>
+                    <td>{{ column.default_value ?? '' }}</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+
+            @if (schemaValue.foreign_keys.length > 0) {
+              <h4>{{ settings.t('explorer.declaredFk') }}</h4>
+              <ul class="rel-list">
+                @for (fk of schemaValue.foreign_keys; track $index) {
+                  <li>
+                    {{ fk.from_columns.join(', ') }} → {{ fk.to_table }}({{ fk.to_columns.join(', ') }})
+                  </li>
+                }
+              </ul>
+            }
+
+            @if (schemaValue.indexes.length > 0) {
+              <h4>{{ settings.t('common.index') }}</h4>
+              <ul class="rel-list">
+                @for (index of schemaValue.indexes; track $index) {
+                  <li>
+                    {{ index.name ?? '(auto)' }} ({{ index.columns.join(', ') }})
+                    @if (index.unique) { <span class="status-chip">UNIQUE</span> }
+                  </li>
+                }
+              </ul>
+            }
+
+            @if (schemaValue.create_sql) {
+              <h4>{{ settings.t('explorer.createSql') }}</h4>
+              <pre class="create-sql">{{ schemaValue.create_sql }}</pre>
+            }
+          }
+
+          <!-- Relationships -->
+          <h4>{{ settings.t('common.relationships') }}</h4>
+          @if (relationshipsLoading()) {
+            <div class="pane-loading">
+              <mat-progress-spinner mode="indeterminate" diameter="28" />
+            </div>
+          } @else {
+            <ul class="rel-list" data-testid="relationship-list">
+              @for (rel of selectedRelationships(); track rel.from_table + rel.from_column + rel.to_table) {
+                <li>
+                  <span
+                    class="status-chip"
+                    [class.ok]="rel.kind === 'verified'"
+                    [class.warn]="rel.kind === 'hypothesized'"
+                  >
+                    {{ rel.kind === 'verified' ? settings.t('common.verified') : settings.t('common.hypothesized') }}
+                  </span>
+                  {{ rel.from_table }}.{{ rel.from_column }} → {{ rel.to_table }}.{{ rel.to_column }}
+                  @if (rel.note) {
+                    <em class="rel-note"> — {{ rel.note }}</em>
+                  }
+                </li>
+              } @empty {
+                <li class="empty">—</li>
+              }
+            </ul>
+          }
+
+          <!-- Records -->
+          <div class="records-header">
+            <h3>{{ settings.t('explorer.recordsOf') }} {{ table.name }}</h3>
+            <p>
+              <span data-testid="records-total">{{ records()?.total ?? 0 }}</span>
+              {{ settings.t('common.rows') }}
+            </p>
+          </div>
+
+          @if (recordsLoading()) {
+            <div class="pane-loading">
+              <mat-progress-spinner mode="indeterminate" diameter="32" />
+            </div>
+          } @else if (recordsError(); as err) {
+            <p class="pane-error">
+              {{ settings.t('common.error') }}: {{ err }}
+              <button mat-stroked-button type="button" (click)="loadRecords()">
+                {{ settings.t('common.retry') }}
+              </button>
+            </p>
+          } @else if (records(); as page) {
+            <nav class="pagination" [attr.aria-label]="settings.t('common.page')">
+              <button
+                mat-stroked-button
+                type="button"
+                data-testid="records-prev"
+                [disabled]="page.offset <= 0"
+                (click)="previousPage()"
+              >
+                {{ settings.t('common.previous') }}
+              </button>
+              <span class="page-indicator" data-testid="records-page-indicator">
+                {{ settings.t('common.page') }} {{ currentPage() }}
+                {{ settings.t('common.of') }} {{ pageCount() }}
+              </span>
+              <button
+                mat-stroked-button
+                type="button"
+                data-testid="records-next"
+                [disabled]="page.offset + page.limit >= page.total"
+                (click)="nextPage()"
+              >
+                {{ settings.t('common.next') }}
+              </button>
+            </nav>
+
+            <div class="records-scroll">
+              <table class="records-table" data-testid="records-table">
+                <thead>
+                  <tr>
+                    @for (column of page.columns; track column) {
+                      <th>
+                        {{ column }}
+                        <button
+                          type="button"
+                          class="sort-button"
+                          data-testid="column-sort-button"
+                          (click)="sortBy(column)"
+                          [attr.aria-label]="
+                            orderBy() === column
+                              ? orderDesc()
+                                ? settings.t('common.sortDesc')
+                                : settings.t('common.sortAsc')
+                              : settings.t('common.sortAsc')
+                          "
+                          [attr.aria-pressed]="orderBy() === column"
+                        >
+                          {{ orderBy() === column ? (orderDesc() ? '▼' : '▲') : '↕' }}
+                        </button>
+                      </th>
+                    }
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (record of page.records; track $index) {
+                    <tr>
+                      @for (column of page.columns; track column) {
+                        <td>{{ formatCell(record[column]) }}</td>
+                      }
+                    </tr>
+                  } @empty {
+                    <tr>
+                      <td [attr.colspan]="page.columns.length">—</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          }
+        </section>
+      }
+    </div>
+  </div>
+</section>

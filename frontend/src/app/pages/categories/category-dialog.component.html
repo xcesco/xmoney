@@ -1,0 +1,39 @@
+<h2 mat-dialog-title data-testid="category-dialog-title">{{ title() }}</h2>
+<mat-dialog-content>
+  <form class="category-form">
+    <mat-form-field>
+      <mat-label>{{ settings.t('categories.dialog.name') }}</mat-label>
+      <input matInput [formControl]="name" data-testid="dialog-name" required />
+      @if (name.invalid && name.touched) {
+        <mat-error data-testid="dialog-name-error">
+          {{ settings.t('categories.dialog.nameError') }}
+        </mat-error>
+      }
+    </mat-form-field>
+
+    <mat-form-field>
+      <mat-label>{{ settings.t('categories.dialog.parent') }}</mat-label>
+      <mat-select [formControl]="parentId" data-testid="dialog-parent">
+        <mat-option [value]="null">{{ settings.t('categories.dialog.parentNone') }}</mat-option>
+        @for (category of parentOptions(); track category.id) {
+          <mat-option [value]="category.id">
+            <xm-icon [icon]="'entity:category'" [size]="16" [decorative]="true" />
+            {{ indentFor(category) }}{{ category.name }}
+          </mat-option>
+        }
+      </mat-select>
+    </mat-form-field>
+
+    <mat-checkbox [formControl]="tax" data-testid="dialog-tax">
+      {{ settings.t('categories.dialog.tax') }}
+    </mat-checkbox>
+  </form>
+</mat-dialog-content>
+<mat-dialog-actions align="end">
+  <button mat-button type="button" (click)="cancel()" data-testid="dialog-cancel">
+    {{ settings.t('common.cancel') }}
+  </button>
+  <button mat-flat-button type="button" (click)="save()" data-testid="dialog-save">
+    {{ settings.t('categories.dialog.save') }}
+  </button>
+</mat-dialog-actions>

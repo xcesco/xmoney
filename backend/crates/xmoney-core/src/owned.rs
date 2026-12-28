@@ -1,0 +1,1655 @@
+//! The XMoney-owned database contract (Task 003).
+//!
+//! The Microsoft Money export stays **immutable**: a second SQLite file,
+//! owned by XMoney, is the writable target of the future ETL (Task 004).
+//! Its schema mirrors [`crate::domain`] but adds what the source lacks:
+//! declared foreign keys, `UNIQUE` source ids (provenance), minor-unit
+//! amounts, and versioned migrations recorded in `schema_migrations`.
+//!
+//! This module holds the *contract* — the snapshot models and the port.
+//! The SQL lives in `xmoney-persistence` (`owned.rs` + `migrations/`).
+//!
+//! Design reference: `docs/database/xmoney-schema.md` and ADR-013.
+
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use crate::domain::Amount;
+use crate::repository::{normalise_date, PageQuery};
+use crate::{Error, Result};
+
+/// One applied schema migration.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct OwnedMigrationInfo {
+    /// Monotonically increasing migration version.
+    pub version: i64,
+    /// Stable migration name (e.g. `0001_init`).
+    pub name: String,
+    /// UTC timestamp (`YYYY-MM-DDTHH:MM:SS.sssZ`) recorded when applied.
+    pub applied_at: String,
+}
+
+/// Row count of one table in the owned database.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct OwnedTableInfo {
+    /// Table name (never a `sqlite_*` internal table).
+    pub name: String,
+    /// Number of rows currently stored.
+    pub rows: i64,
+}
+
+/// Snapshot of the XMoney-owned database: schema version, migration
+/// history and per-table row counts. Contains **no financial data** —
+/// counts and metadata only.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct OwnedInfo {
+    /// Highest applied migration version (`0` while the database is empty).
+    pub schema_version: i64,
+    /// Every applied migration, oldest first.
+    pub migrations: Vec<OwnedMigrationInfo>,
+    /// Every user table with its row count.
+    pub tables: Vec<OwnedTableInfo>,
+}
+
+/// The kind of an account (Task 006). XMoney's own classification: the
+/// source `ACCT.at` enum is degenerate (63×0, 1×2, 3×5) and uninterpreted
+/// in the dictionary, so the ETL seeds the kind from it best-effort and
+/// the user may change it afterwards (the field lives in the owned
+/// database, not in the immutable source).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AccountKind {
+    /// Bank / deposit account (seeds from Money `at = 0`).
+    Bank,
+    /// Cash account (seeds from Money `at = 2`).
+    Cash,
+    /// Credit card / loan.
+    Credit,
+    /// Investment / securities account (seeds from Money `at = 5`).
+    Investment,
+    /// Anything else the user chooses.
+    Other,
+}
+
+impl AccountKind {
+    /// Maps the source `ACCT.at` enum onto the XMoney kind. Evidence from
+    /// the real export: the three `at = 5` accounts are securities
+    /// accounts ("…TITOLI"), the single `at = 2` is cash ("…cassa…"),
+    /// everything else is a bank/deposit account; unknown values stay
+    /// honest as `Other`.
+    pub fn from_money_at(at: i64) -> Self {
+        match at {
+            0 => Self::Bank,
+            2 => Self::Cash,
+            5 => Self::Investment,
+            _ => Self::Other,
+        }
+    }
+
+    /// The stable wire/storage spelling (`bank`, `cash`, …).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Bank => "bank",
+            Self::Cash => "cash",
+            Self::Credit => "credit",
+            Self::Investment => "investment",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// The managed fields of an account: create (`POST`) and full replace
+/// (`PATCH`) share one body, so the UI form always submits all four.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct AccountInput {
+    /// Display name (non-empty after trimming).
+    pub name: String,
+    /// Currency as a **source handle** (`CRNC.hcrnc`, the same identity
+    /// the domain models and the ETL use), resolved to the owned
+    /// `currencies.id` on write; `None` = no currency. Unknown handles
+    /// are rejected (`invalid_parameter`).
+    pub currency_id: Option<i64>,
+    /// Account kind.
+    pub account_kind: AccountKind,
+    /// Financial institution name (seeded from `FI.szFull`, editable).
+    pub institution: Option<String>,
+    /// The account's icon id (Task 016 follow-up): a bank-registry id
+    /// (the picker's vocabulary) or an entity-catalogue id; `None` =
+    /// the UI falls back to the kind's pictogram. The backend stores
+    /// the string verbatim — the catalogues live in the frontend.
+    /// `serde(default)`: clients that predate the feature keep
+    /// working.
+    #[serde(default)]
+    pub icon_id: Option<String>,
+    /// Hex colour of the pictogram (`#RRGGBB`); `None` = the UI uses
+    /// the catalogue's suggested colour.
+    #[serde(default)]
+    pub icon_color: Option<String>,
+}
+
+/// An account as stored in the owned database, with its computed balance
+/// (Task 006): the writable counterpart of [`crate::domain::Account`].
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct OwnedAccount {
+    /// Owned-database handle.
+    pub id: i64,
+    /// `ACCT.hacct` provenance; `None` = created inside XMoney.
+    pub source_id: Option<i64>,
+    /// Display name.
+    pub name: String,
+    /// Currency **source handle** (`CRNC.hcrnc`), when set — the same
+    /// identity [`AccountInput::currency_id`] takes, so a read → edit
+    /// round trip needs no translation.
+    pub currency_id: Option<i64>,
+    /// ISO code of the currency, denormalised for the UI (never invented:
+    /// `None` when the account has no currency).
+    pub currency_iso: Option<String>,
+    /// Account kind.
+    pub account_kind: AccountKind,
+    /// Financial institution name, when set.
+    pub institution: Option<String>,
+    /// The account's icon id (bank-registry or entity-catalogue);
+    /// `None` = fall back to the kind's pictogram.
+    pub icon_id: Option<String>,
+    /// Hex colour of the pictogram (`#RRGGBB`); `None` = the
+    /// catalogue's suggested colour.
+    pub icon_color: Option<String>,
+    /// Whether the account is closed (non-destructive: the row stays).
+    pub closed: bool,
+    /// ISO date of the close (`YYYY-MM-DD`), when closed.
+    pub closed_on: Option<String>,
+    /// Balance = SUM of the account's owned transactions; computed on
+    /// read, never stored (same invariant as the domain `Account`).
+    pub balance: Amount,
+    /// Number of transactions the balance sums over.
+    pub transactions: i64,
+}
+
+/// The clearing status of a transaction (Task 007). XMoney's own
+/// classification: the source has no status column, so every migrated
+/// transaction starts `Uncleared` and the user advances it in the
+/// register. The owned `transactions.status` CHECK confines the column
+/// to these three spellings.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TransactionStatus {
+    /// Not yet confirmed against the account statement (the ETL default).
+    Uncleared,
+    /// Confirmed against the statement by the user.
+    Cleared,
+    /// Confirmed *and* reconciled. (The reconciliation *session* itself
+    /// is a later feature — the status is its stepping stone.)
+    Reconciled,
+}
+
+impl TransactionStatus {
+    /// The stable wire/storage spelling (`uncleared`, …).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Uncleared => "uncleared",
+            Self::Cleared => "cleared",
+            Self::Reconciled => "reconciled",
+        }
+    }
+
+    /// Parses a wire spelling case-insensitively; `None` when unknown.
+    pub fn from_wire(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "uncleared" => Some(Self::Uncleared),
+            "cleared" => Some(Self::Cleared),
+            "reconciled" => Some(Self::Reconciled),
+            _ => None,
+        }
+    }
+}
+
+/// A transaction's counterpart leg when it belongs to a transfer pair
+/// (`transfers`, populated from the pair-clean `TRN_XFER`): the other
+/// transaction of the pair and its account name. A transaction that is
+/// a leg of several pairs reports one counterpart (the from-leg wins).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct OwnedTransferLink {
+    /// Handle of the counterpart transaction.
+    pub transaction_id: i64,
+    /// Name of the counterpart's account.
+    pub account_name: String,
+}
+
+/// A transaction as stored in the owned database (Task 007): the writable
+/// register row, with names resolved and the clearing status. The
+/// writable counterpart of [`crate::domain::Transaction`].
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct OwnedTransaction {
+    /// Owned-database handle.
+    pub id: i64,
+    /// `TRN.htrn` provenance; `None` = created inside XMoney
+    /// (recording a recurrence occurrence, Task 010).
+    pub source_id: Option<i64>,
+    /// Account handle (owned `accounts.id`).
+    pub account_id: i64,
+    /// Account name (denormalised for the UI).
+    pub account_name: String,
+    /// ISO code of the account currency, for formatting (never invented:
+    /// `None` when the account has no currency).
+    pub currency_iso: Option<String>,
+    /// Category handle (owned `categories.id`), when set.
+    pub category_id: Option<i64>,
+    /// Category name, when set.
+    pub category_name: Option<String>,
+    /// Payee handle (owned `payees.id`), when set.
+    pub payee_id: Option<i64>,
+    /// Payee name, when set.
+    pub payee_name: Option<String>,
+    /// ISO date `YYYY-MM-DD`; `None` for the sentinel-date row.
+    pub date: Option<String>,
+    /// Amount in the account currency (currency units on the wire).
+    pub amount: Amount,
+    /// VAT portion, when present.
+    pub vat: Option<Amount>,
+    /// Free-text memo.
+    pub memo: Option<String>,
+    /// Clearing status (XMoney's own; the ETL seeds `uncleared`).
+    pub status: TransactionStatus,
+    /// The counterpart leg, when the transaction is part of a transfer.
+    pub transfer: Option<OwnedTransferLink>,
+}
+
+/// One page of owned transactions (newest first, NULL dates last).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct OwnedTransactionPage {
+    /// Transactions for this page.
+    pub transactions: Vec<OwnedTransaction>,
+    /// Total rows matching the filter (ignores pagination).
+    pub total: u64,
+    /// Page size applied.
+    pub limit: u32,
+    /// Offset applied.
+    pub offset: u64,
+}
+
+/// Normalised, validated filters for the owned-transactions register
+/// (Task 007). Every id filter is an **owned-database** handle; dates are
+/// ISO `YYYY-MM-DD` text (an empty filter is absent; a reversed range is
+/// rejected); `memo` is a case-insensitive substring match. A row with
+/// `date IS NULL` matches only when no date filter is given (the range
+/// comparison is textual).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnedTransactionQuery {
+    /// Restrict to one account (owned `accounts.id`).
+    pub account: Option<i64>,
+    /// Restrict to one category (owned `categories.id`).
+    pub category: Option<i64>,
+    /// Restrict to one payee (owned `payees.id`).
+    pub payee: Option<i64>,
+    /// Restrict to one clearing status.
+    pub status: Option<TransactionStatus>,
+    /// Case-insensitive substring of the memo.
+    pub memo: Option<String>,
+    /// Inclusive start date.
+    pub from: Option<String>,
+    /// Inclusive end date.
+    pub to: Option<String>,
+    /// Page size (between 1 and `MAX_LIMIT`).
+    pub limit: u32,
+    /// Rows to skip.
+    pub offset: u64,
+}
+
+impl OwnedTransactionQuery {
+    /// Builds a query from raw client parameters, validating every filter.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        account: Option<i64>,
+        category: Option<i64>,
+        payee: Option<i64>,
+        status: Option<String>,
+        memo: Option<String>,
+        from: Option<String>,
+        to: Option<String>,
+        limit: Option<u32>,
+        offset: Option<u64>,
+    ) -> Result<Self> {
+        let page = PageQuery::new(limit, offset)?;
+        let status = match status {
+            None => None,
+            Some(raw) => Some(TransactionStatus::from_wire(&raw).ok_or_else(|| {
+                Error::InvalidParameter(format!(
+                    "status must be one of uncleared/cleared/reconciled (got '{raw}')"
+                ))
+            })?),
+        };
+        let memo = memo.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let from = normalise_date(from, "from")?;
+        let to = normalise_date(to, "to")?;
+        if let (Some(f), Some(t)) = (from.as_deref(), to.as_deref()) {
+            if f > t {
+                return Err(Error::InvalidParameter(format!(
+                    "'from' ({f}) must be <= 'to' ({t})"
+                )));
+            }
+        }
+        Ok(Self {
+            account,
+            category,
+            payee,
+            status,
+            memo,
+            from,
+            to,
+            limit: page.limit,
+            offset: page.offset,
+        })
+    }
+}
+
+/// A category as stored in the owned database (Task 007 read model,
+/// extended by Task 008): the register's filter dropdowns and the
+/// categories page address **owned** handles, never the source ones.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct OwnedCategory {
+    /// Owned-database handle.
+    pub id: i64,
+    /// `CAT.hcat` provenance; `None` = created inside XMoney.
+    pub source_id: Option<i64>,
+    /// Display name (`CAT.szFull`).
+    pub name: String,
+    /// Parent category handle, when set.
+    pub parent_id: Option<i64>,
+    /// Hierarchy level, when known.
+    pub level: Option<i64>,
+    /// Whether the category is tax-related.
+    pub tax: bool,
+    /// How many transactions reference the category (the delete policy:
+    /// a referenced category is `in use`, 409).
+    pub transaction_count: i64,
+}
+
+/// The input of a category create/update (Task 008): the name is
+/// trimmed and must be non-empty; `parent_id` is an **owned** handle
+/// (unknown handles are rejected, a move into the subtree is a cycle).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct CategoryInput {
+    /// Display name (non-empty after trimming).
+    pub name: String,
+    /// Parent category handle (owned `categories.id`); `None` = top level.
+    pub parent_id: Option<i64>,
+    /// Whether the category is tax-related.
+    pub tax: bool,
+}
+
+/// A payee as stored in the owned database (Task 007 read model,
+/// extended by Task 008).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct OwnedPayee {
+    /// Owned-database handle.
+    pub id: i64,
+    /// `PAY.hpay` provenance; `None` = created inside XMoney.
+    pub source_id: Option<i64>,
+    /// Display name (`PAY.szFull`).
+    pub name: String,
+    /// Whether the payee is hidden from the pick lists (`PAY.fHidden`).
+    pub hidden: bool,
+    /// How many transactions reference the payee (the delete policy:
+    /// a referenced payee is `in use`, 409).
+    pub transaction_count: i64,
+}
+
+/// The input of a payee create/update (Task 008): the name is trimmed
+/// and must be non-empty.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct PayeeInput {
+    /// Display name (non-empty after trimming).
+    pub name: String,
+    /// Whether the payee is hidden from the pick lists.
+    pub hidden: bool,
+}
+
+/// A SIC code mapped to a category (Task 008): the source's `SIC`
+/// table (127 rows, every `hcat` resolvable). Read-only in the UI —
+/// the ETL re-syncs it from the source on every run.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct SicMapping {
+    /// The SIC code (`SIC.sic`).
+    pub sic: i64,
+    /// The mapped category's owned handle.
+    pub category_id: i64,
+    /// The mapped category's name (denormalised for the UI).
+    pub category_name: String,
+}
+
+/// One year of the owned ledger's annual report (Task 009) — the same
+/// aggregation `v_RENDCONTO_ANNUALE` computes on the source: NULL
+/// dates, transfer legs and `Trasf.%` categories excluded.
+///
+/// Sign convention (Money's view semantics): `income` ≥ 0, `expenses`
+/// ≤ 0 (the sum of the negative amounts), `net = income + expenses`.
+/// The figures are **unconverted sums across accounts and currencies**
+/// — exactly what the source view does; no FX policy is invented.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct AnnualReport {
+    /// The year (`strftime('%Y', t.date)`).
+    pub year: i32,
+    /// Number of transactions counted (the view's `n_operazioni`).
+    pub operations: i64,
+    /// Sum of the positive amounts (the view's `entrate`).
+    pub income: f64,
+    /// Sum of the negative amounts (the view's `uscite`; ≤ 0).
+    pub expenses: f64,
+    /// `income + expenses` (the view's `netto`).
+    pub net: f64,
+}
+
+/// A split of a transaction (Task 007): XMoney's own feature — the
+/// source `TRN_SPLIT` is empty (0 rows), so splits are created inside
+/// XMoney and never migrated.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct TransactionSplit {
+    /// Owned-database handle.
+    pub id: i64,
+    /// The transaction being split.
+    pub transaction_id: i64,
+    /// Category handle (owned `categories.id`), when set.
+    pub category_id: Option<i64>,
+    /// Category name, when set.
+    pub category_name: Option<String>,
+    /// Split amount (currency units on the wire).
+    pub amount: Amount,
+    /// Free-text memo, when set.
+    pub memo: Option<String>,
+}
+
+/// The input of a new split: category (owned handle, validated), amount
+/// and an optional memo.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct SplitInput {
+    /// Category handle (owned `categories.id`); unknown handles are
+    /// rejected (`invalid_parameter`).
+    pub category_id: Option<i64>,
+    /// Split amount (currency units).
+    pub amount: Amount,
+    /// Free-text memo.
+    pub memo: Option<String>,
+}
+
+/// The repetition frequency of a recurrence rule (Task 010). Money's
+/// own `TRN.frq` enum is collapsed to the three values the source
+/// actually carries (3/4/5); the storage spelling is the wire spelling.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum RecurrenceFrequency {
+    /// `TRN.frq = 3` — every month.
+    Monthly,
+    /// `TRN.frq = 4` — every three months.
+    Quarterly,
+    /// `TRN.frq = 5` — every twelve months.
+    Yearly,
+}
+
+impl RecurrenceFrequency {
+    /// The stable wire/storage spelling (`monthly`, …).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Monthly => "monthly",
+            Self::Quarterly => "quarterly",
+            Self::Yearly => "yearly",
+        }
+    }
+
+    /// Parses a wire spelling case-insensitively; `None` when unknown.
+    pub fn from_wire(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "monthly" => Some(Self::Monthly),
+            "quarterly" => Some(Self::Quarterly),
+            "yearly" => Some(Self::Yearly),
+            _ => None,
+        }
+    }
+
+    /// How many calendar months one period spans (the occurrence grid
+    /// step: 1 / 3 / 12).
+    pub fn months(&self) -> i64 {
+        match self {
+            Self::Monthly => 1,
+            Self::Quarterly => 3,
+            Self::Yearly => 12,
+        }
+    }
+}
+
+/// The state of one materialised occurrence (Task 010): the schedule's
+/// unit of work. `Pending` occurrences are the grid itself; `Recorded`
+/// carries the transaction it created; `Skipped` is a due date the user
+/// dismissed without recording.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum OccurrenceStatus {
+    /// Due, not yet acted on (the ETL/materialiser default).
+    Pending,
+    /// Recorded: a transaction exists (`transaction_id`).
+    Recorded,
+    /// Skipped by the user (no transaction; the due date stays visible
+    /// as a missed payment until the rule changes).
+    Skipped,
+}
+
+impl OccurrenceStatus {
+    /// The stable wire/storage spelling (`pending`, …).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Recorded => "recorded",
+            Self::Skipped => "skipped",
+        }
+    }
+
+    /// Parses a wire spelling case-insensitively; `None` when unknown.
+    pub fn from_wire(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "pending" => Some(Self::Pending),
+            "recorded" => Some(Self::Recorded),
+            "skipped" => Some(Self::Skipped),
+            _ => None,
+        }
+    }
+}
+
+/// A recurrence rule as stored in the owned database (Task 010): the
+/// writable counterpart of the source TRN family (or of a rule created
+/// inside XMoney). Names are resolved for the UI; amounts are in the
+/// account currency.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct OwnedRecurrence {
+    /// Owned-database handle.
+    pub id: i64,
+    /// Family anchor `htrn` provenance; `None` = created inside XMoney
+    /// (the ETL never touches those rows).
+    pub source_id: Option<i64>,
+    /// Account handle (owned `accounts.id`).
+    pub account_id: i64,
+    /// Account name (denormalised for the UI).
+    pub account_name: String,
+    /// ISO code of the account currency, for formatting (`None` when
+    /// the account has no currency — never invented).
+    pub currency_iso: Option<String>,
+    /// Category handle (owned `categories.id`), when set.
+    pub category_id: Option<i64>,
+    /// Category name, when set.
+    pub category_name: Option<String>,
+    /// Payee handle (owned `payees.id`), when set.
+    pub payee_id: Option<i64>,
+    /// Payee name, when set.
+    pub payee_name: Option<String>,
+    /// Amount in the account currency (currency units on the wire).
+    pub amount: Amount,
+    /// VAT portion, when present.
+    pub vat: Option<Amount>,
+    /// Free-text memo.
+    pub memo: Option<String>,
+    /// Repetition frequency.
+    pub frequency: RecurrenceFrequency,
+    /// ISO date the grid is anchored at (inclusive).
+    pub start_date: String,
+    /// ISO date the rule stops at (inclusive); `None` = open-ended.
+    pub end_date: Option<String>,
+    /// Whether the rule is paused (its occurrences leave the schedule).
+    pub paused: bool,
+}
+
+/// The input of a recurrence create/update (Task 010). Every id is an
+/// **owned** handle (unknown handles are rejected); dates are ISO
+/// `YYYY-MM-DD` with `end_date >= start_date` when both are present.
+/// `paused` is deliberately absent: pause/resume is its own endpoint
+/// (and the ETL never touches it — ADR-021).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct RecurrenceInput {
+    /// Account handle (owned `accounts.id`).
+    pub account_id: i64,
+    /// Category handle, when set.
+    pub category_id: Option<i64>,
+    /// Payee handle, when set.
+    pub payee_id: Option<i64>,
+    /// Amount in the account currency.
+    pub amount: Amount,
+    /// VAT portion, when present.
+    pub vat: Option<Amount>,
+    /// Free-text memo.
+    pub memo: Option<String>,
+    /// Repetition frequency.
+    pub frequency: RecurrenceFrequency,
+    /// Grid anchor date (inclusive).
+    pub start_date: String,
+    /// Last due date (inclusive); `None` = open-ended.
+    pub end_date: Option<String>,
+}
+
+impl RecurrenceInput {
+    /// Validates the dates: both ISO-shaped, `end_date >= start_date`.
+    /// Shared by the API (400 mapping) and the ETL backfill.
+    pub fn validate(&self) -> Result<()> {
+        let start = normalise_date(Some(self.start_date.clone()), "start_date")?
+            .ok_or_else(|| Error::InvalidParameter("start_date is empty".into()))?;
+        let end = normalise_date(self.end_date.clone(), "end_date")?;
+        if let Some(end) = &end {
+            if end < &start {
+                return Err(Error::InvalidParameter(format!(
+                    "'end_date' ({end}) must be >= 'start_date' ({start})"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One materialised occurrence (Task 010): a due date with its state
+/// and the rule's fields resolved for the UI. The amount/memo live on
+/// the rule (the read model joins it), so editing a rule propagates to
+/// every pending occurrence.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct OwnedOccurrence {
+    /// Owned-database handle.
+    pub id: i64,
+    /// The rule this occurrence belongs to.
+    pub recurrence_id: i64,
+    /// ISO due date.
+    pub due_date: String,
+    /// Pending / recorded / skipped.
+    pub status: OccurrenceStatus,
+    /// The transaction created by `record`, when recorded.
+    pub transaction_id: Option<i64>,
+    /// Account handle (owned `accounts.id`).
+    pub account_id: i64,
+    /// Account name (denormalised for the UI).
+    pub account_name: String,
+    /// ISO code of the account currency, for formatting.
+    pub currency_iso: Option<String>,
+    /// Category name of the rule, when set.
+    pub category_name: Option<String>,
+    /// Payee name of the rule, when set.
+    pub payee_name: Option<String>,
+    /// Amount in the account currency (currency units on the wire).
+    pub amount: Amount,
+    /// Free-text memo of the rule, when set.
+    pub memo: Option<String>,
+    /// The rule's frequency (denormalised for the UI).
+    pub frequency: RecurrenceFrequency,
+    /// Whether the rule is paused (paused rules leave the schedule).
+    pub paused: bool,
+}
+
+/// The input of an occurrence update (Task 010): move a pending
+/// occurrence (`due_date`) or dismiss/restore one (`status`,
+/// pending ⇄ skipped). At least one field must be present. `Recorded`
+/// is terminal — a recorded occurrence accepts neither change.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct OccurrenceInput {
+    /// New due date (ISO `YYYY-MM-DD`); pending occurrences only.
+    pub due_date: Option<String>,
+    /// New status; only `pending` ⇄ `skipped` transitions apply.
+    pub status: Option<OccurrenceStatus>,
+}
+
+impl OccurrenceInput {
+    /// Validates: at least one field, ISO-shaped date when present.
+    pub fn validate(&self) -> Result<()> {
+        if self.due_date.is_none() && self.status.is_none() {
+            return Err(Error::InvalidParameter(
+                "occurrence update needs 'due_date' or 'status'".into(),
+            ));
+        }
+        normalise_date(self.due_date.clone(), "due_date")?;
+        Ok(())
+    }
+}
+
+/// Normalised, validated filters for the occurrences list (Task 010).
+/// Every filter is optional; dates are ISO and a reversed range is
+/// rejected (same idiom as [`OwnedTransactionQuery`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OccurrenceQuery {
+    /// Restrict to one account (owned `accounts.id`).
+    pub account: Option<i64>,
+    /// Inclusive start date.
+    pub from: Option<String>,
+    /// Inclusive end date.
+    pub to: Option<String>,
+}
+
+impl OccurrenceQuery {
+    /// Builds a query from raw client parameters, validating dates.
+    pub fn new(
+        account: Option<i64>,
+        from: Option<String>,
+        to: Option<String>,
+    ) -> Result<Self> {
+        let from = normalise_date(from, "from")?;
+        let to = normalise_date(to, "to")?;
+        if let (Some(f), Some(t)) = (from.as_deref(), to.as_deref()) {
+            if f > t {
+                return Err(Error::InvalidParameter(format!(
+                    "'from' ({f}) must be <= 'to' ({t})"
+                )));
+            }
+        }
+        Ok(Self { account, from, to })
+    }
+}
+
+/// One line of a cash-flow projection (Task 010 / BIL-002): a pending
+/// occurrence inside the window, or the synthetic aggregate of every
+/// other transaction inside it (already-materialised flows and plain
+/// register movements — never double-counted against the occurrences).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct ProjectionItem {
+    /// ISO due date; `None` on the synthetic aggregate row.
+    pub due_date: Option<String>,
+    /// The rule the occurrence belongs to; `None` on the aggregate.
+    pub recurrence_id: Option<i64>,
+    /// Amount in the account currency (currency units on the wire).
+    pub amount: Amount,
+}
+
+/// A cash-flow projection for one account and period (Task 010 /
+/// BIL-002): the balance at `from` (every transaction dated before it,
+/// NULL dates excluded), the scheduled flows inside `[from, to]` and
+/// the closing balance. `closing = opening + Σ items` by construction.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct CashFlowProjection {
+    /// Account handle (owned `accounts.id`).
+    pub account_id: i64,
+    /// Account name (denormalised for the UI).
+    pub account_name: String,
+    /// ISO code of the account currency, for formatting.
+    pub currency_iso: Option<String>,
+    /// Inclusive window start.
+    pub from: String,
+    /// Inclusive window end.
+    pub to: String,
+    /// Balance at `from` (transactions dated strictly before it).
+    pub opening: Amount,
+    /// The scheduled flows, oldest first, then the aggregate row.
+    pub items: Vec<ProjectionItem>,
+    /// `opening + Σ items`.
+    pub closing: Amount,
+}
+
+/// Normalised, validated filters for the projection (Task 010): the
+/// account and both window bounds are **required** (the UI always
+/// sends them; a missing one is a 400).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectionQuery {
+    /// The account to project (owned `accounts.id`).
+    pub account: i64,
+    /// Inclusive window start.
+    pub from: String,
+    /// Inclusive window end.
+    pub to: String,
+}
+
+impl ProjectionQuery {
+    /// Builds a query from raw client parameters, validating every
+    /// field (all required; `from <= to`).
+    pub fn new(account: Option<i64>, from: Option<String>, to: Option<String>) -> Result<Self> {
+        let account = account
+            .ok_or_else(|| Error::InvalidParameter("'account' is required".into()))?;
+        let from = normalise_date(from, "from")?
+            .ok_or_else(|| Error::InvalidParameter("'from' is required".into()))?;
+        let to = normalise_date(to, "to")?
+            .ok_or_else(|| Error::InvalidParameter("'to' is required".into()))?;
+        if from > to {
+            return Err(Error::InvalidParameter(format!(
+                "'from' ({from}) must be <= 'to' ({to})"
+            )));
+        }
+        Ok(Self { account, from, to })
+    }
+}
+
+/// One budget line (Task 011): a planned amount per category. The
+/// amounts are **plan** figures in the budget's currency (never
+/// negative — the 0007 CHECK pins it); the actuals live in the ledger
+/// and reach the UI through [`BudgetVariance`].
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct OwnedBudgetItem {
+    /// Owned-database handle.
+    pub id: i64,
+    /// `BGT_ITM.hbgtitm` provenance; `None` = created inside XMoney
+    /// (the ETL never touches those rows).
+    pub source_id: Option<i64>,
+    /// Owning budget (owned `budgets.id`).
+    pub budget_id: i64,
+    /// Category handle (owned `categories.id`), when set.
+    pub category_id: Option<i64>,
+    /// Category name, when set.
+    pub category_name: Option<String>,
+    /// Planned amount per month (currency units on the wire).
+    pub monthly: Amount,
+    /// Planned one-off amount for the whole period (currency units).
+    pub occasional: Amount,
+}
+
+/// The input of a budget-item create/update (Task 011). Every id is
+/// an **owned** handle (unknown handles are rejected); amounts are
+/// non-negative.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct BudgetItemInput {
+    /// Owning budget (owned `budgets.id`).
+    pub budget_id: i64,
+    /// Category handle, when set.
+    pub category_id: Option<i64>,
+    /// Planned amount per month.
+    pub monthly: Amount,
+    /// Planned one-off amount.
+    pub occasional: Amount,
+}
+
+impl BudgetItemInput {
+    /// Validates: non-negative amounts. Shared by the API (400
+    /// mapping) — the 0007 CHECK is the storage-level pin.
+    pub fn validate(&self) -> Result<()> {
+        if self.monthly.minor_units() < 0 {
+            return Err(Error::InvalidParameter(
+                "'monthly' must be >= 0".into(),
+            ));
+        }
+        if self.occasional.minor_units() < 0 {
+            return Err(Error::InvalidParameter(
+                "'occasional' must be >= 0".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// A budget with its items (Task 011 / BUD-001). `name` is `None`
+/// when the source name is uninterpretable (the real `BGT.szFull`
+/// holds control characters only); the period may be undefined — the
+/// variance then reports the plan without the actual comparison.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct OwnedBudget {
+    /// Owned-database handle.
+    pub id: i64,
+    /// `BGT.hbgt` provenance; `None` = created inside XMoney (the ETL
+    /// seeds the source budget once, then leaves the row alone).
+    pub source_id: Option<i64>,
+    /// Budget name, when interpretable (or user-given).
+    pub name: Option<String>,
+    /// ISO period start (inclusive), when set.
+    pub start_date: Option<String>,
+    /// ISO period end (inclusive), when set.
+    pub end_date: Option<String>,
+    /// The budget lines, ordered by id.
+    pub items: Vec<OwnedBudgetItem>,
+}
+
+/// The input of a budget create/update (Task 011): an optional name
+/// and an optional period. When both dates are present,
+/// `end_date >= start_date` (a reversed period is a 400).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct BudgetInput {
+    /// Budget name, when given.
+    pub name: Option<String>,
+    /// ISO period start (inclusive).
+    pub start_date: Option<String>,
+    /// ISO period end (inclusive).
+    pub end_date: Option<String>,
+}
+
+impl BudgetInput {
+    /// Validates: ISO-shaped dates, `end_date >= start_date` when
+    /// both are present. Shared by the API (400 mapping).
+    pub fn validate(&self) -> Result<()> {
+        let start = normalise_date(self.start_date.clone(), "start_date")?;
+        let end = normalise_date(self.end_date.clone(), "end_date")?;
+        if let (Some(start), Some(end)) = (&start, &end) {
+            if end < start {
+                return Err(Error::InvalidParameter(format!(
+                    "'end_date' ({end}) must be >= 'start_date' ({start})"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One budget line inside a variance report (Task 011 / BUD-001):
+/// the plan for the period, the actual spending of its category and
+/// the variance. Money's sign convention: actuals are the raw ledger
+/// sums (expenses stay negative), so `variance = actual + planned` —
+/// **positive means within budget**, negative overspent.
+///
+/// Every field is `None` when the budget has no period (the plan
+/// stands alone) or the line has no category (nothing to compare —
+/// an uncategorised spend is not attributable to the line).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct BudgetVarianceItem {
+    /// Budget-item handle (owned `budget_items.id`).
+    pub item_id: i64,
+    /// Category handle, when set.
+    pub category_id: Option<i64>,
+    /// Category name, when set.
+    pub category_name: Option<String>,
+    /// Number of calendar months the period spans (months **touched**:
+    /// a period 2026-01-15 → 2026-03-10 spans 3); `None` without a
+    /// period.
+    pub months: Option<i64>,
+    /// `monthly × months + occasional`, currency units; `None`
+    /// without a period.
+    pub planned: Option<Amount>,
+    /// The category's ledger sum inside the period (transfer legs and
+    /// NULL dates excluded, Money's convention — expenses negative);
+    /// `None` without a period or a category.
+    pub actual: Option<Amount>,
+    /// `actual + planned`; `None` whenever either side is.
+    pub variance: Option<Amount>,
+}
+
+/// The plan-vs-actual report of one budget (Task 011 / BUD-001):
+/// every line with its figures plus the budget totals. The totals
+/// sum the lines whose figures exist (a period-less or uncategorised
+/// line contributes its plan only when the period exists).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct BudgetVariance {
+    /// Budget handle (owned `budgets.id`).
+    pub budget_id: i64,
+    /// ISO period start (inclusive), when set.
+    pub start_date: Option<String>,
+    /// ISO period end (inclusive), when set.
+    pub end_date: Option<String>,
+    /// Calendar months the period spans; `None` without a period.
+    pub months: Option<i64>,
+    /// One entry per budget line, ordered by id.
+    pub items: Vec<BudgetVarianceItem>,
+    /// Sum of the lines' planned amounts (currency units); `None`
+    /// without a period.
+    pub planned_total: Option<Amount>,
+    /// Sum of the lines' actual amounts; `None` without a period.
+    pub actual_total: Option<Amount>,
+    /// `actual_total + planned_total`; `None` without a period.
+    pub variance_total: Option<Amount>,
+}
+
+// ---------------------------------------------------------------------------
+// Investments & portfolios (Task 012)
+// ---------------------------------------------------------------------------
+
+/// The staleness window (days) of a valuation quote (Task 012 /
+/// VAL-001): the latest price observation on or before `as_of` is
+/// **stale** when it is older than `as_of − 30 days`. The value is
+/// still computed from it (last-valid-quote fallback) but the date is
+/// always shown next to it — a stale quote is flagged, never hidden.
+pub const STALE_QUOTE_DAYS: i64 = 30;
+
+/// The freshness of the quote behind a position's valuation (Task
+/// 012 / VAL-001, T06/T10): which price observation (if any) the
+/// latest-valid-quote rule picked for `as_of`.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum QuoteStatus {
+    /// An observation within [`STALE_QUOTE_DAYS`] of `as_of`.
+    Fresh,
+    /// The latest observation on or before `as_of` is older than the
+    /// staleness window — the value stands, the date is shown.
+    Stale,
+    /// No observation on or before `as_of` at all: the position is
+    /// **incomplete** (value `None`), never silently zero (T10).
+    Missing,
+}
+
+impl QuoteStatus {
+    /// The stable wire/storage spelling (`fresh`, …).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Fresh => "fresh",
+            Self::Stale => "stale",
+            Self::Missing => "missing",
+        }
+    }
+
+    /// Parses a wire spelling case-insensitively; `None` when unknown.
+    pub fn from_wire(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "fresh" => Some(Self::Fresh),
+            "stale" => Some(Self::Stale),
+            "missing" => Some(Self::Missing),
+            _ => None,
+        }
+    }
+}
+
+/// A security of the owned registry (Task 012 / SEC-001): the
+/// extended instrument record — Money's watchlist flag, bond maturity
+/// and coupon rate on top of the domain `Security` fields. The
+/// currency is the ISO code (read-only model: there is no input to
+/// round-trip a handle through).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct OwnedSecurity {
+    /// Owned-database handle.
+    pub id: i64,
+    /// `SEC.hsec` provenance; the ETL re-syncs every field wholesale.
+    pub source_id: Option<i64>,
+    /// Display name (`SEC.szFull`).
+    pub name: String,
+    /// Ticker/symbol (`SEC.szSymbol`), when set.
+    pub symbol: Option<String>,
+    /// ISO code of the quotation currency, when set (never invented).
+    pub currency_iso: Option<String>,
+    /// Country handle (`SEC.hcntry`), when set.
+    pub country: Option<i64>,
+    /// Money's watchlist flag (`SEC.fWatch`) — a watched index is
+    /// **not** a holding (INV-001).
+    pub watchlist: bool,
+    /// Bond maturity (`SEC.dtMaturity`), when set.
+    pub maturity_date: Option<String>,
+    /// Coupon rate in percent (`SEC.dIntRate`), when set.
+    pub coupon_rate: Option<f64>,
+}
+
+/// One position (Task 012 / PFM-001): a quantity of a security, held
+/// in an account or standalone (`account_id` NULL — the real `SOQ`
+/// rows 2/4 shape). Quantities are fractional reals (Money's
+/// `fFract`), never minor units.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct OwnedPosition {
+    /// Owned-database handle.
+    pub id: i64,
+    /// `SOQ.hsoq` provenance; `None` = created inside XMoney (the ETL
+    /// re-syncs source rows wholesale and never touches those).
+    pub source_id: Option<i64>,
+    /// Security handle (owned `securities.id`).
+    pub security_id: i64,
+    /// Security name (denormalised for the UI).
+    pub security_name: String,
+    /// Security symbol, when set.
+    pub security_symbol: Option<String>,
+    /// ISO code of the security's quotation currency, when set.
+    pub currency_iso: Option<String>,
+    /// Account handle (owned `accounts.id`), when the position is
+    /// tied to one.
+    pub account_id: Option<i64>,
+    /// Account name, when tied.
+    pub account_name: Option<String>,
+    /// ISO code of the account's currency, when tied (the portfolio
+    /// converts into it).
+    pub account_currency_iso: Option<String>,
+    /// Units held (fractional).
+    pub quantity: f64,
+}
+
+/// The input of a position create/update (Task 012). Every id is an
+/// **owned** handle (unknown handles are rejected); the quantity is
+/// finite and non-negative. `account_id` NULL detaches the position
+/// from any account (a legitimate source shape).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct PositionInput {
+    /// Security handle (owned `securities.id`).
+    pub security_id: i64,
+    /// Account handle, when the position is held in one.
+    pub account_id: Option<i64>,
+    /// Units held (fractional, >= 0).
+    pub quantity: f64,
+}
+
+impl PositionInput {
+    /// Validates: finite, non-negative quantity. Shared by the API
+    /// (400 mapping) — the 0008 CHECK is the storage-level pin.
+    pub fn validate(&self) -> Result<()> {
+        if !self.quantity.is_finite() || self.quantity < 0.0 {
+            return Err(Error::InvalidParameter(
+                "'quantity' must be a finite number >= 0".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The valuation quote of a security at `as_of` (Task 012 / PRC-001):
+/// the last-valid-quote pick — the newest observation dated on or
+/// before `as_of`, never a future price. `source` is the provider id
+/// (`SP.src`), `None` on a manual entry.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct SecurityQuote {
+    /// The price, in the security's quotation currency (currency
+    /// units on the wire).
+    pub price: Amount,
+    /// ISO date of the observation.
+    pub date: String,
+    /// Provider id (`SP.src`); `None` = manual entry.
+    pub source: Option<i64>,
+}
+
+/// One position inside a portfolio valuation (Task 012 / VAL-001,
+/// PER-001): the quantity, the quote rule's pick with its freshness,
+/// the market value (quantity × quote price, in the security's
+/// currency — `None` on a missing quote, T10), the proportionally
+/// allocated acquisition cost and the unrealised gain
+/// (`value − cost`, `None` whenever either side is).
+///
+/// `converted_value` is the value in the **account** currency,
+/// converted with the newest `fx_rates` entry dated on or before
+/// `as_of` (direct or reversed); `fx_missing` flags a conversion that
+/// was needed but had no rate — the figure then stands unconverted
+/// and visible (the honest gap the coverage matrix asked for).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct PortfolioItem {
+    /// Position handle (owned `positions.id`).
+    pub position_id: i64,
+    /// Security handle (owned `securities.id`).
+    pub security_id: i64,
+    /// Security name (denormalised for the UI).
+    pub security_name: String,
+    /// Security symbol, when set.
+    pub symbol: Option<String>,
+    /// Units held (fractional).
+    pub quantity: f64,
+    /// Fresh / stale / missing.
+    pub quote_status: QuoteStatus,
+    /// The quote the rule picked; `None` when missing.
+    pub quote: Option<SecurityQuote>,
+    /// `quantity × quote price` in the security's currency; `None`
+    /// on a missing quote (never zero — T10).
+    pub value: Option<Amount>,
+    /// Allocated acquisition cost (the security's cost basis split
+    /// across its positions by quantity); `None` without investment
+    /// details or with a zero total quantity.
+    pub cost: Option<Amount>,
+    /// `value − cost`; `None` whenever either side is.
+    pub gain: Option<Amount>,
+    /// The value in the account currency (converted); `None` without
+    /// a value, without an account currency, or without a rate.
+    pub converted_value: Option<Amount>,
+    /// A quote existed and both currencies were known, but no rate
+    /// dated on or before `as_of` was found.
+    pub fx_missing: bool,
+}
+
+/// One account group of a portfolio valuation (Task 012 / PFM-001):
+/// the positions held in one account (or, `account_id` NULL, the
+/// standalone positions), with the subtotal of the convertible
+/// items. The subtotal sums what could be converted; the valuation's
+/// `complete` flag says whether anything was left out.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct PortfolioGroup {
+    /// Account handle, when the group is an account's; `None` = the
+    /// account-less positions.
+    pub account_id: Option<i64>,
+    /// Account name, when set.
+    pub account_name: Option<String>,
+    /// ISO code of the account currency, when set — the group's
+    /// reporting currency.
+    pub currency_iso: Option<String>,
+    /// The group's positions, ordered by security name.
+    pub items: Vec<PortfolioItem>,
+    /// Sum of the items' converted values; `None` when no item could
+    /// be converted (an account-less group, or an all-missing one).
+    pub subtotal: Option<Amount>,
+}
+
+/// The portfolio valuation at one date (Task 012 / VAL-001): every
+/// position grouped by account, with the last-valid-quote rule, the
+/// FX conversion and the totals. `total` sums the groups' subtotals
+/// (best-effort across account currencies, the Task 009 policy);
+/// `complete` is true only when **every** item carries a converted
+/// value — a missing quote or a missing rate makes the figure
+/// incomplete, never silently wrong (T10).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct PortfolioValuation {
+    /// ISO date the valuation is struck at (the query's `as_of`).
+    pub as_of: String,
+    /// One group per account (account-less positions last), accounts
+    /// ordered by name.
+    pub groups: Vec<PortfolioGroup>,
+    /// Sum of the convertible subtotals; `None` when there are no
+    /// positions or none is convertible.
+    pub total: Option<Amount>,
+    /// Whether every item was valued **and** converted.
+    pub complete: bool,
+}
+
+/// Normalised, validated filters for the portfolio valuation
+/// (Task 012): `as_of` is **required** (the UI always sends it —
+/// today by default; a missing or malformed one is a 400, the
+/// projection idiom).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortfolioQuery {
+    /// ISO date the valuation is struck at (inclusive).
+    pub as_of: String,
+}
+
+impl PortfolioQuery {
+    /// Builds a query from the raw client parameter, validating it.
+    pub fn new(as_of: Option<String>) -> Result<Self> {
+        let as_of = normalise_date(as_of, "as_of")?
+            .ok_or_else(|| Error::InvalidParameter("'as_of' is required".into()))?;
+        Ok(Self { as_of })
+    }
+}
+
+/// One price observation (Task 012 / PRC-001): a quote of a security
+/// on a date, with its provider (`SP.src`) — or `None` on a manual
+/// entry. Observations are append-only history: the ETL re-syncs the
+/// source rows wholesale, manual ones are untouched.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct OwnedPriceObservation {
+    /// Owned-database handle.
+    pub id: i64,
+    /// `SP.hsp` provenance; `None` = manual entry.
+    pub source_id: Option<i64>,
+    /// Security handle (owned `securities.id`).
+    pub security_id: i64,
+    /// Security name (denormalised for the UI).
+    pub security_name: String,
+    /// Security symbol, when set.
+    pub symbol: Option<String>,
+    /// ISO observation date.
+    pub date: String,
+    /// The price, in the security's quotation currency.
+    pub price: Amount,
+    /// Provider id (`SP.src`); `None` = manual entry.
+    pub source: Option<i64>,
+}
+
+/// The input of a manual price entry (Task 012 / PRC-001): the
+/// security (owned handle), the ISO date and the price (non-negative).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct PriceObservationInput {
+    /// Security handle (owned `securities.id`).
+    pub security_id: i64,
+    /// ISO observation date.
+    pub date: String,
+    /// The price, in the security's quotation currency.
+    pub price: Amount,
+}
+
+impl PriceObservationInput {
+    /// Validates: ISO-shaped date, non-negative price. Shared by the
+    /// API (400 mapping) — the 0008 CHECKs are the storage-level pins.
+    pub fn validate(&self) -> Result<()> {
+        normalise_date(Some(self.date.clone()), "date")?
+            .ok_or_else(|| Error::InvalidParameter("'date' is required".into()))?;
+        if self.price.minor_units() < 0 {
+            return Err(Error::InvalidParameter("'price' must be >= 0".into()));
+        }
+        Ok(())
+    }
+}
+
+/// Normalised, validated filters for the price-observations list
+/// (Task 012 / REP-005): same idiom as [`OccurrenceQuery`] — every
+/// filter optional, a reversed range rejected. Observations come
+/// back chronologically (the history reading order).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PriceObservationQuery {
+    /// Restrict to one security (owned `securities.id`).
+    pub security: Option<i64>,
+    /// Inclusive start date.
+    pub from: Option<String>,
+    /// Inclusive end date.
+    pub to: Option<String>,
+}
+
+impl PriceObservationQuery {
+    /// Builds a query from raw client parameters, validating dates.
+    pub fn new(
+        security: Option<i64>,
+        from: Option<String>,
+        to: Option<String>,
+    ) -> Result<Self> {
+        let from = normalise_date(from, "from")?;
+        let to = normalise_date(to, "to")?;
+        if let (Some(f), Some(t)) = (from.as_deref(), to.as_deref()) {
+            if f > t {
+                return Err(Error::InvalidParameter(format!(
+                    "'from' ({f}) must be <= 'to' ({t})"
+                )));
+            }
+        }
+        Ok(Self { security, from, to })
+    }
+}
+
+/// One investment transaction (Task 012 / INV-001): a ledger
+/// transaction that moved a security, with its `TRN_INV` details —
+/// the position's expansion into transactions PFM-001 asks for. The
+/// amount/currency are the transaction's own (the account ledger);
+/// price/quantity/commission/lot are the investment details.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct OwnedInvestmentTransaction {
+    /// The ledger transaction (owned `transactions.id`).
+    pub transaction_id: i64,
+    /// `TRN.htrn` provenance; `None` = created inside XMoney.
+    pub source_id: Option<i64>,
+    /// ISO transaction date, when set.
+    pub date: Option<String>,
+    /// Free-text memo, when set.
+    pub memo: Option<String>,
+    /// The transaction's ledger amount (currency units).
+    pub amount: Amount,
+    /// ISO code of the account currency, when set.
+    pub currency_iso: Option<String>,
+    /// The per-unit price (`TRN_INV.dPrice`).
+    pub price: Amount,
+    /// The quantity moved (`TRN_INV.qty`, fractional).
+    pub quantity: f64,
+    /// The commission (`TRN_INV.amtCmn`), when set.
+    pub commission: Option<Amount>,
+    /// The lot id (`TRN_INV.lott`), when set.
+    pub lot: Option<i64>,
+}
+
+/// Adds `months` calendar months to an ISO date, clamping the day of
+/// month to the target month's last day (Money's invalid-day rule,
+/// BIL-001: `2026-01-31 + 1 month → 2026-02-28`). Pure proleptic
+/// Gregorian civil arithmetic — no calendar crate. The occurrence grid
+/// is anchored at `start_date`, so clamping never shifts the anchor:
+/// a 31st-of-the-month rule keeps landing on the 31st in long months.
+pub fn add_months(date: &str, months: i64) -> Result<String> {
+    let bytes = date.as_bytes();
+    if bytes.len() != 10
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !bytes[..4].iter().all(u8::is_ascii_digit)
+        || !bytes[5..7].iter().all(u8::is_ascii_digit)
+        || !bytes[8..10].iter().all(u8::is_ascii_digit)
+    {
+        return Err(Error::InvalidParameter(format!(
+            "date must be ISO YYYY-MM-DD (got '{date}')"
+        )));
+    }
+    let year: i64 = date[..4].parse().expect("4 digits");
+    let month: i64 = date[5..7].parse().expect("2 digits");
+    let day: i64 = date[8..10].parse().expect("2 digits");
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return Err(Error::InvalidParameter(format!(
+            "date out of range (got '{date}')"
+        )));
+    }
+    let total = year * 12 + (month - 1) + months;
+    let new_year = total.div_euclid(12);
+    let new_month = total.rem_euclid(12) + 1;
+    if !(0..=9999).contains(&new_year) {
+        return Err(Error::InvalidParameter(format!(
+            "date overflows the supported range (got '{date}' + {months} months)"
+        )));
+    }
+    let new_day = day.min(days_in_month(new_year, new_month));
+    Ok(format!("{new_year:04}-{new_month:02}-{new_day:02}"))
+}
+
+/// The length of a proleptic Gregorian month (leap-year aware).
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ => {
+            if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
+    }
+}
+
+/// The owned-database port: implemented by the persistence adapter,
+/// consumed by the API. Migration *application* is a lifecycle operation
+/// on the concrete adapter (performed when it is opened); the port only
+/// reports state and — since Task 006 — manages the account write path,
+/// and since Task 007 the transaction register (filters, status, splits)
+/// and since Task 010 the recurrence family, since Task 011 the
+/// budgets, and since Task 012 the investments & portfolios.
+pub trait OwnedAccess: Send + Sync {
+    /// Returns the current snapshot (version, migrations, row counts).
+    fn info(&self) -> Result<OwnedInfo>;
+
+    /// Every account with its computed balance, ordered by name.
+    fn accounts(&self) -> Result<Vec<OwnedAccount>>;
+
+    /// Creates an account inside XMoney (`source_id` stays `NULL`).
+    fn create_account(&self, input: &AccountInput) -> Result<OwnedAccount>;
+
+    /// Replaces the managed fields of an account (full replace).
+    fn update_account(&self, id: i64, input: &AccountInput) -> Result<OwnedAccount>;
+
+    /// Closes (stamps `closed_on`) or reopens an account; the row and its
+    /// transactions are never removed.
+    fn set_account_closed(&self, id: i64, closed: bool) -> Result<OwnedAccount>;
+
+    /// One page of the owned register (Task 007): newest first, NULL
+    /// dates last, transfer counterparts resolved.
+    fn owned_transactions(&self, query: &OwnedTransactionQuery) -> Result<OwnedTransactionPage>;
+
+    /// Every category with its owned handle (the register's filter
+    /// dropdowns and the categories page).
+    fn owned_categories(&self) -> Result<Vec<OwnedCategory>>;
+
+    /// Every payee with its owned handle (the register's filter
+    /// dropdowns and the categories page).
+    fn owned_payees(&self) -> Result<Vec<OwnedPayee>>;
+
+    /// Creates a category inside XMoney (`source_id` stays `NULL`;
+    /// the ETL never touches it).
+    fn create_category(&self, input: &CategoryInput) -> Result<OwnedCategory>;
+
+    /// Replaces the managed fields of a category (full replace,
+    /// including a parent move with a cycle guard).
+    fn update_category(&self, id: i64, input: &CategoryInput) -> Result<OwnedCategory>;
+
+    /// Removes a category; a category still in use (transactions,
+    /// splits, budget items, children, SIC mappings) is a conflict.
+    fn delete_category(&self, id: i64) -> Result<()>;
+
+    /// Creates a payee inside XMoney (`source_id` stays `NULL`).
+    fn create_payee(&self, input: &PayeeInput) -> Result<OwnedPayee>;
+
+    /// Replaces the managed fields of a payee (full replace).
+    fn update_payee(&self, id: i64, input: &PayeeInput) -> Result<OwnedPayee>;
+
+    /// Removes a payee; a payee referenced by transactions is a conflict.
+    fn delete_payee(&self, id: i64) -> Result<()>;
+
+    /// Every SIC → category mapping, ordered by code (read-only).
+    fn sic_mappings(&self) -> Result<Vec<SicMapping>>;
+
+    /// The per-year income/expense/net aggregates of the owned ledger
+    /// (Task 009), newest year first — the same exclusions
+    /// `v_RENDCONTO_ANNUALE` applies.
+    fn annual_reports(&self) -> Result<Vec<AnnualReport>>;
+
+    /// Sets the clearing status of a transaction (Task 007).
+    fn set_transaction_status(&self, id: i64, status: TransactionStatus) -> Result<OwnedTransaction>;
+
+    /// The splits of a transaction, oldest first.
+    fn transaction_splits(&self, transaction_id: i64) -> Result<Vec<TransactionSplit>>;
+
+    /// Adds a split to a transaction.
+    fn add_split(&self, transaction_id: i64, input: &SplitInput) -> Result<TransactionSplit>;
+
+    /// Removes a split (the transaction itself is never removed).
+    fn remove_split(&self, split_id: i64) -> Result<()>;
+
+    /// Every recurrence rule, ordered by account name then start date
+    /// (Task 010).
+    fn recurrences(&self) -> Result<Vec<OwnedRecurrence>>;
+
+    /// Creates a recurrence rule inside XMoney (`source_id` stays
+    /// `NULL`) and materialises its occurrence grid.
+    fn create_recurrence(&self, input: &RecurrenceInput) -> Result<OwnedRecurrence>;
+
+    /// Replaces the managed fields of a rule (full replace; `paused`
+    /// is untouched). The rule's **pending** occurrences are dropped
+    /// and the grid re-materialised — recorded/skipped ones survive.
+    fn update_recurrence(&self, id: i64, input: &RecurrenceInput) -> Result<OwnedRecurrence>;
+
+    /// Pauses (hides the rule's occurrences from the schedule) or
+    /// resumes it; the row and its recorded transactions never move.
+    fn set_recurrence_paused(&self, id: i64, paused: bool) -> Result<OwnedRecurrence>;
+
+    /// Removes a rule; its occurrences go with it (`ON DELETE CASCADE`).
+    fn delete_recurrence(&self, id: i64) -> Result<()>;
+
+    /// The occurrences (materialising the grid first), oldest first,
+    /// paused rules excluded.
+    fn occurrences(&self, query: &OccurrenceQuery) -> Result<Vec<OwnedOccurrence>>;
+
+    /// Moves a pending occurrence or flips it between pending and
+    /// skipped (Task 010).
+    fn update_occurrence(&self, id: i64, input: &OccurrenceInput) -> Result<OwnedOccurrence>;
+
+    /// Records a pending occurrence: creates the transaction (the
+    /// first user-created one — `source_id` stays `NULL`, status
+    /// defaults to `uncleared`) and marks the occurrence recorded.
+    /// A recorded occurrence is a conflict.
+    fn record_occurrence(&self, id: i64) -> Result<OwnedTransaction>;
+
+    /// The cash-flow projection for one account and period
+    /// (Task 010 / BIL-002): balance at `from` + scheduled flows.
+    fn cash_flow_projection(&self, query: &ProjectionQuery) -> Result<CashFlowProjection>;
+
+    /// Every budget with its items, ordered by id (Task 011).
+    fn budgets(&self) -> Result<Vec<OwnedBudget>>;
+
+    /// Creates a budget inside XMoney (`source_id` stays `NULL`).
+    fn create_budget(&self, input: &BudgetInput) -> Result<OwnedBudget>;
+
+    /// Replaces the name/period of a budget (full replace; the items
+    /// are untouched).
+    fn update_budget(&self, id: i64, input: &BudgetInput) -> Result<OwnedBudget>;
+
+    /// Removes a budget; its items go with it (`ON DELETE CASCADE`).
+    fn delete_budget(&self, id: i64) -> Result<()>;
+
+    /// The plan-vs-actual report of a budget (Task 011 / BUD-001).
+    fn budget_variance(&self, id: i64) -> Result<BudgetVariance>;
+
+    /// Adds a budget line (the budget must exist).
+    fn create_budget_item(&self, input: &BudgetItemInput) -> Result<OwnedBudgetItem>;
+
+    /// Replaces the managed fields of a budget line (full replace).
+    fn update_budget_item(&self, id: i64, input: &BudgetItemInput) -> Result<OwnedBudgetItem>;
+
+    /// Removes a budget line.
+    fn delete_budget_item(&self, id: i64) -> Result<()>;
+
+    /// Every security of the owned registry (Task 012), ordered by
+    /// name — the instrument table of the investments page.
+    fn securities(&self) -> Result<Vec<OwnedSecurity>>;
+
+    /// Every position (Task 012), with its security and account
+    /// names resolved; ordered by security name.
+    fn positions(&self) -> Result<Vec<OwnedPosition>>;
+
+    /// Creates a position (Task 012): the security (and, when given,
+    /// the account) must exist; the quantity validates.
+    fn create_position(&self, input: &PositionInput) -> Result<OwnedPosition>;
+
+    /// Replaces the managed fields of a position (full replace:
+    /// security, account, quantity).
+    fn update_position(&self, id: i64, input: &PositionInput) -> Result<OwnedPosition>;
+
+    /// Removes a position. A source row removed this way is re-seeded
+    /// by the next ETL run (the documented delete policy — the same
+    /// one categories/payees follow).
+    fn delete_position(&self, id: i64) -> Result<()>;
+
+    /// The portfolio valuation at `query.as_of` (Task 012 /
+    /// VAL-001): positions grouped by account, last-valid-quote
+    /// valuation, FX conversion, totals and the completeness flag.
+    fn portfolio(&self, query: &PortfolioQuery) -> Result<PortfolioValuation>;
+
+    /// The price observations matching `query` (Task 012 / REP-005),
+    /// chronologically, with the security names resolved.
+    fn price_observations(&self, query: &PriceObservationQuery) -> Result<Vec<OwnedPriceObservation>>;
+
+    /// Records a manual price entry (Task 012 / PRC-001): the
+    /// security must exist; date and price validate.
+    fn create_price_observation(&self, input: &PriceObservationInput) -> Result<OwnedPriceObservation>;
+
+    /// Removes a price observation (any row — a source row is
+    /// re-seeded by the next ETL run, the documented delete policy).
+    fn delete_price_observation(&self, id: i64) -> Result<()>;
+
+    /// The investment transactions of one security (or of all, when
+    /// `security` is `None`) with their `TRN_INV` details (Task
+    /// 012 / INV-001), newest first.
+    fn investment_transactions(&self, security: Option<i64>) -> Result<Vec<OwnedInvestmentTransaction>>;
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn add_months_steps_the_grid() {
+        assert_eq!(add_months("2026-01-15", 1).unwrap(), "2026-02-15");
+        assert_eq!(add_months("2026-01-15", 3).unwrap(), "2026-04-15");
+        assert_eq!(add_months("2026-01-15", 12).unwrap(), "2027-01-15");
+        assert_eq!(add_months("2026-12-31", 1).unwrap(), "2027-01-31");
+        assert_eq!(add_months("2026-01-15", 0).unwrap(), "2026-01-15");
+    }
+
+    #[test]
+    fn add_months_clamps_invalid_days() {
+        // BIL-001's invalid-day rule: the anchor day is preserved in
+        // long months, clamped in short ones.
+        assert_eq!(add_months("2026-01-31", 1).unwrap(), "2026-02-28");
+        assert_eq!(add_months("2024-01-31", 1).unwrap(), "2024-02-29"); // leap
+        assert_eq!(add_months("2026-01-31", 2).unwrap(), "2026-03-31"); // no drift
+        assert_eq!(add_months("2026-05-31", 1).unwrap(), "2026-06-30");
+        assert_eq!(add_months("2026-01-30", 1).unwrap(), "2026-02-28");
+    }
+
+    #[test]
+    fn add_months_rejects_bad_dates() {
+        assert!(add_months("2026-13-01", 1).is_err());
+        assert!(add_months("2026-00-10", 1).is_err());
+        assert!(add_months("2026-1-5", 1).is_err());
+        assert!(add_months("2026-01-32", 1).is_err());
+        assert!(add_months("not-a-date", 1).is_err());
+        assert!(add_months("9999-12-31", 24).is_err()); // overflow guard
+    }
+
+    #[test]
+    fn recurrence_input_rejects_reversed_dates() {
+        let mut input = RecurrenceInput {
+            account_id: 1,
+            category_id: None,
+            payee_id: None,
+            amount: Amount::zero(),
+            vat: None,
+            memo: None,
+            frequency: RecurrenceFrequency::Monthly,
+            start_date: "2026-02-01".into(),
+            end_date: Some("2026-01-01".into()),
+        };
+        assert!(input.validate().is_err());
+        input.end_date = Some("2026-02-01".into());
+        assert!(input.validate().is_ok());
+        input.start_date = "2026-2-1".into();
+        assert!(input.validate().is_err());
+    }
+
+    #[test]
+    fn occurrence_input_needs_a_field() {
+        assert!(OccurrenceInput { due_date: None, status: None }
+            .validate()
+            .is_err());
+        assert!(
+            OccurrenceInput { due_date: Some("2026-02-01".into()), status: None }
+                .validate()
+                .is_ok()
+        );
+        assert!(
+            OccurrenceInput { due_date: Some("2026-02-1".into()), status: None }
+                .validate()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn projection_query_requires_everything() {
+        assert!(ProjectionQuery::new(Some(1), Some("2026-01-01".into()), None).is_err());
+        assert!(ProjectionQuery::new(None, Some("2026-01-01".into()), Some("2026-02-01".into())).is_err());
+        assert!(ProjectionQuery::new(Some(1), Some("2026-02-01".into()), Some("2026-01-01".into())).is_err());
+        let q = ProjectionQuery::new(Some(1), Some("2026-01-01".into()), Some("2026-12-31".into())).unwrap();
+        assert_eq!(q.account, 1);
+    }
+}

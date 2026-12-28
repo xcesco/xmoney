@@ -1,0 +1,208 @@
+// Investments page (Task 012) — tokens only, no hard-coded colours.
+// (The section/table scaffolding mirrors budget.component.scss: those
+// rules are component-scoped there, so the page carries its own copy.)
+
+.investments-page {
+  display: block;
+}
+
+// --- Sections (portfolio, history, watchlist, registry, transactions) ---------
+
+.section {
+  margin-top: var(--xmoney-space-6);
+
+  &__header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--xmoney-space-2);
+    margin-bottom: var(--xmoney-space-2);
+
+    h2 {
+      margin: 0;
+      font-size: var(--xmoney-text-lg-size);
+      line-height: var(--xmoney-text-lg-line);
+      font-weight: var(--xmoney-weight-semibold);
+    }
+  }
+
+  &__subtitle {
+    margin: 0 0 var(--xmoney-space-3);
+    font-size: var(--xmoney-text-xs-size);
+    color: var(--xmoney-text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+// --- States (loading / error) ---------------------------------------------------------
+
+.state-block {
+  display: flex;
+  justify-content: center;
+  padding-block: var(--xmoney-space-7);
+}
+
+.error-card {
+  &__title {
+    margin: 0 0 var(--xmoney-space-1);
+    font-weight: var(--xmoney-weight-semibold);
+    color: var(--xmoney-negative);
+  }
+
+  &__detail {
+    margin: 0 0 var(--xmoney-space-3);
+    font-size: var(--xmoney-text-sm-size);
+    color: var(--xmoney-text-muted);
+  }
+}
+
+// --- Section toolbars (as-of / security select / search) -------------------------------
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--xmoney-space-3);
+  margin-inline-start: auto;
+
+  .asof-field,
+  .security-select {
+    width: min(220px, 60vw);
+    font-size: var(--xmoney-text-sm-size);
+  }
+
+  .search-field {
+    width: min(260px, 70vw);
+    font-size: var(--xmoney-text-sm-size);
+  }
+}
+
+// --- Portfolio groups --------------------------------------------------------------------
+
+.group-block {
+  margin-bottom: var(--xmoney-space-4);
+}
+
+.group-header {
+  display: flex;
+  align-items: center;
+  gap: var(--xmoney-space-2);
+  margin-bottom: var(--xmoney-space-1);
+
+  h3 {
+    margin: 0;
+    font-size: var(--xmoney-text-md-size);
+    line-height: var(--xmoney-text-md-line);
+    font-weight: var(--xmoney-weight-semibold);
+  }
+}
+
+.portfolio-total {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--xmoney-space-3);
+  padding: var(--xmoney-space-2) var(--xmoney-space-3);
+  border: 1px solid var(--xmoney-border);
+  border-radius: var(--xmoney-radius-md);
+  background: var(--xmoney-surface-2);
+  font-size: var(--xmoney-text-sm-size);
+  font-weight: var(--xmoney-weight-semibold);
+}
+
+// --- Row table ----------------------------------------------------------------------------
+
+.table-scroll {
+  overflow-x: auto;
+}
+
+.row-table {
+  width: 100%;
+  border-collapse: collapse;
+  border: 1px solid var(--xmoney-border);
+  border-radius: var(--xmoney-radius-md);
+  background: var(--xmoney-surface);
+  font-size: var(--xmoney-text-sm-size);
+
+  th,
+  td {
+    padding: var(--xmoney-space-2) var(--xmoney-space-3);
+    text-align: start;
+    border-bottom: 1px solid var(--xmoney-border);
+  }
+
+  .head-row th {
+    font-size: var(--xmoney-text-xs-size);
+    font-weight: var(--xmoney-weight-medium);
+    color: var(--xmoney-text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    background: var(--xmoney-surface-2);
+  }
+
+  .num {
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .name-cell {
+    display: flex;
+    align-items: center;
+    gap: var(--xmoney-space-2);
+    font-weight: var(--xmoney-weight-medium);
+
+    .symbol {
+      font-weight: var(--xmoney-weight-regular, 400);
+      color: var(--xmoney-text-muted);
+      font-size: var(--xmoney-text-xs-size);
+    }
+  }
+
+  // Quantities are REAL shares, not currency: no decimals invented.
+  .qty {
+    font-variant-numeric: tabular-nums;
+  }
+
+  // Quote cell: price + observation date + the freshness badge stacked.
+  .quote-cell {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+
+    .quote-date {
+      font-size: var(--xmoney-text-xs-size);
+      color: var(--xmoney-text-muted);
+    }
+  }
+
+  .fx-warn {
+    display: inline-flex;
+    vertical-align: middle;
+    color: var(--xmoney-warning);
+
+    .material-symbols-outlined {
+      font-size: 18px;
+    }
+  }
+
+  // Group subtotal: emphasised like the budget totals row.
+  .subtotal-row td {
+    border-top: 1px solid var(--xmoney-border);
+    background: var(--xmoney-surface-2);
+    font-weight: var(--xmoney-weight-semibold);
+  }
+
+  .actions-col {
+    width: 1%;
+  }
+
+  .actions-cell {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--xmoney-space-1);
+    white-space: nowrap;
+  }
+}

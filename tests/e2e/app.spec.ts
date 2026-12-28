@@ -1,0 +1,1485 @@
+import { test, expect } from '@playwright/test';
+
+/**
+ * XMoney end-to-end flows (Tasks 001–005):
+ * 1. the SPA loads and the Dashboard shows backend/database status;
+ * 2. the Database Explorer finds a table, shows its schema and pages records;
+ * 3. Settings switch language and theme mode (light/dark/system);
+ * 4. the application shell navigates, collapses, adapts to mobile and
+ *    renders the UI gallery without console errors (Task 005);
+ * 5. the nginx reverse proxy serves the API on the same origin;
+ * 6. the typed domain endpoints (accounts/transactions/transfers) answer
+ *    through the proxy with computed balances and resolved names;
+ * 7. the XMoney-owned database snapshot (schema version, migrations,
+ *    row counts) answers through the proxy;
+ * 8. the Task 004 ETL runs through the proxy (POST /owned/etl), reports
+ *    `ok`, and the snapshot then reflects the migrated source;
+ * 9. the Task 006 accounts page groups, filters and mutates accounts;
+ * 10. the Task 007 transaction register filters, pages, changes the
+ *     clearing status (through the confirmation dialog) and manages
+ *     splits;
+ * 11. the Task 008 categories & payees page expands its tree, filters,
+ *     creates, hides (with the persisted toggle) and deletes through
+ *     the confirmation dialog, and shows the read-only SIC mappings;
+ * 12. the Task 009 reports page renders the annual result, the account
+ *     balances and the best-effort portfolio, and the dashboard's
+ *     financial card summarises the latest year and links to it.
+ * * 13. the Task 010 schedule page backfills the source's recurring
+ *     families, pauses/resumes rules, records and skips due dates,
+ *     receives the register's `?recurrenceFrom=` deep link and
+ *     projects the cash flow of one account.
+ * * 14. the Task 013 password gate: the login page guards the app,
+ *     wrong/correct passwords behave, and the shell logs out.
+ * * 15. the Task 014 backup card: the settings page runs an owned-
+ *     database backup and restores it through the D11 confirm.
+ *
+ * Selectors are `data-testid` attributes so the suite is language-agnostic.
+ *
+ * Task 013 auth: when the stack carries `XMONEY_AUTH_PASSWORD` the
+ * suite logs in once (beforeAll) and seeds the persisted session into
+ * localStorage before every page boots (addInitScript); the raw
+ * `page.request` calls carry the bearer token via `authHeaders()`.
+ * With a blank password the stack is open and the auth tests skip.
+ */
+
+const PASSWORD = process.env.XMONEY_AUTH_PASSWORD ?? '';
+
+/** Bearer token from the beforeAll login (empty when auth is off). */
+let token = '';
+/** Session expiry in epoch seconds (the persisted shape's field). */
+let expiresAt = 0;
+
+/** Options carrying the bearer token for the raw request calls. */
+const authHeaders = () => (token ? { headers: { Authorization: `Bearer ${token}` } } : {});
+
+test.beforeAll(async ({ request }) => {
+  const status = await (await request.get('/api/v1/auth/status')).json();
+  if (status.enabled && PASSWORD.trim()) {
+    const login = await request.post('/api/v1/auth/login', {
+      data: { password: PASSWORD },
+    });
+    expect(login.ok()).toBeTruthy();
+    const body = await login.json();
+    token = body.token;
+    expiresAt = body.expires_at;
+  }
+});
+
+test.beforeEach(async ({ page }) => {
+  if (!token) return;
+  // Seed the persisted session before the app boots — init scripts run
+  // before any page script, on every navigation.
+  await page.addInitScript(
+    ([key, value]) => window.localStorage.setItem(key, value),
+    ['xmoney.session', JSON.stringify({ token, expiresAt })],
+  );
+});
+
+test.describe('Dashboard', () => {
+  test('shows backend and database status', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByTestId('overview-page')).toBeVisible();
+    await expect(page.getByTestId('backend-status')).toContainText(/ok/i);
+    await expect(page.getByTestId('db-integrity')).toContainText(/ok/i);
+    // Table count is a positive integer (60 in the real database).
+    const tableCount = Number(await page.getByTestId('db-table-count').textContent());
+    expect(tableCount).toBeGreaterThan(0);
+    const size = await page.getByTestId('db-size').textContent();
+    expect(size).toMatch(/\d/);
+  });
+});
+
+test.describe('Database Explorer', () => {
+  test('searches, opens a table and pages records', async ({ page }) => {
+    await page.goto('/explorer');
+    await expect(page.getByTestId('explorer-page')).toBeVisible();
+
+    // The table list is loaded and searchable ('TRN' matches TRN, TRN_XFER,
+    // TRN_SPLIT, views v_TRN/v_TRN_XFER, ... in the real database).
+    await expect(page.getByTestId('table-list')).toBeVisible();
+    await page.getByTestId('table-search').fill('TRN');
+    await expect(page.getByTestId('table-item').first()).toBeVisible();
+    expect(await page.getByTestId('table-item').count()).toBeGreaterThan(1);
+    // Narrow it down and open the transfers table:
+    await page.getByTestId('table-search').fill('TRN_XFER');
+    await page.getByTestId('table-item').first().click();
+
+    // Schema panel shows columns and the primary/foreign key info.
+    await expect(page.getByTestId('table-detail')).toBeVisible();
+    await expect(page.getByTestId('column-row').first()).toBeVisible();
+
+    // Records table with pagination.
+    await expect(page.getByTestId('records-table')).toBeVisible();
+    const total = await page.getByTestId('records-total').textContent();
+    expect(Number(total)).toBeGreaterThan(0);
+    const nextButton = page.getByTestId('records-next');
+    if (await nextButton.isEnabled()) {
+      await nextButton.click();
+      await expect(page.getByTestId('records-page-indicator')).toContainText('2');
+    }
+
+    // Sorting by a column works.
+    await page.getByTestId('column-sort-button').first().click();
+    await expect(page.getByTestId('records-table')).toBeVisible();
+  });
+});
+
+test.describe('Settings', () => {
+  test('switches language and theme', async ({ page }) => {
+    await page.goto('/settings');
+    await expect(page.getByTestId('settings-page')).toBeVisible();
+
+    // Language switch (it <-> en): the app title/subtitle changes.
+    const languageSelect = page.getByTestId('language-select');
+    await expect(languageSelect).toBeVisible();
+    await languageSelect.selectOption('en');
+    await expect(page.getByTestId('settings-version')).toBeVisible();
+    await languageSelect.selectOption('it');
+
+    // Theme mode: the radio group drives the root dark-theme class.
+    // (Click the native input: the mat-radio-button host has a dead zone
+    // between the circle and the label.)
+    await expect(page.getByTestId('theme-mode-group')).toBeVisible();
+    await page.getByTestId('theme-mode-dark').locator('input').click();
+    await expect(page.locator('html')).toHaveClass(/dark-theme/);
+    await page.getByTestId('theme-mode-light').locator('input').click();
+    await expect(page.locator('html')).not.toHaveClass(/dark-theme/);
+    await page.getByTestId('theme-mode-system').locator('input').click();
+    await expect(page.getByTestId('theme-mode-system').locator('input')).toBeChecked();
+  });
+
+  test('backs up and restores the owned database (Task 014)', async ({ page }) => {
+    await page.goto('/settings');
+    await expect(page.getByTestId('backup-card')).toBeVisible();
+
+    // The backup volume persists across runs: remember the row count
+    // and the current newest name, then run a backup.
+    const rows = page.locator('[data-testid="backup-list"] .backup-row');
+    const before = await rows.count();
+    await page.getByTestId('backup-run').click();
+    // Signal write-back and the list re-render lag a frame: poll.
+    await expect
+      .poll(async () => rows.count(), { timeout: 10_000 })
+      .toBe(before + 1);
+
+    // The newest row is the one just created (names are timestamps):
+    // restore it through the D11 confirm.
+    const newest = rows.first();
+    const name = await newest.getAttribute('data-name');
+    expect(name).toMatch(/^xmoney-\d{8}-\d{6}\.sqlite$/);
+    await newest.getByTestId('backup-restore').click();
+    const dialog = page.getByTestId('confirm-dialog');
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText(name!);
+    await dialog.getByTestId('confirm-accept').click();
+    // The restore replaces the database in place: the snackbar confirms
+    // and the list survives (the backup itself is not consumed). The
+    // «Backup creato.» snackbar may still be exiting — filter by text
+    // instead of a bare container locator (strict mode).
+    await expect(
+      page
+        .locator('mat-snack-bar-container')
+        .filter({ hasText: 'Database ripristinato.' }),
+    ).toBeVisible();
+    await expect.poll(async () => rows.count(), { timeout: 10_000 }).toBe(before + 1);
+  });
+});
+
+test.describe('Shell (Task 005)', () => {
+  test('navigates through the sidebar and reaches the accounts section', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByTestId('sidebar')).toBeVisible();
+    await expect(page.getByTestId('shell-content')).toBeVisible();
+    // 9 main sections (Task 008 added categories) + explorer + UI
+    // gallery route (production build: the gallery *link* is dev-only,
+    // the route always exists).
+    await expect(page.locator('a.nav-item')).toHaveCount(10);
+
+    await page.locator('a[href="/accounts"]').first().click();
+    await expect(page).toHaveURL(/\/accounts$/);
+    // Task 006: the accounts page replaced the placeholder.
+    await expect(page.getByTestId('accounts-new')).toBeVisible();
+    // The breadcrumb names the current section.
+    await expect(page.locator('.shell-crumbs')).toContainText('Conti');
+  });
+
+  test('collapses the sidebar to icons-only and restores it', async ({ page }) => {
+    await page.goto('/');
+    const toggle = page.getByTestId('sidebar-toggle');
+    await expect(toggle).toBeVisible();
+    const sidebar = page.getByTestId('sidebar');
+    const expandedWidth = (await sidebar.boundingBox())?.width ?? 0;
+    await toggle.click();
+    await expect(page.locator('.shell')).toHaveClass(/is-collapsed/);
+    await expect(page.locator('.nav-label').first()).toBeHidden();
+    // The rail stays visible as icons-only: narrower than the extended
+    // sidebar, icons still rendered (a fully closed drawer would fail this).
+    await expect(sidebar).toBeVisible();
+    const collapsedWidth = (await sidebar.boundingBox())?.width ?? 0;
+    expect(collapsedWidth).toBeLessThan(expandedWidth / 2);
+    await expect(sidebar.locator('.nav-icon').first()).toBeVisible();
+    await toggle.click();
+    await expect(page.locator('.shell')).not.toHaveClass(/is-collapsed/);
+    await expect(page.locator('.nav-label').first()).toBeVisible();
+  });
+
+  test('uses the overlay drawer on a phone viewport', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/');
+    const toggle = page.getByTestId('nav-toggle');
+    await expect(toggle).toBeVisible();
+    await expect(page.locator('.nav-item').first()).toBeHidden();
+    await toggle.click();
+    await expect(page.locator('.nav-item').first()).toBeVisible();
+    // Navigating closes the overlay drawer automatically.
+    await page.locator('a[href="/reports"]').first().click();
+    await expect(page).toHaveURL(/\/reports$/);
+    await expect(page.locator('.nav-item').first()).toBeHidden();
+  });
+
+  test('cycles the theme from the top bar and via the settings menu', async ({ page }) => {
+    await page.goto('/');
+    const cycle = page.getByTestId('theme-cycle');
+    await expect(cycle).toBeVisible();
+    // system → light → dark
+    await cycle.click();
+    await cycle.click();
+    await expect(page.locator('html')).toHaveClass(/dark-theme/);
+    // dark → system (headless Chromium reports a light OS preference).
+    await cycle.click();
+    await expect(page.locator('html')).not.toHaveClass(/dark-theme/);
+
+    await page.getByTestId('settings-menu-trigger').click();
+    await expect(page.getByTestId('menu-theme-dark')).toBeVisible();
+    await page.getByTestId('menu-theme-dark').click();
+    await expect(page.locator('html')).toHaveClass(/dark-theme/);
+  });
+
+  test('renders the UI gallery with its components', async ({ page }) => {
+    await page.goto('/ui-gallery');
+    await expect(page.getByTestId('gallery-page')).toBeVisible();
+    await expect(page.getByTestId('gallery-section-palette')).toBeVisible();
+    await expect(page.getByTestId('gallery-section-amounts')).toBeVisible();
+
+    // Dialog and snackbar provisions.
+    await page.getByTestId('gallery-open-dialog').click();
+    await expect(page.getByTestId('gallery-dialog-title')).toBeVisible();
+    await page.getByTestId('dialog-cancel').click();
+    await page.getByTestId('gallery-show-snackbar').click();
+    await expect(page.locator('.mdc-snackbar, mat-snack-bar-container').first()).toBeVisible();
+  });
+
+  test('shows the institution icons section with modes, size, colour and fallback', async ({
+    page,
+  }) => {
+    await page.goto('/ui-gallery');
+    const section = page.getByTestId('gallery-section-banks');
+    await expect(section).toBeVisible();
+
+    // Every catalogue entry + the fallback cell, each with its name.
+    const cells = page.getByTestId('gallery-banks-grid').locator('.bank-cell');
+    await expect(cells).toHaveCount(24); // 23 institutions + 1 fallback
+    await expect(cells.first()).toContainText('Poste Italiane');
+    await expect(cells.last()).toContainText('Istituto fuori catalogo');
+
+    // Mode switch: compact renders the mask chip, original the <img>.
+    await section.getByTestId('gallery-banks-mode').locator('input[value="original"]').click();
+    await expect(
+      page.getByTestId('gallery-banks-grid').locator('img[data-testid="xm-institution-icon"]').first(),
+    ).toBeVisible();
+    await section.getByTestId('gallery-banks-mode').locator('input[value="compact"]').click();
+    await expect(
+      page
+        .getByTestId('gallery-banks-grid')
+        .locator('span[data-testid="xm-institution-icon"] .inst-mask')
+        .first(),
+    ).toBeVisible();
+
+    // Fallback: an unknown institution still renders the generic pictogram.
+    const maskValue = await cells
+      .last()
+      .locator('.inst-mask')
+      .evaluate((el) => getComputedStyle(el).getPropertyValue('--inst-mask'));
+    expect(maskValue).toContain('generic-bank.svg');
+  });
+
+  test('shows the entity pictogram section with filters, modes, size and combos', async ({
+    page,
+  }) => {
+    await page.goto('/ui-gallery');
+    const section = page.getByTestId('gallery-section-entities');
+    await expect(section).toBeVisible();
+
+    // Every catalogue entry, each with its label and technical id.
+    const cells = page.getByTestId('gallery-entities-grid').locator('[data-testid="entity-cell"]');
+    await expect(cells).toHaveCount(136);
+    const first = cells.first();
+    await expect(first).toContainText('Conto corrente');
+    await expect(first.locator('code')).toHaveText('account:bank-account');
+
+    // Group filter narrows the grid (payment has 12 entries).
+    await section.getByTestId('gallery-entities-group').selectOption('payment');
+    await expect(cells).toHaveCount(12);
+    await section.getByTestId('gallery-entities-group').selectOption('all');
+
+    // Search matches id, key, label and aliases (case-insensitive).
+    await section.getByTestId('gallery-entities-search').fill('DIVIDENDO');
+    await expect(cells).toHaveCount(1);
+    await expect(cells.first()).toContainText('transaction:dividend');
+    await section.getByTestId('gallery-entities-search').fill('');
+
+    // Semantic mode paints with the catalogue suggestion (#34D399 →
+    // rgb(52, 211, 153)); the re-render lags a frame, so poll.
+    await section.getByTestId('gallery-entities-mode').locator('input[value="semantic"]').click();
+    const dividendMask = cells.filter({ hasText: 'transaction:dividend' }).locator('.xm-icon__mask');
+    await expect
+      .poll(async () =>
+        dividendMask.evaluate((el) => getComputedStyle(el).backgroundColor).catch(() => ''),
+      )
+      .toBe('rgb(52, 211, 153)');
+
+    // Size control drives the token-driven data attribute.
+    await section.getByTestId('gallery-entities-size').selectOption('48');
+    await expect(
+      page.getByTestId('gallery-entities-grid').locator('.xm-icon').first(),
+    ).toHaveAttribute('data-size', '48');
+
+    // Logo + pictogram combinations (institution logo beside entity icon).
+    const combos = page.getByTestId('gallery-entities-combos').locator('[data-testid="entity-combo"]');
+    await expect(combos).toHaveCount(4);
+    await expect(combos.first()).toBeVisible();
+  });
+
+  test('loads every section without console errors', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('console', (message) => {
+      if (message.type() === 'error') errors.push(message.text());
+    });
+    page.on('pageerror', (error) => errors.push(error.message));
+
+    for (const path of ['/', '/accounts', '/transactions', '/explorer', '/settings', '/ui-gallery']) {
+      await page.goto(path);
+      await expect(page.getByTestId('shell-content')).toBeVisible();
+    }
+    expect(errors).toEqual([]);
+  });
+});
+
+test.describe('Reverse proxy', () => {
+  test('serves the API on the same origin as the SPA', async ({ page }) => {
+    await page.goto('/');
+    const response = await page.request.get('/api/v1/health', authHeaders());
+    expect(response.ok()).toBeTruthy();
+    const body = await response.json();
+    expect(body.status).toBe('ok');
+
+    const schemaResponse = await page.request.get('/api/v1/database/info', authHeaders());
+    expect(schemaResponse.ok()).toBeTruthy();
+    const info = await schemaResponse.json();
+    expect(info.read_only).toBe(true);
+    expect(info.integrity).toBe('ok');
+  });
+
+  test('serves Swagger UI', async ({ page }) => {
+    const response = await page.request.get('/swagger-ui/', authHeaders());
+    expect(response.ok()).toBeTruthy();
+    expect(response.headers()['content-type']).toContain('text/html');
+  });
+});
+
+test.describe('Domain (Task 002)', () => {
+  test('serves typed domain entities through the proxy', async ({ page }) => {
+    await page.goto('/');
+
+    // Accounts carry computed balances (numbers, never null).
+    const accountsResponse = await page.request.get('/api/v1/domain/accounts', authHeaders());
+    expect(accountsResponse.ok()).toBeTruthy();
+    const accounts = await accountsResponse.json();
+    expect(Array.isArray(accounts)).toBe(true);
+    expect(accounts.length).toBeGreaterThan(0);
+    for (const account of accounts.slice(0, 5)) {
+      expect(typeof account.balance).toBe('number');
+      expect(typeof account.name).toBe('string');
+    }
+
+    // Transactions page: bounded by the requested limit, names resolved.
+    const txResponse = await page.request.get('/api/v1/domain/transactions?limit=5', authHeaders());
+    expect(txResponse.ok()).toBeTruthy();
+    const txPage = await txResponse.json();
+    expect(txPage.total).toBeGreaterThan(0);
+    expect(txPage.transactions.length).toBeLessThanOrEqual(5);
+    for (const tx of txPage.transactions) {
+      expect(typeof tx.account_name).toBe('string');
+      expect(typeof tx.amount).toBe('number');
+    }
+
+    // Transfers: pairs with both legs resolved.
+    const transferResponse = await page.request.get('/api/v1/domain/transfers?limit=5', authHeaders());
+    expect(transferResponse.ok()).toBeTruthy();
+    const transferPage = await transferResponse.json();
+    expect(transferPage.total).toBeGreaterThan(0);
+    for (const pair of transferPage.transfers) {
+      expect(typeof pair.from.account_name).toBe('string');
+      expect(typeof pair.to.account_name).toBe('string');
+    }
+  });
+});
+
+test.describe('Owned database (Task 003) + ETL (Task 004)', () => {
+  test('serves the owned-database snapshot through the proxy', async ({ page }) => {
+    await page.goto('/');
+
+    const response = await page.request.get('/api/v1/owned/info', authHeaders());
+    expect(response.ok()).toBeTruthy();
+    const body = await response.json();
+
+    // Migrated through the write-path schema (Tasks 006/007), the
+    // per-account icon columns (Task 016 follow-up), the
+    // categories/payees/SIC schema (Task 008), the recurrence family
+    // (Task 010), the budgets write path (Task 011) and the
+    // investments family (Task 012), all migrations recorded.
+    expect(body.schema_version).toBe(8);
+    expect(body.migrations).toHaveLength(8);
+    expect(body.migrations[0].name).toBe('0001_init');
+    expect(body.migrations[1].name).toBe('0002_accounts_write');
+    expect(body.migrations[2].name).toBe('0003_transaction_status');
+    expect(body.migrations[3].name).toBe('0004_account_icons');
+    expect(body.migrations[4].name).toBe('0005_categories_payees');
+    expect(body.migrations[5].name).toBe('0006_recurrences');
+    expect(body.migrations[6].name).toBe('0007_budgets_write');
+    expect(body.migrations[7].name).toBe('0008_investments');
+    for (const migration of body.migrations) {
+      expect(typeof migration.applied_at).toBe('string');
+    }
+
+    // The domain tables exist.
+    const names = body.tables.map((t: { name: string }) => t.name);
+    for (const table of ['accounts', 'transactions', 'transfers', 'budgets']) {
+      expect(names).toContain(table);
+    }
+    // Task 010: the recurrence family is part of the owned schema.
+    for (const table of ['recurrences', 'recurrence_occurrences']) {
+      expect(names).toContain(table);
+    }
+    // Task 012: the investment family is part of the owned schema.
+    for (const table of ['securities', 'positions', 'price_observations']) {
+      expect(names).toContain(table);
+    }
+  });
+
+  test('runs the ETL through the proxy and reconciles the source', async ({ page }) => {
+    await page.goto('/');
+
+    // The ETL is idempotent — safe to run against a live stack.
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+    const report = await etl.json();
+    expect(report.ok).toBe(true);
+    expect(typeof report.ran_at).toBe('string');
+    // Fifteen families, in FK order, with row counts (Task 008 added
+    // `sic_codes` between payees and accounts; Task 012 splices the
+    // investment family between accounts and transactions); Task 010
+    // appends the `recurrences` backfill as the last family (outside
+    // the FK order — it only reads `transactions`, never writes it).
+    expect(report.migrated).toHaveLength(15);
+    expect(report.migrated[0].table).toBe('currencies');
+    expect(report.migrated[3].table).toBe('sic_codes');
+    expect(report.migrated[5].table).toBe('securities');
+    expect(report.migrated[13].table).toBe('budget_items');
+    expect(report.migrated[14].table).toBe('recurrences');
+    for (const m of report.migrated) {
+      expect(typeof m.table).toBe('string');
+      expect(m.rows).toBeGreaterThan(0);
+    }
+    // Reconciliation checks exist and all passed.
+    expect(report.checks.length).toBeGreaterThan(0);
+    for (const c of report.checks) {
+      expect(c.ok).toBe(true);
+    }
+
+    // The snapshot now reflects the migrated source (the real database
+    // holds 12,988 transactions; assert > 0 so the suite stays honest
+    // against any source).
+    const info = await (await page.request.get('/api/v1/owned/info', authHeaders())).json();
+    const transactions = info.tables.find(
+      (t: { name: string }) => t.name === 'transactions',
+    );
+    expect(transactions.rows).toBeGreaterThan(0);
+  });
+});
+
+test.describe('Accounts (Task 006)', () => {
+  test('groups migrated accounts by kind with currency subtotals', async ({ page }) => {
+    await page.goto('/');
+    // Idempotent ETL: guarantees the owned accounts exist even on a fresh
+    // volume.
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/accounts');
+    await expect(page.getByTestId('account-group').first()).toBeVisible();
+    await expect(page.getByTestId('account-row').first()).toBeVisible();
+    await expect(page.getByTestId('currency-subtotal').first()).toBeVisible();
+
+    // Task 015 — institution icons: known banks render their logo, the
+    // rest the generic pictogram; every icon is decorative (the name is
+    // rendered next to it).
+    const icons = page.locator('[data-testid="xm-institution-icon"]');
+    await expect(icons.first()).toBeVisible();
+    await expect(icons.first()).toHaveAttribute('aria-hidden', 'true');
+    const masks = await page
+      .locator('.inst-mask')
+      .evaluateAll((elements) =>
+        elements.map((element) => getComputedStyle(element).getPropertyValue('--inst-mask')),
+      );
+    expect(masks.some((mask) => mask.includes('generic-bank.svg'))).toBe(true);
+    expect(masks.some((mask) => !mask.includes('generic-bank.svg'))).toBe(true);
+  });
+
+  test('filters rows by the search box', async ({ page }) => {
+    await page.goto('/accounts');
+    await expect(page.getByTestId('account-row').first()).toBeVisible();
+
+    const search = page.getByTestId('accounts-search');
+    await search.fill('e2e-niente-match');
+    await expect(page.getByTestId('account-row')).toHaveCount(0);
+
+    await search.fill('');
+    await expect(page.getByTestId('account-row').first()).toBeVisible();
+  });
+
+  test('opens the pre-filtered register from an account row', async ({ page }) => {
+    await page.goto('/accounts');
+    await expect(page.getByTestId('account-row').first()).toBeVisible();
+
+    const row = page.getByTestId('account-row').first();
+    const accountName = (await row.locator('.account-name__text').textContent())!.trim();
+    expect(accountName.length).toBeGreaterThan(0);
+
+    await row.getByTestId('account-transactions').click();
+    await expect(page).toHaveURL(/\/transactions\?account=\d+/);
+
+    // The sidebar highlight must follow a programmatic navigation
+    // (routerLinkActive went stale under zoneless change detection).
+    await expect(page.locator('.nav-item.active')).toHaveAttribute('href', '/transactions');
+
+    // The register loads with the account filter seeded from the query
+    // param: the toolbar select shows the account and the rows follow.
+    const accountSelect = page.getByTestId('filter-account');
+    await expect(accountSelect).toContainText(accountName);
+    const rows = page.getByTestId('transaction-row');
+    await expect
+      .poll(async () => {
+        const count = await rows.count();
+        if (count === 0) return true;
+        return (await rows.first().textContent())!.includes(accountName);
+      })
+      .toBe(true);
+  });
+
+  test('creates an account through the dialog, then closes and reopens it', async ({ page }) => {
+    await page.goto('/accounts');
+    const name = 'E2E Test Conta';
+
+    await page.getByTestId('accounts-new').click();
+    await expect(page.getByTestId('account-dialog-title')).toBeVisible();
+    await page.getByTestId('dialog-name').fill(name);
+    await page.getByTestId('dialog-save').click();
+    await expect(page.getByTestId('account-dialog-title')).toBeHidden();
+
+    const row = page.getByTestId('account-row').filter({ hasText: name });
+    await expect(row.first()).toBeVisible();
+    // The snackbar confirms the create; wait it out so it does not
+    // intercept the next click.
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+
+    // State-changing operations confirm first: cancel leaves the
+    // account open and sends nothing.
+    const confirm = page.getByTestId('confirm-dialog');
+    await row.first().getByTestId('account-close').click();
+    await expect(confirm).toBeVisible();
+    await expect(confirm).toContainText(name);
+    await confirm.getByTestId('confirm-cancel').click();
+    await expect(confirm).toBeHidden();
+    await expect(row.first().getByTestId('account-close')).toBeVisible();
+
+    // Accept: the reopen affordance replaces close.
+    await row.first().getByTestId('account-close').click();
+    await expect(confirm).toBeVisible();
+    await confirm.getByTestId('confirm-accept').click();
+    await expect(row.first().getByTestId('account-reopen')).toBeVisible();
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+
+    // Reopen confirms too, and restores the close affordance.
+    await row.first().getByTestId('account-reopen').click();
+    await expect(confirm).toBeVisible();
+    await confirm.getByTestId('confirm-accept').click();
+    await expect(row.first().getByTestId('account-close')).toBeVisible();
+  });
+
+  test('associates a pictogram and a colour with an account (Task 016 follow-up)', async ({
+    page,
+  }) => {
+    await page.goto('/accounts');
+    await expect(page.getByTestId('account-row').first()).toBeVisible();
+
+    // The kind-group header pictogram sits on the 24 px token (user
+    // decision 2026-12-26: «un po' più piccole, tipo 24»).
+    await expect(
+      page.locator('.kind-group__header .xm-icon[data-size="24"]').first(),
+    ).toBeVisible();
+
+    const name = 'E2E Icon Conta';
+    await page.getByTestId('accounts-new').click();
+    await expect(page.getByTestId('account-dialog-title')).toBeVisible();
+    await page.getByTestId('dialog-name').fill(name);
+
+    // Pick a bank logo: open the select, choose the option (the panel
+    // renders lazily — the option lives in the overlay).
+    await page.getByTestId('dialog-icon').click();
+    const option = page
+      .locator('mat-option')
+      .filter({ hasText: 'FinecoBank' })
+      .first();
+    await expect(option).toBeVisible();
+    await option.click();
+
+    // Uncheck «colore suggerito» → the colour input and the live
+    // preview appear; set a custom colour.
+    await page.getByTestId('dialog-icon-color-suggested').locator('input').click();
+    const colorInput = page.getByTestId('dialog-icon-color');
+    await expect(colorInput).toBeVisible();
+    await colorInput.fill('#123456');
+
+    await page.getByTestId('dialog-save').click();
+    await expect(page.getByTestId('account-dialog-title')).toBeHidden();
+
+    // The row re-renders asynchronously (POST → reload): poll for it.
+    // Earlier runs of this test left same-named rows behind (the e2e
+    // volume is disposable), so take the newest one.
+    const row = page.getByTestId('account-row').filter({ hasText: name }).last();
+    await expect(row).toBeVisible();
+    const icon = row.locator('.inst-chip');
+    await expect(icon).toBeVisible();
+    const background = await row
+      .locator('.inst-mask')
+      .evaluate((element) => getComputedStyle(element).backgroundColor);
+    expect(background).toBe('rgb(18, 52, 86)');
+
+    // The white glyph chip (user decision 2026-12-26: «applica sfondo
+    // bianco ai glifi»): the bank chip, the row pictogram chip and the
+    // kind header chip all sit on the white token in the browser.
+    await expect(icon).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(
+      page.locator('.account-row xm-icon.xm-icon--chip').first(),
+    ).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(
+      page.locator('.kind-group__header xm-icon.xm-icon--chip').first(),
+    ).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+
+    // The choice is persisted server-side (migration 0004).
+    const accounts = await (await page.request.get('/api/v1/owned/accounts', authHeaders())).json();
+    const stored = accounts.find(
+      (account: { name: string; icon_id: string | null }) =>
+        account.name === name && account.icon_id === 'fineco',
+    );
+    expect(stored).toBeTruthy();
+    expect(stored.icon_color).toBe('#123456');
+  });
+
+  test('the hide-closed filter survives a page reload (persisted preference)', async ({
+    page,
+  }) => {
+    await page.goto('/accounts');
+    await expect(page.getByTestId('account-row').first()).toBeVisible();
+
+    // The migrated database carries plenty of closed accounts, so the
+    // filter visibly bites.
+    const before = await page.getByTestId('account-row').count();
+    const rows = page.getByTestId('account-row');
+    const checkbox = page.locator('[data-testid="hide-closed"] input');
+    await checkbox.check();
+    await expect(checkbox).toBeChecked();
+    // The filtered list re-renders asynchronously: poll until it bites.
+    await expect.poll(() => rows.count()).toBeLessThan(before);
+    const after = await rows.count();
+    // The write-back effect flushes asynchronously: wait for the storage
+    // write before reloading, or the reload can outrun it.
+    await expect
+      .poll(() => page.evaluate(() => localStorage.getItem('accounts.hideClosed')))
+      .toBe('true');
+
+    await page.reload();
+    await expect(page.getByTestId('account-row').first()).toBeVisible();
+    // The preference comes back checked and the filter is applied.
+    await expect(checkbox).toBeChecked();
+    expect(await page.getByTestId('account-row').count()).toBe(after);
+
+    // Restore the default for the tests that follow.
+    await checkbox.uncheck();
+    await expect(checkbox).not.toBeChecked();
+    await expect.poll(() => rows.count()).toBe(before);
+  });
+});
+
+test.describe('Transactions (Task 007)', () => {
+  test('loads the register with resolved names, amounts and statuses', async ({ page }) => {
+    await page.goto('/');
+    // Idempotent ETL: guarantees the owned register exists even on a
+    // fresh volume.
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/transactions');
+    await expect(page.getByTestId('transaction-row').first()).toBeVisible();
+    // The pager reports the migrated volume (> 0 transactions) and the
+    // status badge renders on the first row.
+    await expect(page.getByTestId('transactions-pager')).toContainText(
+      /[1-9]\d*\s(movimenti|transactions)/,
+    );
+    await expect(
+      page.getByTestId('transaction-row').first().getByTestId('xm-badge').first(),
+    ).toBeVisible();
+  });
+
+  test('filters the register by account and restores it with the clear button', async ({
+    page,
+  }) => {
+    await page.goto('/transactions');
+    await expect(page.getByTestId('transaction-row').first()).toBeVisible();
+
+    // Pick the first real account in the dropdown (option 0 is «Tutti»).
+    const accountSelect = page.getByTestId('filter-account');
+
+    // The account filter leads the toolbar at (nearly) the full width;
+    // the other filters follow it (phone feedback).
+    const toolbarBox = (await page.getByTestId('transactions-toolbar').boundingBox())!;
+    const accountBox = (await accountSelect.boundingBox())!;
+    expect(accountBox.width).toBeGreaterThan(toolbarBox.width * 0.9);
+
+    await accountSelect.click();
+    const option = page.locator('mat-option').nth(1);
+    const accountName = (await option.textContent())!.trim();
+    await option.click();
+    await expect(accountSelect).toContainText(accountName);
+    // The filtered list re-renders asynchronously: poll until every row
+    // (or none) belongs to the selected account.
+    const rows = page.getByTestId('transaction-row');
+    await expect
+      .poll(async () => {
+        const count = await rows.count();
+        if (count === 0) return true;
+        return (await rows.first().textContent())!.includes(accountName);
+      })
+      .toBe(true);
+
+    // A memo search that matches nothing shows the no-results state.
+    await page.getByTestId('filter-memo').fill('e2e-niente-match');
+    await page.getByTestId('filter-memo').press('Enter');
+    await expect(rows).toHaveCount(0);
+    await expect(page.getByTestId('xm-empty-state')).toBeVisible();
+
+    // Clear restores the unfiltered register (the select falls back to
+    // «Tutti»/«All», so the account name is gone from its trigger).
+    await page.getByTestId('filters-clear').click();
+    await expect(rows.first()).toBeVisible();
+    await expect(accountSelect).not.toContainText(accountName);
+    // The memo search field stays visible like the other filters…
+    await expect(page.getByTestId('filter-memo')).toBeVisible();
+    // …and the toolbar's buttons sit on their own row, below it.
+    const memoBox = (await page.getByTestId('filter-memo').boundingBox())!;
+    const clearBox = (await page.getByTestId('filters-clear').boundingBox())!;
+    expect(clearBox.y).toBeGreaterThan(memoBox.y);
+  });
+
+  test('changes the clearing status through the confirmation dialog', async ({ page }) => {
+    await page.goto('/transactions');
+    const row = page.getByTestId('transaction-row').first();
+    await expect(row).toBeVisible();
+
+    await row.getByTestId('tx-actions').click();
+    // The row's current status is disabled; pick whichever of the two
+    // remaining statuses is enabled (the ETL seeds everything uncleared,
+    // but the owned volume is persistent).
+    const reconciled = page.getByTestId('tx-status-reconciled');
+    const cleared = page.getByTestId('tx-status-cleared');
+    const target = (await reconciled.isEnabled()) ? reconciled : cleared;
+    const targetText = ((await target.textContent()) ?? '').trim();
+    await target.click();
+
+    // D11: the state change confirms first.
+    const confirm = page.getByTestId('confirm-dialog');
+    await expect(confirm).toBeVisible();
+    await confirm.getByTestId('confirm-accept').click();
+
+    // The row reloads with the new status badge.
+    await expect(row).toContainText(new RegExp(targetText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+  });
+
+  test('pages through the register with prev/next', async ({ page }) => {
+    await page.goto('/transactions');
+    await expect(page.getByTestId('transaction-row').first()).toBeVisible();
+
+    const pager = page.getByTestId('transactions-pager');
+    const next = page.getByTestId('page-next');
+    await expect(next).toBeEnabled();
+    await next.click();
+    await expect(pager).toContainText(/Pagina 2|Page 2/);
+    await expect(page.getByTestId('page-prev')).toBeEnabled();
+
+    await page.getByTestId('page-prev').click();
+    await expect(pager).toContainText(/Pagina 1|Page 1/);
+    await expect(page.getByTestId('page-prev')).toBeDisabled();
+  });
+
+  test('opens the splits dialog and adds a split', async ({ page }) => {
+    await page.goto('/transactions');
+    const row = page.getByTestId('transaction-row').first();
+    await expect(row).toBeVisible();
+
+    await row.getByTestId('tx-actions').click();
+    await page.getByTestId('tx-splits').click();
+    const dialog = page.locator('app-splits-dialog');
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByTestId('splits-context')).toBeVisible();
+
+    await dialog.getByTestId('splits-add-amount').fill('12.5');
+    await dialog.getByTestId('splits-add').click();
+    // The snackbar confirms; the list re-renders with the new split.
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeVisible();
+    await expect.poll(async () => dialog.getByTestId('split-row').count()).toBeGreaterThan(0);
+
+    await dialog.getByTestId('splits-close').click();
+    await expect(dialog).toBeHidden();
+  });
+
+  test('shows the memo as a sub-line under its row', async ({ page }) => {
+    await page.goto('/transactions');
+    await expect(page.getByTestId('transaction-row').first()).toBeVisible();
+
+    // Most of the migrated ledger's first rows carry a memo: the
+    // register renders it under the row, never in a squashed column
+    // (rows without a memo have no sub-line — adjacency is pinned by
+    // vitest).
+    const memoRows = page.getByTestId('memo-row');
+    await expect(memoRows.first()).toBeVisible();
+    await expect(memoRows.first()).toContainText(/\S{4,}/);
+    expect(await memoRows.count()).toBeGreaterThan(0);
+    expect(await memoRows.count()).toBeLessThan(await page.getByTestId('transaction-row').count());
+
+    // The sub-line starts under the second column: an empty gutter
+    // occupies the first column's track, the memo spans the rest
+    // (six data columns in the canonical order of a fresh context).
+    const cells = memoRows.first().locator('td');
+    await expect(cells).toHaveCount(2);
+    await expect(cells.first()).toHaveText('');
+    await expect(cells.nth(1)).toHaveAttribute('colspan', '6');
+  });
+
+  test('reorders the register columns by dragging a header', async ({ page }) => {
+    await page.goto('/transactions');
+    await expect(page.getByTestId('transaction-row').first()).toBeVisible();
+
+    const headers = page.locator('thead th.draggable-col');
+    const firstHeader = async () => ((await headers.first().textContent()) ?? '').trim();
+    await expect.poll(firstHeader).toMatch(/Data|Date/);
+
+    // Drag "Data" onto the last header: the column moves to the end.
+    // CDK ignores a single-jump dragTo (it never crosses the drag
+    // threshold) — drive the mouse in steps instead.
+    const source = await headers.first().boundingBox();
+    const target = await headers.last().boundingBox();
+    expect(source).not.toBeNull();
+    expect(target).not.toBeNull();
+    if (source && target) {
+      await page.mouse.move(
+        source.x + source.width / 2,
+        source.y + source.height / 2,
+      );
+      await page.mouse.down();
+      await page.mouse.move(
+        source.x + source.width / 2 + 8,
+        source.y + source.height / 2,
+        { steps: 3 },
+      );
+      await page.mouse.move(
+        target.x + target.width / 2,
+        target.y + target.height / 2,
+        { steps: 12 },
+      );
+      await page.mouse.up();
+    }
+    await expect
+      .poll(firstHeader)
+      .toMatch(/Conto|Account|Categoria|Category|Contropartito|Counterparty|Importo|Amount|Stato|Status/);
+    await expect(page.getByTestId('columns-reset')).toBeVisible();
+
+    // Reset restores the canonical order.
+    await page.getByTestId('columns-reset').click();
+    await expect.poll(firstHeader).toMatch(/Data|Date/);
+  });
+});
+
+test.describe('Categories & payees (Task 008)', () => {
+  test('shows the category tree, expands it, filters by name and reads the SIC mappings', async ({
+    page,
+  }) => {
+    // The migrated database is the source of the rows: run the ETL so a
+    // fresh volume still carries the tree and the SIC mappings.
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/categories');
+    const table = page.getByTestId('category-table');
+    await expect(table).toBeVisible();
+    // The migrated tree has two roots; their children stay hidden
+    // while collapsed.
+    await expect(table).toContainText('SPESA');
+    await expect(table).toContainText('REDDITO');
+    await expect(table).not.toContainText('Alimentazione');
+
+    await page.getByTestId('expand-all').click();
+    await expect(table).toContainText('Alimentazione');
+
+    // Search switches the table to a flat, filtered list.
+    const search = page.getByTestId('categories-search');
+    await search.fill('Alimentari');
+    await expect(table).toContainText('alimentari e varie');
+    // A filter that matches nothing shows the empty state.
+    await search.fill('zzz-nessun-risultato');
+    await expect(
+      page.getByTestId('xm-empty-state').filter({ hasText: /corrisponde|matches/ }).first(),
+    ).toBeVisible();
+    // Clearing the filter restores the tree (still expanded).
+    await search.fill('');
+    await expect(table).toContainText('Alimentazione');
+
+    // The SIC section is read-only and carries the migrated mappings.
+    const sic = page.getByTestId('sic-table');
+    await expect(sic).toContainText('4011');
+    await expect(sic.locator('button')).toHaveCount(0);
+  });
+
+  test('creates a category and a payee through the dialogs', async ({ page }) => {
+    await page.goto('/categories');
+    await expect(page.getByTestId('category-table').getByTestId('category-row').first()).toBeVisible();
+
+    const suffix = Date.now();
+    const categoryName = `E2E Categoria ${suffix}`;
+    await page.getByTestId('categories-new').click();
+    await expect(page.getByTestId('category-dialog-title')).toBeVisible();
+    await page.getByTestId('dialog-name').fill(categoryName);
+    await page.getByTestId('dialog-save').click();
+    await expect(page.getByTestId('category-dialog-title')).toBeHidden();
+    const categoryRow = page
+      .getByTestId('category-row')
+      .filter({ hasText: categoryName })
+      .last();
+    await expect(categoryRow).toBeVisible();
+    // Migrated-source provenance badge on the fixture rows; the new
+    // row carries no provenance badge.
+    await expect(page.getByTestId('category-table')).toContainText(/Creato in XMoney|Created in XMoney/);
+    // Wait the snackbar out so it does not intercept the next click.
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+
+    const payeeName = `E2E Controparte ${suffix}`;
+    await page.getByTestId('payee-new').click();
+    await expect(page.getByTestId('payee-dialog-title')).toBeVisible();
+    await page.getByTestId('dialog-name').fill(payeeName);
+    await page.getByTestId('dialog-save').click();
+    await expect(page.getByTestId('payee-dialog-title')).toBeHidden();
+    const payeeRow = page
+      .getByTestId('payee-row')
+      .filter({ hasText: payeeName })
+      .last();
+    await expect(payeeRow).toBeVisible();
+  });
+
+  test('hides a payee, reveals it with the persisted toggle and deletes it', async ({
+    page,
+  }) => {
+    await page.goto('/categories');
+    await expect(page.getByTestId('payee-row').first()).toBeVisible();
+
+    const name = `E2E Nascosta ${Date.now()}`;
+    await page.getByTestId('payee-new').click();
+    await page.getByTestId('dialog-name').fill(name);
+    await page.locator('[data-testid="dialog-hidden"] input').check();
+    await page.getByTestId('dialog-save').click();
+    await expect(page.getByTestId('payee-dialog-title')).toBeHidden();
+    // Hidden payees are filtered out while the toggle is off.
+    await expect(
+      page.getByTestId('payee-row').filter({ hasText: name }),
+    ).toHaveCount(0);
+
+    const showHidden = page.locator('[data-testid="show-hidden-payees"] input');
+    await showHidden.check();
+    const row = page.getByTestId('payee-row').filter({ hasText: name }).last();
+    await expect(row).toBeVisible();
+    await expect(row).toContainText(/Nascosta|Hidden/);
+    // The preference write-back flushes asynchronously: wait for the
+    // storage write before reloading, or the reload can outrun it.
+    await expect
+      .poll(() => page.evaluate(() => localStorage.getItem('categories.showHiddenPayees')))
+      .toBe('true');
+
+    await page.reload();
+    await expect(row).toBeVisible();
+    await expect(showHidden).toBeChecked();
+
+    // Delete through the confirmation dialog.
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+    await row.getByTestId('payee-delete').click();
+    const confirm = page.getByTestId('confirm-dialog');
+    await expect(confirm).toBeVisible();
+    await expect(confirm).toContainText(name);
+    await confirm.getByTestId('confirm-accept').click();
+    await expect(row).toHaveCount(0);
+
+    // Restore the default for the tests that follow.
+    await showHidden.uncheck();
+    await expect(showHidden).not.toBeChecked();
+    await expect
+      .poll(() => page.evaluate(() => localStorage.getItem('categories.showHiddenPayees')))
+      .toBe('false');
+  });
+
+  test('refuses to delete a category still in use (409)', async ({ page }) => {
+    await page.goto('/categories');
+    const table = page.getByTestId('category-table');
+    await expect(table).toContainText('SPESA');
+    // 'Alimentari' (thousands of transactions in the real database)
+    // sits two levels below the root: expand the tree first. The exact
+    // name filter keeps the other «alimentari…» siblings out.
+    await page.getByTestId('expand-all').click();
+    const row = table
+      .getByTestId('category-row')
+      .filter({ has: page.locator('.name-cell__text', { hasText: /^Alimentari$/ }) })
+      .first();
+    await expect(row).toBeVisible();
+
+    await row.getByTestId('category-delete').click();
+    const confirm = page.getByTestId('confirm-dialog');
+    await expect(confirm).toBeVisible();
+    await expect(confirm).toContainText('Alimentari');
+    await confirm.getByTestId('confirm-accept').click();
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toContainText(/ancora in uso|in use/);
+    // The row survives.
+    await expect(row).toBeVisible();
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+  });
+});
+
+test.describe('Reports (Task 009)', () => {
+  test('shows the annual result, the account balances and the portfolio', async ({
+    page,
+  }) => {
+    // The migrated database is the source of the rows: run the ETL so a
+    // fresh volume still carries the ledger.
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/reports');
+    const annual = page.getByTestId('annual-table');
+    await expect(annual).toBeVisible();
+    // The real database spans several years (its 2028-dated giroconto
+    // rows are not transfer pairs, so they count); newest year first.
+    expect(await page.getByTestId('annual-row').count()).toBeGreaterThan(1);
+    await expect(annual).toContainText('2026');
+    await expect(page.getByTestId('annual-row').first()).toContainText(/20\d\d/);
+
+    // Balances + the best-effort investment portfolio.
+    await expect(page.getByTestId('balance-table')).toBeVisible();
+    expect(await page.getByTestId('balance-row').count()).toBeGreaterThan(0);
+    await expect(page.getByTestId('portfolio-value')).toContainText(/\d/);
+  });
+
+  test('the dashboard financial card summarises the latest year and links to the reports', async ({
+    page,
+  }) => {
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/');
+    await expect(page.getByTestId('financial-card')).toBeVisible();
+    await expect(page.getByTestId('financial-year')).toContainText(/20\d\d/);
+    await expect(page.getByTestId('financial-income')).toContainText(/\d/);
+    await expect(page.getByTestId('financial-portfolio')).toContainText(/\d/);
+    await page.getByTestId('financial-open').click();
+    await expect(page).toHaveURL(/\/reports$/);
+    await expect(page.getByTestId('reports-page')).toBeVisible();
+  });
+});
+test.describe('Schedule', () => {
+  test('backfills the rules from the source families and renders the grid', async ({ page }) => {
+    // The migrated database is the source: run the ETL so a fresh
+    // volume still carries the recurrence families (TRN.frq 3/4/5).
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/schedule');
+    const rules = page.getByTestId('schedule-rules-table');
+    await expect(rules).toBeVisible();
+    await expect(
+      rules.getByTestId('schedule-rule-row').first(),
+    ).toBeVisible();
+    // Every rule carries a frequency badge (the three source values).
+    await expect(rules).toContainText(/Mensile|Trimestrale|Annuale|Monthly|Quarterly|Yearly/);
+
+    // The occurrence grid materialises lazily: rows or the empty
+    // state — both are valid answers of the same query.
+    const occurrences = page.getByTestId('schedule-occurrences-table');
+    const empty = page.getByTestId('schedule-occurrences-empty');
+    await expect(occurrences.or(empty).first()).toBeVisible();
+
+    // Pause a rule: the badge appears and its occurrences leave the
+    // schedule; resume brings them back.
+    const first = rules.getByTestId('schedule-rule-row').first();
+    const ruleId = await first.getAttribute('data-id');
+    await first.getByTestId('schedule-pause').click();
+    const ruleRow = () => rules.locator(`tr[data-id="${ruleId}"]`);
+    await expect
+      .poll(async () => ruleRow().getAttribute('data-paused'))
+      .toBe('true');
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+    await ruleRow().getByTestId('schedule-resume').click();
+    await expect
+      .poll(async () => ruleRow().getAttribute('data-paused'))
+      .toBe('false');
+  });
+
+  test('records and skips an occurrence', async ({ page }) => {
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/schedule');
+    const occurrences = page.getByTestId('schedule-occurrences-table');
+    await expect(occurrences).toBeVisible();
+
+    // Record the first pending occurrence: a transaction is created
+    // and the row turns `recorded` (hidden until the toggle is on).
+    // The volume accumulates every run's rows, so `.first()` alone
+    // may be an earlier run's recorded/skipped row — filter for the
+    // record button instead.
+    const firstRow = occurrences
+      .getByTestId('schedule-occurrence-row')
+      .filter({ has: page.getByTestId('schedule-record') })
+      .first();
+    const occId = await firstRow.getAttribute('data-id');
+    await firstRow.getByTestId('schedule-record').click();
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeVisible();
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+    await page.getByTestId('schedule-show-recorded').locator('input').check();
+    const occRow = () => occurrences.locator(`tr[data-id="${occId}"]`);
+    await expect
+      .poll(async () => occRow().getAttribute('data-status'))
+      .toBe('recorded');
+
+    // Skip another pending occurrence: it stays visible, marked.
+    const pending = occurrences
+      .getByTestId('schedule-occurrence-row')
+      .filter({ has: page.getByTestId('schedule-record') })
+      .first();
+    const pendingId = await pending.getAttribute('data-id');
+    await pending.getByTestId('schedule-skip').click();
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+    const pendingRow = () => occurrences.locator(`tr[data-id="${pendingId}"]`);
+    await expect
+      .poll(async () => pendingRow().getAttribute('data-status'))
+      .toBe('skipped');
+  });
+
+  test('the register deep-links a new rule, prefilled from the row', async ({ page }) => {
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/transactions');
+    const row = page.getByTestId('transaction-row').first();
+    await expect(row).toBeVisible();
+    await row.getByTestId('tx-actions').click();
+    await page.getByTestId('tx-recurring').click();
+
+    await expect(page).toHaveURL(/\/schedule\?recurrenceFrom=\d+/);
+    await expect(page.getByTestId('recurrence-dialog-title')).toBeVisible();
+    await expect(page.getByTestId('recurrence-dialog-prefill')).toBeVisible();
+    // The amount reached the form control.
+    await expect(page.getByTestId('dialog-amount')).not.toHaveValue('');
+    await page.getByTestId('dialog-cancel').click();
+    await expect(page.getByTestId('recurrence-dialog-title')).toBeHidden();
+  });
+
+  test('projects the cash flow of one account', async ({ page }) => {
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/schedule');
+    await page.getByTestId('projection-compute').click();
+    const result = page.getByTestId('projection-result');
+    await expect(result).toBeVisible();
+    await expect(page.getByTestId('projection-opening')).toContainText(/\d/);
+    await expect(page.getByTestId('projection-closing')).toContainText(/\d/);
+  });
+});
+
+test.describe('Budgets (Task 011)', () => {
+  test('renders the seeded budget: fallback name, plan lines and totals', async ({ page }) => {
+    // The ETL seeds the source budget (nameless and dateless) — the
+    // seed is once-only (ADR-022), items re-sync wholesale.
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/budget');
+    const select = page.getByTestId('budget-select');
+    await expect(select).toBeVisible();
+
+    // The seeded budget has no period: the period header stays away
+    // and the note says so.
+    await expect(page.getByTestId('budget-period')).toBeHidden();
+    await expect(page.getByTestId('budget-period-note')).toContainText(/periodo/i);
+
+    // Its five plan lines render (the volume accumulates user rows
+    // across runs, so assert the table and its first row, never the
+    // exact count); the totals row is there with the plan-only
+    // figures (no period → no comparison window → em dashes).
+    const table = page.getByTestId('budget-items-table');
+    await expect(table).toBeVisible();
+    await expect(table.getByTestId('budget-item-row').first()).toBeVisible();
+    await expect(page.getByTestId('budget-total-row')).toBeVisible();
+  });
+
+  test('creates a budget with a period, adds a plan line and deletes it', async ({ page }) => {
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/budget');
+    // A unique name: the e2e volume keeps every run's rows.
+    const name = `E2E budget ${Date.now()}`;
+
+    await page.getByTestId('budget-new').click();
+    await page.getByTestId('budget-dialog-name').fill(name);
+    await page.getByTestId('budget-dialog-start').fill('2026-01-01');
+    await page.getByTestId('budget-dialog-end').fill('2026-12-31');
+    await page.getByTestId('budget-dialog-save').click();
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeVisible();
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+
+    // Select the new budget through the opened overlay.
+    await page.getByTestId('budget-select').click();
+    await page.getByRole('option', { name }).click();
+    await expect(page.getByTestId('budget-period')).toContainText('2026-01-01');
+
+    // Add a plan line: the row, the comparison note (only rendered
+    // once lines exist) and the totals appear.
+    await page.getByTestId('budget-item-new').click();
+    await page.getByTestId('budget-item-dialog-monthly').fill('42.5');
+    await page.getByTestId('budget-item-dialog-save').click();
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeVisible();
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+    await expect(page.getByTestId('budget-item-row')).toBeVisible();
+    await expect(page.getByTestId('budget-period-note')).toContainText(/mesi/i);
+    await expect(page.getByTestId('budget-total-row')).toBeVisible();
+
+    // Delete it through the D11 confirm: the selector loses it and
+    // the selection falls back.
+    await page.getByTestId('budget-delete').click();
+    await expect(page.getByTestId('confirm-dialog')).toBeVisible();
+    await page.getByTestId('confirm-accept').click();
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+    await expect
+      .poll(async () => (await page.getByTestId('budget-select').textContent()) ?? '')
+      .not.toContain(name);
+  });
+});
+
+test.describe('Investments (Task 012)', () => {
+  test('renders the registry, the watchlist, the positions and the portfolio', async ({
+    page,
+  }) => {
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/investments');
+    await expect(page.getByTestId('investments-page')).toBeVisible();
+
+    // Portfolio: the source's four positions (two per index; the real
+    // SOQ quantities are all zero) render in per-account groups with
+    // quote badges and the converted totals.
+    await expect(page.getByTestId('portfolio-section')).toBeVisible();
+    await expect(page.getByTestId('portfolio-table').first()).toBeVisible();
+    await expect(page.getByTestId('position-row').first()).toBeVisible();
+    await expect(page.getByTestId('quote-badge').first()).toBeVisible();
+    await expect(page.getByTestId('portfolio-total')).toContainText(/\d/);
+
+    // Watchlist: exactly the four flagged securities.
+    const watchlist = page.getByTestId('watchlist-table');
+    await expect(watchlist).toBeVisible();
+    await expect(watchlist.getByTestId('watchlist-row')).toHaveCount(4);
+
+    // Registry: 64 securities (the ETL upsert is idempotent), the
+    // search filters it down to the MIB indices.
+    await expect(page.getByTestId('security-row')).toHaveCount(64);
+    await page.getByTestId('securities-search').fill('MIB');
+    await expect(page.getByTestId('security-row')).toHaveCount(2);
+    await expect(page.getByTestId('security-row').first()).toContainText('MIB');
+    await page.getByTestId('securities-search').fill('');
+
+    // Investment transactions (TRN_INV) render or show their empty
+    // state — both are valid answers.
+    const txs = page.getByTestId('transactions-table');
+    const empty = page.getByTestId('transactions-empty');
+    await expect(txs.or(empty).first()).toBeVisible();
+  });
+
+  test('creates a position and deletes it through the confirm dialog', async ({
+    page,
+  }) => {
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/investments');
+    await expect(page.getByTestId('position-row').first()).toBeVisible();
+    const before = await page.getByTestId('position-row').count();
+
+    await page.getByTestId('new-position').click();
+    // The security select opens lazily: pick the first option.
+    await page.getByTestId('position-dialog-security').click();
+    await page.getByRole('option').first().click();
+    await page.getByTestId('position-dialog-quantity').fill('2.5');
+    await page.getByTestId('position-dialog-save').click();
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+
+    // The new row appears (the volume accumulates user rows across
+    // runs, so poll the count and take `.last()`).
+    await expect
+      .poll(async () => page.getByTestId('position-row').count())
+      .toBe(before + 1);
+
+    await page
+      .getByTestId('position-row')
+      .last()
+      .getByTestId('position-delete')
+      .click();
+    await expect(page.getByTestId('confirm-dialog')).toBeVisible();
+    await page.getByTestId('confirm-accept').click();
+    await expect
+      .poll(async () => page.getByTestId('position-row').count())
+      .toBe(before);
+  });
+
+  test('records a manual price and deletes it', async ({ page }) => {
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/investments');
+    // The history section defaults to the first security (alphabetical
+    // order): its table or empty state, both valid.
+    const history = page.getByTestId('history-table');
+    const historyEmpty = page.getByTestId('history-empty');
+    await expect(history.or(historyEmpty).first()).toBeVisible();
+
+    const rows = () => page.getByTestId('observation-row');
+    const before = await rows().count();
+    await page.getByTestId('history-new-price').click();
+    await page.getByTestId('price-dialog-date').fill('2026-12-26');
+    await page.getByTestId('price-dialog-price').fill('123.45');
+    await page.getByTestId('price-dialog-save').click();
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+
+    // The observation list is date-ordered: the manual price (today)
+    // is the last row, carrying the manual badge.
+    await expect
+      .poll(async () => rows().count())
+      .toBe(before + 1);
+    await expect(rows().last()).toContainText(/Manuale|Manual/);
+
+    const id = await rows().last().getAttribute('data-id');
+    await page
+      .locator(`[data-testid="observation-row"][data-id="${id}"]`)
+      .getByTestId('observation-delete')
+      .click();
+    await expect(page.getByTestId('confirm-dialog')).toBeVisible();
+    await page.getByTestId('confirm-accept').click();
+    await expect
+      .poll(async () => rows().count())
+      .toBe(before);
+  });
+});
+
+test.describe('Auth (Task 013)', () => {
+  test('gates the app behind the login page', async ({ page }) => {
+    test.skip(!token, 'auth disabled on this stack (blank XMONEY_AUTH_PASSWORD)');
+
+    // Drop the seeded session for this page context: init scripts run
+    // in registration order, so this removal lands after the seed. The
+    // sessionStorage flag keeps later navigations (the post-login one)
+    // from wiping the session the login itself persisted.
+    await page.addInitScript(() => {
+      if (!sessionStorage.getItem('xm-unseeded')) {
+        sessionStorage.setItem('xm-unseeded', '1');
+        window.localStorage.removeItem('xmoney.session');
+      }
+    });
+
+    // The guard redirects the dashboard to the login page.
+    await page.goto('/');
+    await expect(page).toHaveURL(/\/login$/);
+    await expect(page.getByTestId('login-page')).toBeVisible();
+    await expect(page.getByTestId('login-password')).toHaveAttribute('type', 'password');
+
+    // Wrong password: the error shows and the field clears.
+    await page.getByTestId('login-password').fill('sbagliata');
+    await page.getByTestId('login-submit').click();
+    await expect(page.getByTestId('login-error')).toBeVisible();
+    await expect(page.getByTestId('login-password')).toHaveValue('');
+
+    // Correct password: the dashboard loads.
+    await page.getByTestId('login-password').fill(PASSWORD);
+    await page.getByTestId('login-submit').click();
+    await expect(page.getByTestId('overview-page')).toBeVisible();
+
+    // The shell's settings menu logs out back to the login page.
+    await page.getByTestId('settings-menu-trigger').click();
+    await page.getByTestId('menu-logout').click();
+    await expect(page).toHaveURL(/\/login$/);
+    await expect(page.getByTestId('login-page')).toBeVisible();
+  });
+});

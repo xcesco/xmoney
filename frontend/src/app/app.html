@@ -1,0 +1,187 @@
+<mat-sidenav-container
+  #container
+  class="shell"
+  [class.is-collapsed]="collapsedStyle()"
+  [class.is-bare]="isLogin()"
+  (backdropClick)="sidebar.closeMobile()"
+>
+  <mat-sidenav
+    class="sidenav"
+    [mode]="sidenavMode()"
+    [opened]="sidenavOpened()"
+    data-testid="sidebar"
+  >
+    <div class="sidenav-header">
+      <span class="material-symbols-outlined brand-icon" aria-hidden="true">
+        account_balance_wallet
+      </span>
+      <a routerLink="/dashboard" class="brand">{{ settings.t('app.title') }}</a>
+    </div>
+
+    <nav class="nav-groups" [attr.aria-label]="settings.t('app.title')">
+      <div class="nav-group">
+        <span class="nav-group-label">{{ settings.t('nav.group.main') }}</span>
+        @for (item of mainItems; track item.id) {
+          <a
+            class="nav-item"
+            routerLink="{{ item.route }}"
+            [class.active]="activeSegment() === item.route.slice(1)"
+            [matTooltip]="collapsedStyle() ? settings.t(item.labelKey) : null"
+            [attr.aria-label]="collapsedStyle() ? settings.t(item.labelKey) : null"
+          >
+            <xm-icon class="nav-icon" [icon]="item.icon" [size]="20" [decorative]="true" />
+            <span class="nav-label">{{ settings.t(item.labelKey) }}</span>
+          </a>
+        }
+      </div>
+
+      <div class="nav-group">
+        <span class="nav-group-label">{{ settings.t('nav.group.tools') }}</span>
+        @for (item of toolItems; track item.id) {
+          <a
+            class="nav-item"
+            routerLink="{{ item.route }}"
+            [class.active]="activeSegment() === item.route.slice(1)"
+            [matTooltip]="collapsedStyle() ? settings.t(item.labelKey) : null"
+            [attr.aria-label]="collapsedStyle() ? settings.t(item.labelKey) : null"
+          >
+            <xm-icon class="nav-icon" [icon]="item.icon" [size]="20" [decorative]="true" />
+            <span class="nav-label">{{ settings.t(item.labelKey) }}</span>
+          </a>
+        }
+      </div>
+    </nav>
+  </mat-sidenav>
+
+  <mat-sidenav-content class="content-column">
+    <header class="topbar">
+      @if (isMobile()) {
+        <button
+          mat-icon-button
+          type="button"
+          data-testid="nav-toggle"
+          [attr.aria-label]="
+            sidebar.mobileOpen() ? settings.t('shell.closeNav') : settings.t('shell.openNav')
+          "
+          (click)="sidebar.toggleMobile()"
+        >
+          <span class="material-symbols-outlined" aria-hidden="true">
+            {{ sidebar.mobileOpen() ? 'close' : 'menu' }}
+          </span>
+        </button>
+      } @else {
+        <button
+          mat-icon-button
+          type="button"
+          data-testid="sidebar-toggle"
+          [matTooltip]="
+            sidebar.collapsed() ? settings.t('shell.expandSidebar') : settings.t('shell.collapseSidebar')
+          "
+          [attr.aria-label]="
+            sidebar.collapsed() ? settings.t('shell.expandSidebar') : settings.t('shell.collapseSidebar')
+          "
+          (click)="sidebar.toggleCollapsed()"
+        >
+          <span class="material-symbols-outlined" aria-hidden="true">
+            {{ sidebar.collapsed() ? 'left_panel_open' : 'left_panel_close' }}
+          </span>
+        </button>
+      }
+
+      <nav class="shell-crumbs" [attr.aria-label]="settings.t('shell.breadcrumb')">
+        <a routerLink="/dashboard" class="crumb crumb-home">{{ settings.t('shell.home') }}</a>
+        @if (crumb(); as current) {
+          @if (current !== 'nav.dashboard') {
+            <span class="material-symbols-outlined crumb-sep" aria-hidden="true">chevron_right</span>
+            <span class="crumb crumb-current" aria-current="page">{{ settings.t(current) }}</span>
+          }
+        }
+      </nav>
+
+      <span class="spacer"></span>
+
+      <button
+        mat-icon-button
+        type="button"
+        data-testid="theme-cycle"
+        [matTooltip]="themeLabel()"
+        [attr.aria-label]="settings.t('shell.themeMenu') + ': ' + themeLabel()"
+        (click)="cycleTheme()"
+      >
+        <span class="material-symbols-outlined" aria-hidden="true">{{ themeIcon() }}</span>
+      </button>
+
+      <button
+        mat-icon-button
+        type="button"
+        data-testid="settings-menu-trigger"
+        [matMenuTriggerFor]="settingsMenu"
+        [attr.aria-label]="settings.t('nav.settings')"
+      >
+        <span class="material-symbols-outlined" aria-hidden="true">more_vert</span>
+      </button>
+
+      <mat-menu #settingsMenu="matMenu" data-testid="settings-menu">
+        <span class="menu-label">{{ settings.t('shell.themeMenu') }}</span>
+        <button
+          mat-menu-item
+          type="button"
+          data-testid="menu-theme-light"
+          (click)="settings.setThemeMode('light')"
+        >
+          <span class="material-symbols-outlined" aria-hidden="true">
+            {{ settings.themeMode() === 'light' ? 'check' : 'light_mode' }}
+          </span>
+          <span>{{ settings.t('settings.themeLight') }}</span>
+        </button>
+        <button
+          mat-menu-item
+          type="button"
+          data-testid="menu-theme-dark"
+          (click)="settings.setThemeMode('dark')"
+        >
+          <span class="material-symbols-outlined" aria-hidden="true">
+            {{ settings.themeMode() === 'dark' ? 'check' : 'dark_mode' }}
+          </span>
+          <span>{{ settings.t('settings.themeDark') }}</span>
+        </button>
+        <button
+          mat-menu-item
+          type="button"
+          data-testid="menu-theme-system"
+          (click)="settings.setThemeMode('system')"
+        >
+          <span class="material-symbols-outlined" aria-hidden="true">
+            {{ settings.themeMode() === 'system' ? 'check' : 'brightness_auto' }}
+          </span>
+          <span>{{ settings.t('settings.themeSystem') }}</span>
+        </button>
+        <mat-divider />
+        <button mat-menu-item type="button" routerLink="/settings" data-testid="menu-settings">
+          <span class="material-symbols-outlined" aria-hidden="true">settings</span>
+          <span>{{ settings.t('nav.settings') }}</span>
+        </button>
+        @if (auth.authenticated()) {
+          <button
+            mat-menu-item
+            type="button"
+            data-testid="menu-logout"
+            (click)="auth.logout()"
+          >
+            <span class="material-symbols-outlined" aria-hidden="true">logout</span>
+            <span>{{ settings.t('auth.signOut') }}</span>
+          </button>
+        }
+      </mat-menu>
+    </header>
+
+    <main class="content" data-testid="shell-content">
+      <router-outlet />
+    </main>
+
+    <footer class="shell-footer">
+      <span>XMoney v{{ version }}</span>
+      <span class="footer-tagline">{{ settings.t('app.tagline') }}</span>
+    </footer>
+  </mat-sidenav-content>
+</mat-sidenav-container>

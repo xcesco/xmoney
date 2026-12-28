@@ -1,0 +1,3752 @@
+//! The XMoney-owned database (Task 003): writable, versioned, FK-enforcing.
+//!
+//! Design notes:
+//! - The **source** Money export stays immutable and read-only
+//!   ([`crate::SqliteDatabase`]); this second file is the writable target
+//!   of the ETL (Task 004). It lives on its own volume so the source
+//!   mount can remain `:ro`.
+//! - Like the source adapter it stores only the path and opens short-lived
+//!   connections (safe inside `spawn_blocking`), but with
+//!   `SQLITE_OPEN_READ_WRITE | SQLITE_OPEN_CREATE` and
+//!   `PRAGMA foreign_keys = ON` (the declared FKs of
+//!   `migrations/0001_init.sql` are only enforced when this pragma is on —
+//!   it is a per-connection setting, exactly like `query_only` on the
+//!   source).
+//! - Migrations are a static catalogue applied in version order, each
+//!   inside its own transaction and recorded in `schema_migrations`.
+//!   `open` is idempotent: re-opening applies nothing.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use rusqlite::types::Value as SqlValue;
+use rusqlite::{params, params_from_iter, Connection, OpenFlags};
+use xmoney_core::owned::{
+    AccountInput, AccountKind, add_months, AnnualReport, BudgetInput, BudgetItemInput,
+    BudgetVariance, BudgetVarianceItem, CashFlowProjection, CategoryInput, OccurrenceInput,
+    OccurrenceQuery, OccurrenceStatus, OwnedAccess, OwnedAccount, OwnedBudget, OwnedBudgetItem,
+    OwnedCategory, OwnedInfo, OwnedInvestmentTransaction, OwnedMigrationInfo, OwnedOccurrence,
+    OwnedPayee, OwnedPosition, OwnedPriceObservation, OwnedRecurrence, OwnedSecurity,
+    OwnedTableInfo, OwnedTransaction, OwnedTransactionPage, OwnedTransactionQuery,
+    OwnedTransferLink, PayeeInput, PortfolioGroup, PortfolioItem, PortfolioQuery,
+    PortfolioValuation, PositionInput, PriceObservationInput, PriceObservationQuery, QuoteStatus,
+    ProjectionItem, ProjectionQuery, RecurrenceFrequency, RecurrenceInput, SecurityQuote,
+    SicMapping, SplitInput, STALE_QUOTE_DAYS, TransactionSplit, TransactionStatus,
+};
+use xmoney_core::domain::Amount;
+use xmoney_core::repository::normalise_date;
+use xmoney_core::{Error, Result};
+
+use crate::map_err;
+
+/// The per-year income/expense/net aggregation shared by the
+/// `annual_reports` endpoint (Task 009) and the ETL reconcile: the same
+/// exclusion rules `v_RENDCONTO_ANNUALE` applies on the source — NULL
+/// dates, transfer legs and `Trasf.%` categories. Columns, in order:
+/// `anno` (TEXT year), operation count, negative sums (`uscite`),
+/// positive sums (`entrate`) and the net; sorted newest year first.
+/// The figures are unconverted sums across accounts and currencies —
+/// exactly what the source view computes.
+///
+/// The head/tail split feeds two variants: the endpoint reports every
+/// transaction (user-created included), the ETL reconcile reports only
+/// the migrated ones (`_MIGRATED`) — a recorded occurrence (Task 010)
+/// has no source counterpart and must not break the parity checks.
+/// Edit the pieces once, never inline a copy. (`concat!` takes literals
+/// only, so the shared pieces are macros, not consts.)
+macro_rules! annual_aggregates_head {
+    () => {
+        "SELECT strftime('%Y', t.date) AS anno, \
+         COUNT(*) AS n, \
+         ROUND(SUM(CASE WHEN t.amount_minor < 0 THEN t.amount_minor ELSE 0 END) / 10000.0, 2) AS uscite, \
+         ROUND(SUM(CASE WHEN t.amount_minor > 0 THEN t.amount_minor ELSE 0 END) / 10000.0, 2) AS entrate, \
+         ROUND(SUM(t.amount_minor) / 10000.0, 2) AS netto \
+         FROM transactions t \
+         LEFT JOIN categories c ON c.id = t.category_id \
+         WHERE t.date IS NOT NULL \
+           AND t.id NOT IN (SELECT from_transaction_id FROM transfers) \
+           AND t.id NOT IN (SELECT to_transaction_id FROM transfers) \
+           AND (c.name IS NULL OR c.name NOT LIKE 'Trasf.%')"
+    };
+}
+
+macro_rules! annual_aggregates_tail {
+    () => {
+        " GROUP BY strftime('%Y', t.date) ORDER BY anno DESC"
+    };
+}
+
+/// The endpoint variant: every transaction, user-created included.
+pub(crate) const ANNUAL_AGGREGATES_SQL: &str = concat!(
+    annual_aggregates_head!(),
+    annual_aggregates_tail!()
+);
+
+/// The reconcile variant: only migrated transactions (`source_id` set),
+/// mirroring the `WHERE source_id IS NOT NULL` row-count filters.
+pub(crate) const ANNUAL_AGGREGATES_SQL_MIGRATED: &str = concat!(
+    annual_aggregates_head!(),
+    " AND t.source_id IS NOT NULL",
+    annual_aggregates_tail!()
+);
+
+/// A schema migration: stable name, monotonically increasing version and
+/// the DDL/DML to apply. Add new entries at the end — never edit applied
+/// ones (the migration story is append-only).
+struct Migration {
+    version: i64,
+    name: &'static str,
+    sql: &'static str,
+}
+
+/// The migration catalogue, in application order.
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "0001_init",
+        sql: include_str!("migrations/0001_init.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "0002_accounts_write",
+        sql: include_str!("migrations/0002_accounts_write.sql"),
+    },
+    Migration {
+        version: 3,
+        name: "0003_transaction_status",
+        sql: include_str!("migrations/0003_transaction_status.sql"),
+    },
+    Migration {
+        version: 4,
+        name: "0004_account_icons",
+        sql: include_str!("migrations/0004_account_icons.sql"),
+    },
+    Migration {
+        version: 5,
+        name: "0005_categories_payees",
+        sql: include_str!("migrations/0005_categories_payees.sql"),
+    },
+    Migration {
+        version: 6,
+        name: "0006_recurrences",
+        sql: include_str!("migrations/0006_recurrences.sql"),
+    },
+    Migration {
+        version: 7,
+        name: "0007_budgets_write",
+        sql: include_str!("migrations/0007_budgets_write.sql"),
+    },
+    Migration {
+        version: 8,
+        name: "0008_investments",
+        sql: include_str!("migrations/0008_investments.sql"),
+    },
+];
+
+/// Bookkeeping table (created by [`OwnedDatabase::open`] before any
+/// migration runs).
+const MIGRATIONS_TABLE: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (
+       version    INTEGER PRIMARY KEY,
+       name       TEXT NOT NULL,
+       applied_at TEXT NOT NULL
+   )";
+
+/// A writable SQLite database owned by XMoney.
+///
+/// Cloneable path holder, exactly like [`crate::SqliteDatabase`]; the
+/// parent directory of the file is created when missing (the compose
+/// stack mounts a named volume at `/owned`, pre-created and owned by the
+/// runtime user).
+#[derive(Clone, Debug)]
+pub struct OwnedDatabase {
+    path: PathBuf,
+}
+
+impl OwnedDatabase {
+    /// Opens the database (creating the file and its parent directory when
+    /// needed) and applies every pending migration.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref().to_path_buf();
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() && !parent.exists() {
+                std::fs::create_dir_all(parent).map_err(|e| {
+                    Error::Database(format!("cannot create {}: {e}", parent.display()))
+                })?;
+            }
+        }
+        let owned = Self { path };
+        let mut conn = owned.connect()?;
+        owned.migrate(&mut conn)?;
+        Ok(owned)
+    }
+
+    /// Path of the database file.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Opens a short-lived read-write connection with foreign keys on.
+    ///
+    /// Used by the ETL (Task 004) and by the integration tests; connections
+    /// stay short-lived by design (see the module docs).
+    pub fn connect(&self) -> Result<Connection> {
+        let conn = Connection::open_with_flags(
+            &self.path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+        )
+        .map_err(map_err)?;
+        conn.pragma_update(None, "foreign_keys", 1).map_err(map_err)?;
+        Ok(conn)
+    }
+
+    /// Online-backs this database up into `dest` (Task 014 — ADR-025).
+    ///
+    /// SQLite's backup API copies the database page by page into a fresh
+    /// standalone file; the destination is opened (and created) by rusqlite,
+    /// so the parent directory must already exist. Restoring is the exact
+    /// inverse via [`restore_from`](Self::restore_from).
+    pub fn backup_to(&self, dest: &Path) -> Result<()> {
+        let conn = self.connect()?;
+        conn.backup(rusqlite::MAIN_DB, dest, rusqlite::backup::NO_PROGRESS)
+            .map_err(map_err)
+    }
+
+    /// Restores this database from the backup file at `src`, replacing its
+    /// contents in place (Task 014 — ADR-025). The source must exist; the
+    /// caller validates the name/path before calling.
+    pub fn restore_from(&self, src: &Path) -> Result<()> {
+        let mut conn = self.connect()?;
+        conn.restore(rusqlite::MAIN_DB, src, rusqlite::backup::NO_PROGRESS)
+            .map_err(map_err)
+    }
+
+    /// Applies every migration whose version is not yet recorded, each in
+    /// its own transaction. Idempotent.
+    fn migrate(&self, conn: &mut Connection) -> Result<()> {
+        conn.execute_batch(MIGRATIONS_TABLE).map_err(map_err)?;
+        let applied: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(map_err)?;
+        for migration in MIGRATIONS.iter().filter(|m| m.version > applied) {
+            // `PRAGMA foreign_keys` is a per-connection no-op inside a
+            // transaction, so toggle it around each migration: a rebuild
+            // migration (0002 rebuilds `accounts`) drops a table whose
+            // children still reference it, and with FKs on the implicit
+            // `DELETE FROM` would fail on a populated database.
+            conn.pragma_update(None, "foreign_keys", 0).map_err(map_err)?;
+            let tx = conn.transaction().map_err(map_err)?;
+            tx.execute_batch(migration.sql).map_err(map_err)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at)
+                 VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                params![migration.version, migration.name],
+            )
+            .map_err(map_err)?;
+            tx.commit().map_err(map_err)?;
+            conn.pragma_update(None, "foreign_keys", 1).map_err(map_err)?;
+        }
+        Ok(())
+    }
+}
+
+impl OwnedAccess for OwnedDatabase {
+    fn info(&self) -> Result<OwnedInfo> {
+        let conn = self.connect()?;
+        let schema_version: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(map_err)?;
+
+        let mut migrations = Vec::new();
+        let mut stmt = conn
+            .prepare(
+                "SELECT version, name, applied_at FROM schema_migrations ORDER BY version",
+            )
+            .map_err(map_err)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+            })
+            .map_err(map_err)?;
+        for row in rows {
+            let (version, name, applied_at) = row.map_err(map_err)?;
+            migrations.push(OwnedMigrationInfo {
+                version,
+                name,
+                applied_at,
+            });
+        }
+
+        // Table names come from sqlite_master (created by us), so quoting
+        // them back is safe; the count query is built from validated names.
+        let mut tables = Vec::new();
+        let mut stmt = conn
+            .prepare(
+                "SELECT name FROM sqlite_master
+                 WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+                 ORDER BY name",
+            )
+            .map_err(map_err)?;
+        let names = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(map_err)?;
+        for name in names {
+            let name = name.map_err(map_err)?;
+            let sql = format!("SELECT COUNT(*) FROM \"{name}\"");
+            let rows: i64 = conn.query_row(&sql, [], |r| r.get(0)).map_err(map_err)?;
+            tables.push(OwnedTableInfo { name, rows });
+        }
+
+        Ok(OwnedInfo {
+            schema_version,
+            migrations,
+            tables,
+        })
+    }
+
+    fn accounts(&self) -> Result<Vec<OwnedAccount>> {
+        let conn = self.connect()?;
+        let mut stmt = conn.prepare(ACCOUNTS_SELECT).map_err(map_err)?;
+        let rows = stmt
+            .query_map([], |row| account_from_row(row))
+            .map_err(map_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(map_err)?);
+        }
+        Ok(out)
+    }
+
+    fn create_account(&self, input: &AccountInput) -> Result<OwnedAccount> {
+        let conn = self.connect()?;
+        validate_input(&conn, input)?;
+        // The currency is addressed by its **source handle** (the same
+        // identity the ETL and the domain use) and stored as the owned
+        // `currencies.id` through the same subquery the ETL uses.
+        conn.execute(
+            "INSERT INTO accounts \
+               (id, source_id, name, currency_id, account_kind, institution, \
+                icon_id, icon_color) \
+             VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM accounts), NULL, ?1, \
+               (SELECT id FROM currencies WHERE source_id = ?2), ?3, ?4, \
+               ?5, ?6)",
+            params![
+                input.name.trim(),
+                input.currency_id,
+                input.account_kind.as_str(),
+                input.institution.as_deref(),
+                input.icon_id.as_deref(),
+                input.icon_color.as_deref()
+            ],
+        )
+        .map_err(map_err)?;
+        let id: i64 = conn
+            .query_row("SELECT MAX(id) FROM accounts", [], |r| r.get(0))
+            .map_err(map_err)?;
+        fetch_account(&conn, id)
+    }
+
+    fn update_account(&self, id: i64, input: &AccountInput) -> Result<OwnedAccount> {
+        let conn = self.connect()?;
+        require_account(&conn, id)?;
+        validate_input(&conn, input)?;
+        conn.execute(
+            "UPDATE accounts
+                SET name = ?1,
+                    currency_id = (SELECT id FROM currencies WHERE source_id = ?2),
+                    account_kind = ?3, institution = ?4,
+                    icon_id = ?5, icon_color = ?6
+              WHERE id = ?7",
+            params![
+                input.name.trim(),
+                input.currency_id,
+                input.account_kind.as_str(),
+                input.institution.as_deref(),
+                input.icon_id.as_deref(),
+                input.icon_color.as_deref(),
+                id
+            ],
+        )
+        .map_err(map_err)?;
+        fetch_account(&conn, id)
+    }
+
+    fn set_account_closed(&self, id: i64, closed: bool) -> Result<OwnedAccount> {
+        let conn = self.connect()?;
+        require_account(&conn, id)?;
+        // Non-destructive close: the row (and its transactions) stay; the
+        // close date is stamped once and survives further runs. Reopening
+        // clears the stamp — the history of *when* it was closed is not
+        // kept (no invented data).
+        conn.execute(
+            if closed {
+                "UPDATE accounts
+                    SET closed = 1,
+                        closed_on = COALESCE(closed_on, strftime('%Y-%m-%d', 'now'))
+                  WHERE id = ?"
+            } else {
+                "UPDATE accounts SET closed = 0, closed_on = NULL WHERE id = ?"
+            },
+            params![id],
+        )
+        .map_err(map_err)?;
+        fetch_account(&conn, id)
+    }
+
+    // -- Transaction register (Task 007) ------------------------------------
+
+    fn owned_transactions(&self, q: &OwnedTransactionQuery) -> Result<OwnedTransactionPage> {
+        let conn = self.connect()?;
+        let (cond, vals) = owned_transaction_filters(q);
+
+        // The count query needs no joins: every filter column lives on
+        // `transactions` itself.
+        let count_sql = format!("SELECT COUNT(*) FROM transactions t WHERE 1 = 1{cond}");
+        let total: i64 = conn
+            .query_row(&count_sql, params_from_iter(vals.iter().cloned()), |r| r.get(0))
+            .map_err(map_err)?;
+
+        let mut sql = String::from(TRANSACTIONS_SELECT);
+        sql.push_str(" WHERE 1 = 1");
+        sql.push_str(&cond);
+        // Newest first; the sentinel-date row (NULL) sorts last (explicit
+        // key, not a reliance on SQLite's NULL ordering); `id` breaks
+        // same-date ties deterministically (TRX-001's stable ordering).
+        sql.push_str(" ORDER BY (t.date IS NULL), t.date DESC, t.id DESC LIMIT ? OFFSET ?");
+
+        let mut page_vals = vals;
+        page_vals.push(SqlValue::Integer(q.limit as i64));
+        page_vals.push(SqlValue::Integer(q.offset as i64));
+
+        let mut stmt = conn.prepare(&sql).map_err(map_err)?;
+        let rows = stmt
+            .query_map(params_from_iter(page_vals.into_iter()), owned_transaction_from_row)
+            .map_err(map_err)?;
+        let mut transactions = Vec::new();
+        for row in rows {
+            transactions.push(row.map_err(map_err)?);
+        }
+
+        Ok(OwnedTransactionPage {
+            transactions,
+            total: total as u64,
+            limit: q.limit,
+            offset: q.offset,
+        })
+    }
+
+    fn owned_categories(&self) -> Result<Vec<OwnedCategory>> {
+        let conn = self.connect()?;
+        let mut stmt = conn.prepare(CATEGORIES_SELECT).map_err(map_err)?;
+        let rows = stmt.query_map([], category_from_row).map_err(map_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(map_err)?);
+        }
+        Ok(out)
+    }
+
+    fn owned_payees(&self) -> Result<Vec<OwnedPayee>> {
+        let conn = self.connect()?;
+        let mut stmt = conn.prepare(PAYEES_SELECT).map_err(map_err)?;
+        let rows = stmt.query_map([], payee_from_row).map_err(map_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(map_err)?);
+        }
+        Ok(out)
+    }
+
+    // -- Categories & payees write path (Task 008) ---------------------------
+
+    fn create_category(&self, input: &CategoryInput) -> Result<OwnedCategory> {
+        let conn = self.connect()?;
+        let name = validate_name(&input.name)?;
+        require_category_parent(&conn, input.parent_id)?;
+        conn.execute(
+            "INSERT INTO categories (id, source_id, name, parent_id, level, tax) \
+             VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM categories), NULL, ?1, ?2, NULL, ?3)",
+            params![name, input.parent_id, input.tax as i64],
+        )
+        .map_err(map_err)?;
+        let id: i64 = conn
+            .query_row("SELECT MAX(id) FROM categories", [], |r| r.get(0))
+            .map_err(map_err)?;
+        recompute_levels(&conn)?;
+        fetch_category(&conn, id)
+    }
+
+    fn update_category(&self, id: i64, input: &CategoryInput) -> Result<OwnedCategory> {
+        let conn = self.connect()?;
+        require_category(&conn, id)?;
+        let name = validate_name(&input.name)?;
+        require_category_parent(&conn, input.parent_id)?;
+        // A move into the category's own subtree would orphan it (and
+        // every descendant): reject before writing.
+        if let Some(parent) = input.parent_id {
+            if parent == id || subtree_contains(&conn, id, parent)? {
+                return Err(Error::InvalidParameter(format!(
+                    "category {parent} is a descendant of category {id} (cycle)"
+                )));
+            }
+        }
+        conn.execute(
+            "UPDATE categories SET name = ?1, parent_id = ?2, tax = ?3 WHERE id = ?4",
+            params![name, input.parent_id, input.tax as i64, id],
+        )
+        .map_err(map_err)?;
+        recompute_levels(&conn)?;
+        fetch_category(&conn, id)
+    }
+
+    fn delete_category(&self, id: i64) -> Result<()> {
+        let conn = self.connect()?;
+        require_category(&conn, id)?;
+        // The delete policy: a category still referenced (transactions,
+        // splits, budget items, recurrences, children, SIC mappings)
+        // stays — the UI offers no cascade, the user detaches first.
+        let mut parts: Vec<String> = Vec::new();
+        for (table, label) in [
+            ("transactions", "transaction(s)"),
+            ("transaction_splits", "split(s)"),
+            ("budget_items", "budget item(s)"),
+            ("recurrences", "recurrence(s)"),
+        ] {
+            let sql = format!("SELECT COUNT(*) FROM {table} WHERE category_id = ?");
+            let n: i64 = conn
+                .query_row(&sql, params![id], |r| r.get(0))
+                .map_err(map_err)?;
+            if n > 0 {
+                parts.push(format!("{n} {label}"));
+            }
+        }
+        let children: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM categories WHERE parent_id = ?",
+                params![id],
+                |r| r.get(0),
+            )
+            .map_err(map_err)?;
+        if children > 0 {
+            parts.push(format!("{children} child categor{}/y", if children == 1 { "y" } else { "ies" }));
+        }
+        let sic: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sic_codes WHERE category_id = ?",
+                params![id],
+                |r| r.get(0),
+            )
+            .map_err(map_err)?;
+        if sic > 0 {
+            parts.push(format!("{sic} SIC mapping(s)"));
+        }
+        if !parts.is_empty() {
+            return Err(Error::Conflict(parts.join(", ")));
+        }
+        conn.execute("DELETE FROM categories WHERE id = ?", params![id])
+            .map_err(map_err)?;
+        Ok(())
+    }
+
+    fn create_payee(&self, input: &PayeeInput) -> Result<OwnedPayee> {
+        let conn = self.connect()?;
+        let name = validate_name(&input.name)?;
+        conn.execute(
+            "INSERT INTO payees (id, source_id, name, hidden) \
+             VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM payees), NULL, ?1, ?2)",
+            params![name, input.hidden as i64],
+        )
+        .map_err(map_err)?;
+        let id: i64 = conn
+            .query_row("SELECT MAX(id) FROM payees", [], |r| r.get(0))
+            .map_err(map_err)?;
+        fetch_payee(&conn, id)
+    }
+
+    fn update_payee(&self, id: i64, input: &PayeeInput) -> Result<OwnedPayee> {
+        let conn = self.connect()?;
+        require_payee(&conn, id)?;
+        let name = validate_name(&input.name)?;
+        conn.execute(
+            "UPDATE payees SET name = ?1, hidden = ?2 WHERE id = ?3",
+            params![name, input.hidden as i64, id],
+        )
+        .map_err(map_err)?;
+        fetch_payee(&conn, id)
+    }
+
+    fn delete_payee(&self, id: i64) -> Result<()> {
+        let conn = self.connect()?;
+        require_payee(&conn, id)?;
+        let mut parts: Vec<String> = Vec::new();
+        for (table, label) in [
+            ("transactions", "transaction(s)"),
+            ("recurrences", "recurrence(s)"),
+        ] {
+            let sql = format!("SELECT COUNT(*) FROM {table} WHERE payee_id = ?");
+            let n: i64 = conn
+                .query_row(&sql, params![id], |r| r.get(0))
+                .map_err(map_err)?;
+            if n > 0 {
+                parts.push(format!("{n} {label}"));
+            }
+        }
+        if !parts.is_empty() {
+            return Err(Error::Conflict(parts.join(", ")));
+        }
+        conn.execute("DELETE FROM payees WHERE id = ?", params![id])
+            .map_err(map_err)?;
+        Ok(())
+    }
+
+    fn sic_mappings(&self) -> Result<Vec<SicMapping>> {
+        const SQL: &str = "SELECT s.sic, c.id, c.name FROM sic_codes s \
+             JOIN categories c ON c.id = s.category_id ORDER BY s.sic";
+        let conn = self.connect()?;
+        let mut stmt = conn.prepare(SQL).map_err(map_err)?;
+        let rows = stmt.query_map([], |row| {
+            Ok(SicMapping {
+                sic: row.get(0)?,
+                category_id: row.get(1)?,
+                category_name: row.get(2)?,
+            })
+        })
+        .map_err(map_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(map_err)?);
+        }
+        Ok(out)
+    }
+
+    fn annual_reports(&self) -> Result<Vec<AnnualReport>> {
+        let conn = self.connect()?;
+        let mut stmt = conn.prepare(ANNUAL_AGGREGATES_SQL).map_err(map_err)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, f64>(2)?,
+                    row.get::<_, f64>(3)?,
+                    row.get::<_, f64>(4)?,
+                ))
+            })
+            .map_err(map_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (year, operations, expenses, income, net) = row.map_err(map_err)?;
+            let year = year.parse::<i32>().map_err(|_| {
+                Error::Database(format!("non-numeric year '{year}' in annual aggregates"))
+            })?;
+            out.push(AnnualReport {
+                year,
+                operations,
+                income,
+                expenses,
+                net,
+            });
+        }
+        Ok(out)
+    }
+
+    fn set_transaction_status(&self, id: i64, status: TransactionStatus) -> Result<OwnedTransaction> {
+        let conn = self.connect()?;
+        require_transaction(&conn, id)?;
+        conn.execute(
+            "UPDATE transactions SET status = ? WHERE id = ?",
+            params![status.as_str(), id],
+        )
+        .map_err(map_err)?;
+        fetch_owned_transaction(&conn, id)
+    }
+
+    fn transaction_splits(&self, transaction_id: i64) -> Result<Vec<TransactionSplit>> {
+        let conn = self.connect()?;
+        require_transaction(&conn, transaction_id)?;
+        let sql = format!("{SPLITS_SELECT} WHERE s.transaction_id = ? ORDER BY s.id");
+        let mut stmt = conn.prepare(&sql).map_err(map_err)?;
+        let rows = stmt
+            .query_map(params![transaction_id], split_from_row)
+            .map_err(map_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(map_err)?);
+        }
+        Ok(out)
+    }
+
+    fn add_split(&self, transaction_id: i64, input: &SplitInput) -> Result<TransactionSplit> {
+        let conn = self.connect()?;
+        require_transaction(&conn, transaction_id)?;
+        if let Some(category) = input.category_id {
+            let known: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM categories WHERE id = ?",
+                    params![category],
+                    |r| r.get(0),
+                )
+                .map_err(map_err)?;
+            if known == 0 {
+                return Err(Error::InvalidParameter(format!(
+                    "unknown category {category}"
+                )));
+            }
+        }
+        // Same idiom as `create_account`: the table has no AUTOINCREMENT,
+        // so the next id is max + 1 (the fresh row is always the max).
+        conn.execute(
+            "INSERT INTO transaction_splits \
+               (id, transaction_id, category_id, amount_minor, memo) \
+             VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM transaction_splits), \
+               ?1, ?2, ?3, ?4)",
+            params![
+                transaction_id,
+                input.category_id,
+                input.amount.minor_units(),
+                input.memo.as_deref()
+            ],
+        )
+        .map_err(map_err)?;
+        let id: i64 = conn
+            .query_row("SELECT MAX(id) FROM transaction_splits", [], |r| r.get(0))
+            .map_err(map_err)?;
+        fetch_split(&conn, id)
+    }
+
+    fn remove_split(&self, split_id: i64) -> Result<()> {
+        let conn = self.connect()?;
+        let changed = conn
+            .execute(
+                "DELETE FROM transaction_splits WHERE id = ?",
+                params![split_id],
+            )
+            .map_err(map_err)?;
+        if changed == 0 {
+            return Err(Error::NotFound(format!("split {split_id}")));
+        }
+        Ok(())
+    }
+
+    // -- Recurrences & occurrences (Task 010) ---------------------------------
+
+    fn recurrences(&self) -> Result<Vec<OwnedRecurrence>> {
+        let conn = self.connect()?;
+        let sql = format!("{RECURRENCES_SELECT} ORDER BY a.name, r.start_date, r.id");
+        let mut stmt = conn.prepare(&sql).map_err(map_err)?;
+        let rows = stmt.query_map([], recurrence_from_row).map_err(map_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(map_err)?);
+        }
+        Ok(out)
+    }
+
+    fn create_recurrence(&self, input: &RecurrenceInput) -> Result<OwnedRecurrence> {
+        let conn = self.connect()?;
+        input.validate()?;
+        require_account_ref(&conn, input.account_id)?;
+        if let Some(c) = input.category_id {
+            require_category_ref(&conn, c)?;
+        }
+        if let Some(p) = input.payee_id {
+            require_payee_ref(&conn, p)?;
+        }
+        // Same idiom as `create_category`: no AUTOINCREMENT, so the
+        // next id is max + 1; `source_id` stays NULL (user-created).
+        conn.execute(
+            "INSERT INTO recurrences \
+               (id, source_id, account_id, category_id, payee_id, amount_minor, \
+                vat_minor, memo, frequency, start_date, end_date, paused, \
+                materialized_until) \
+             VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM recurrences), NULL, \
+               ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, NULL)",
+            params![
+                input.account_id,
+                input.category_id,
+                input.payee_id,
+                input.amount.minor_units(),
+                input.vat.map(|v| v.minor_units()),
+                input.memo,
+                input.frequency.as_str(),
+                input.start_date.trim(),
+                input.end_date.as_deref().map(str::trim),
+            ],
+        )
+        .map_err(map_err)?;
+        let id: i64 = conn
+            .query_row("SELECT MAX(id) FROM recurrences", [], |r| r.get(0))
+            .map_err(map_err)?;
+        materialize_occurrences(&conn)?;
+        fetch_recurrence(&conn, id)
+    }
+
+    fn update_recurrence(&self, id: i64, input: &RecurrenceInput) -> Result<OwnedRecurrence> {
+        let conn = self.connect()?;
+        input.validate()?;
+        require_recurrence(&conn, id)?;
+        require_account_ref(&conn, input.account_id)?;
+        if let Some(c) = input.category_id {
+            require_category_ref(&conn, c)?;
+        }
+        if let Some(p) = input.payee_id {
+            require_payee_ref(&conn, p)?;
+        }
+        // Full replace of the managed fields; `paused` is its own
+        // endpoint (and the ETL never touches it — ADR-021).
+        conn.execute(
+            "UPDATE recurrences SET account_id = ?1, category_id = ?2, payee_id = ?3, \
+               amount_minor = ?4, vat_minor = ?5, memo = ?6, frequency = ?7, \
+               start_date = ?8, end_date = ?9 \
+             WHERE id = ?10",
+            params![
+                input.account_id,
+                input.category_id,
+                input.payee_id,
+                input.amount.minor_units(),
+                input.vat.map(|v| v.minor_units()),
+                input.memo,
+                input.frequency.as_str(),
+                input.start_date.trim(),
+                input.end_date.as_deref().map(str::trim),
+                id,
+            ],
+        )
+        .map_err(map_err)?;
+        // ADR-021: the grid is anchored at start_date/frequency, so a
+        // change invalidates every **pending** occurrence (dropped and
+        // re-materialised); recorded/skipped ones survive — the
+        // UNIQUE(recurrence_id, due_date) + INSERT OR IGNORE keeps a
+        // survivor on its date.
+        drop_pending_for(&conn, id)?;
+        conn.execute(
+            "UPDATE recurrences SET materialized_until = NULL WHERE id = ?",
+            params![id],
+        )
+        .map_err(map_err)?;
+        materialize_occurrences(&conn)?;
+        fetch_recurrence(&conn, id)
+    }
+
+    fn set_recurrence_paused(&self, id: i64, paused: bool) -> Result<OwnedRecurrence> {
+        let conn = self.connect()?;
+        require_recurrence(&conn, id)?;
+        conn.execute(
+            "UPDATE recurrences SET paused = ? WHERE id = ?",
+            params![paused as i64, id],
+        )
+        .map_err(map_err)?;
+        if !paused {
+            // Resuming re-anchors the grid: due dates missed while
+            // paused are re-materialised (cursor reset; recorded and
+            // skipped rows survive the INSERT OR IGNORE).
+            conn.execute(
+                "UPDATE recurrences SET materialized_until = NULL WHERE id = ?",
+                params![id],
+            )
+            .map_err(map_err)?;
+            materialize_occurrences(&conn)?;
+        }
+        fetch_recurrence(&conn, id)
+    }
+
+    fn delete_recurrence(&self, id: i64) -> Result<()> {
+        let conn = self.connect()?;
+        require_recurrence(&conn, id)?;
+        // The occurrences go with it (ON DELETE CASCADE); a recorded
+        // transaction is a register row of its own and never moves.
+        conn.execute("DELETE FROM recurrences WHERE id = ?", params![id])
+            .map_err(map_err)?;
+        Ok(())
+    }
+
+    fn occurrences(&self, q: &OccurrenceQuery) -> Result<Vec<OwnedOccurrence>> {
+        let conn = self.connect()?;
+        materialize_occurrences(&conn)?;
+        let mut cond = String::from(" AND r.paused = 0");
+        let mut vals: Vec<SqlValue> = Vec::new();
+        if let Some(a) = q.account {
+            cond.push_str(" AND r.account_id = ?");
+            vals.push(SqlValue::Integer(a));
+        }
+        if let Some(f) = &q.from {
+            cond.push_str(" AND o.due_date >= ?");
+            vals.push(SqlValue::Text(f.clone()));
+        }
+        if let Some(t) = &q.to {
+            cond.push_str(" AND o.due_date <= ?");
+            vals.push(SqlValue::Text(t.clone()));
+        }
+        let sql = format!("{OCCURRENCES_SELECT} WHERE 1 = 1{cond} ORDER BY o.due_date, o.id");
+        let mut stmt = conn.prepare(&sql).map_err(map_err)?;
+        let rows = stmt
+            .query_map(params_from_iter(vals.into_iter()), occurrence_from_row)
+            .map_err(map_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(map_err)?);
+        }
+        Ok(out)
+    }
+
+    fn update_occurrence(&self, id: i64, input: &OccurrenceInput) -> Result<OwnedOccurrence> {
+        let conn = self.connect()?;
+        input.validate()?;
+        require_occurrence(&conn, id)?;
+        let status = occurrence_status(&conn, id)?;
+        if status == OccurrenceStatus::Recorded {
+            return Err(Error::Conflict(format!(
+                "occurrence {id} is recorded (its transaction is in the register)"
+            )));
+        }
+        if let Some(due) = &input.due_date {
+            let due = due.trim().to_string();
+            // A move onto another occurrence's date of the same rule
+            // is a conflict (UNIQUE would surface as a 500 otherwise).
+            let clash: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM recurrence_occurrences \
+                       WHERE recurrence_id = \
+                         (SELECT recurrence_id FROM recurrence_occurrences WHERE id = ?) \
+                         AND due_date = ? AND id <> ?",
+                    params![id, due, id],
+                    |r| r.get(0),
+                )
+                .map_err(map_err)?;
+            if clash > 0 {
+                return Err(Error::Conflict(format!("due date {due} is already used")));
+            }
+            conn.execute(
+                "UPDATE recurrence_occurrences SET due_date = ? WHERE id = ?",
+                params![due, id],
+            )
+            .map_err(map_err)?;
+        }
+        if let Some(new_status) = input.status {
+            if !matches!(new_status, OccurrenceStatus::Pending | OccurrenceStatus::Skipped) {
+                return Err(Error::InvalidParameter(
+                    "status must be pending or skipped (recorded is terminal)".into(),
+                ));
+            }
+            conn.execute(
+                "UPDATE recurrence_occurrences SET status = ? WHERE id = ?",
+                params![new_status.as_str(), id],
+            )
+            .map_err(map_err)?;
+        }
+        fetch_occurrence(&conn, id)
+    }
+
+    fn record_occurrence(&self, id: i64) -> Result<OwnedTransaction> {
+        let conn = self.connect()?;
+        require_occurrence(&conn, id)?;
+        let status = occurrence_status(&conn, id)?;
+        if status != OccurrenceStatus::Pending {
+            return Err(Error::Conflict(format!(
+                "occurrence {id} is already {}",
+                status.as_str()
+            )));
+        }
+        let (recurrence_id, due_date): (i64, String) = conn
+            .query_row(
+                "SELECT recurrence_id, due_date FROM recurrence_occurrences WHERE id = ?",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(map_err)?;
+        // BIL-001's "record once": the rule's fields are copied onto a
+        // new transaction — the first user-created one (`source_id`
+        // NULL); `status` is omitted so the DEFAULT 'uncleared' seeds
+        // it (same policy as the ETL upsert, ADR-018).
+        conn.execute(
+            "INSERT INTO transactions \
+               (id, source_id, account_id, category_id, payee_id, date, \
+                amount_minor, vat_minor, memo, security_id, \
+                original_currency_id, original_amount_minor) \
+             SELECT (SELECT COALESCE(MAX(id), 0) + 1 FROM transactions), NULL, \
+               r.account_id, r.category_id, r.payee_id, ?1, r.amount_minor, \
+               r.vat_minor, r.memo, NULL, NULL, NULL \
+               FROM recurrences r WHERE r.id = ?2",
+            params![due_date, recurrence_id],
+        )
+        .map_err(map_err)?;
+        let txn_id: i64 = conn
+            .query_row("SELECT MAX(id) FROM transactions", [], |r| r.get(0))
+            .map_err(map_err)?;
+        conn.execute(
+            "UPDATE recurrence_occurrences \
+                SET status = 'recorded', transaction_id = ?1 WHERE id = ?2",
+            params![txn_id, id],
+        )
+        .map_err(map_err)?;
+        fetch_owned_transaction(&conn, txn_id)
+    }
+
+    fn cash_flow_projection(&self, q: &ProjectionQuery) -> Result<CashFlowProjection> {
+        let conn = self.connect()?;
+        materialize_occurrences(&conn)?;
+        require_account_ref(&conn, q.account)?;
+        // The account name and currency ISO (never invented: NULL
+        // stays NULL), same join as the accounts read model.
+        let (account_name, currency_iso): (String, Option<String>) = conn
+            .query_row(
+                "SELECT a.name, cur.iso_code FROM accounts a \
+                 LEFT JOIN currencies cur ON cur.id = a.currency_id \
+                 WHERE a.id = ?",
+                params![q.account],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(map_err)?;
+        // Opening: every transaction dated strictly before the window
+        // (NULL dates excluded — the same exclusion Money's own views
+        // apply, and the reason the sentinel row never projects).
+        let opening: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(amount_minor), 0) FROM transactions \
+                 WHERE account_id = ? AND date IS NOT NULL AND date < ?",
+                params![q.account, q.from],
+                |r| r.get(0),
+            )
+            .map_err(map_err)?;
+        let mut sum = opening;
+        let mut items: Vec<ProjectionItem> = Vec::new();
+        // BIL-002's scheduled flows: pending occurrences inside the
+        // window, oldest first (the grid was just materialised, so a
+        // never-opened schedule projects too).
+        let mut stmt = conn
+            .prepare(
+                "SELECT o.due_date, o.recurrence_id, r.amount_minor \
+                   FROM recurrence_occurrences o \
+                   JOIN recurrences r ON r.id = o.recurrence_id \
+                 WHERE r.account_id = ? AND r.paused = 0 AND o.status = 'pending' \
+                   AND o.due_date >= ? AND o.due_date <= ? \
+                 ORDER BY o.due_date, o.id",
+            )
+            .map_err(map_err)?;
+        let rows = stmt
+            .query_map(
+                params![q.account, q.from, q.to],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .map_err(map_err)?;
+        for row in rows {
+            let (due_date, recurrence_id, amount_minor) = row.map_err(map_err)?;
+            sum += amount_minor;
+            items.push(ProjectionItem {
+                due_date: Some(due_date),
+                recurrence_id: Some(recurrence_id),
+                amount: Amount(amount_minor),
+            });
+        }
+        // No double counting: every *other* transaction inside the
+        // window (a recorded occurrence's transaction and plain
+        // register movements) collapses into one aggregate row — its
+        // transactions are real, dated inside the window, and are not
+        // occurrences, so the two families never overlap.
+        let others: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(t.amount_minor), 0) FROM transactions t \
+                 WHERE t.account_id = ? AND t.date IS NOT NULL \
+                   AND t.date >= ? AND t.date <= ? \
+                   AND t.id NOT IN (SELECT transaction_id \
+                                      FROM recurrence_occurrences \
+                                     WHERE transaction_id IS NOT NULL)",
+                params![q.account, q.from, q.to],
+                |r| r.get(0),
+            )
+            .map_err(map_err)?;
+        if others != 0 {
+            sum += others;
+            items.push(ProjectionItem {
+                due_date: None,
+                recurrence_id: None,
+                amount: Amount(others),
+            });
+        }
+        Ok(CashFlowProjection {
+            account_id: q.account,
+            account_name,
+            currency_iso,
+            from: q.from.clone(),
+            to: q.to.clone(),
+            opening: Amount(opening),
+            items,
+            closing: Amount(sum),
+        })
+    }
+
+    // -- Budgets (Task 011) ---------------------------------------------------
+
+    fn budgets(&self) -> Result<Vec<OwnedBudget>> {
+        let conn = self.connect()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, source_id, name, start_date, end_date \
+                   FROM budgets ORDER BY id",
+            )
+            .map_err(map_err)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Option<i64>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                ))
+            })
+            .map_err(map_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, source_id, name, start_date, end_date) = row.map_err(map_err)?;
+            out.push(OwnedBudget {
+                id,
+                source_id,
+                name,
+                start_date,
+                end_date,
+                items: budget_items_for(&conn, id)?,
+            });
+        }
+        Ok(out)
+    }
+
+    fn create_budget(&self, input: &BudgetInput) -> Result<OwnedBudget> {
+        let conn = self.connect()?;
+        input.validate()?;
+        // Same idiom as `create_category`: no AUTOINCREMENT, next id
+        // is max + 1; `source_id` stays NULL (user-created).
+        conn.execute(
+            "INSERT INTO budgets (id, source_id, name, start_date, end_date) \
+             VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM budgets), NULL, \
+               ?1, ?2, ?3)",
+            params![
+                trim_to_null(input.name.as_deref()),
+                normalise_date(input.start_date.clone(), "start_date")?,
+                normalise_date(input.end_date.clone(), "end_date")?,
+            ],
+        )
+        .map_err(map_err)?;
+        let id: i64 = conn
+            .query_row("SELECT MAX(id) FROM budgets", [], |r| r.get(0))
+            .map_err(map_err)?;
+        fetch_budget(&conn, id)
+    }
+
+    fn update_budget(&self, id: i64, input: &BudgetInput) -> Result<OwnedBudget> {
+        let conn = self.connect()?;
+        input.validate()?;
+        require_budget(&conn, id)?;
+        // Full replace of the managed fields; the items are their own
+        // endpoints (the ETL seeds the source budget once and leaves
+        // the row alone — ADR-022).
+        conn.execute(
+            "UPDATE budgets SET name = ?1, start_date = ?2, end_date = ?3 \
+             WHERE id = ?4",
+            params![
+                trim_to_null(input.name.as_deref()),
+                normalise_date(input.start_date.clone(), "start_date")?,
+                normalise_date(input.end_date.clone(), "end_date")?,
+                id,
+            ],
+        )
+        .map_err(map_err)?;
+        fetch_budget(&conn, id)
+    }
+
+    fn delete_budget(&self, id: i64) -> Result<()> {
+        let conn = self.connect()?;
+        require_budget(&conn, id)?;
+        // The items go with it (ON DELETE CASCADE, 0001).
+        conn.execute("DELETE FROM budgets WHERE id = ?", params![id])
+            .map_err(map_err)?;
+        Ok(())
+    }
+
+    fn budget_variance(&self, id: i64) -> Result<BudgetVariance> {
+        let conn = self.connect()?;
+        require_budget(&conn, id)?;
+        let (start_date, end_date): (Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT start_date, end_date FROM budgets WHERE id = ?",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(map_err)?;
+        // A closed period is required for the comparison: an open or
+        // half-defined period leaves the plan standing alone (the
+        // actuals have no window to sum).
+        let months = match (&start_date, &end_date) {
+            (Some(s), Some(e)) => Some(months_spanned(s, e)),
+            _ => None,
+        };
+        let items = budget_items_for(&conn, id)?;
+
+        // The actuals: one grouped query, Money's conventions — NULL
+        // dates excluded, both legs of a transfer pair excluded, and
+        // only categorised transactions (an uncategorised line has
+        // nothing to compare; no category roll-up: a child category's
+        // spend belongs to the child, not the parent — ADR-022).
+        let actuals: BTreeMap<i64, i64> = match months {
+            Some(_) => {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT t.category_id, COALESCE(SUM(t.amount_minor), 0) \
+                           FROM transactions t \
+                          WHERE t.date IS NOT NULL \
+                            AND t.date >= ? AND t.date <= ? \
+                            AND t.category_id IS NOT NULL \
+                            AND t.id NOT IN (SELECT from_transaction_id FROM transfers) \
+                            AND t.id NOT IN (SELECT to_transaction_id FROM transfers) \
+                          GROUP BY t.category_id",
+                    )
+                    .map_err(map_err)?;
+                let rows = stmt
+                    .query_map(params![start_date, end_date], |row| {
+                        Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+                    })
+                    .map_err(map_err)?;
+                let mut map = BTreeMap::new();
+                for row in rows {
+                    let (category, sum) = row.map_err(map_err)?;
+                    map.insert(category, sum);
+                }
+                map
+            }
+            None => BTreeMap::new(),
+        };
+
+        let mut planned_total = 0;
+        let mut actual_total = 0;
+        let mut out_items = Vec::new();
+        for item in items {
+            let planned = months.map(|m| item.monthly.minor_units() * m + item.occasional.minor_units());
+            let actual = match (months, item.category_id) {
+                (Some(_), Some(category)) => actuals.get(&category).copied(),
+                _ => None,
+            };
+            if let Some(p) = planned {
+                planned_total += p;
+            }
+            if let Some(a) = actual {
+                actual_total += a;
+            }
+            out_items.push(BudgetVarianceItem {
+                item_id: item.id,
+                category_id: item.category_id,
+                category_name: item.category_name,
+                months,
+                planned: planned.map(Amount),
+                actual: actual.map(Amount),
+                variance: match (planned, actual) {
+                    (Some(p), Some(a)) => Some(Amount(a + p)),
+                    _ => None,
+                },
+            });
+        }
+        Ok(BudgetVariance {
+            budget_id: id,
+            start_date,
+            end_date,
+            months,
+            items: out_items,
+            planned_total: months.map(|_| Amount(planned_total)),
+            actual_total: months.map(|_| Amount(actual_total)),
+            variance_total: months.map(|_| Amount(actual_total + planned_total)),
+        })
+    }
+
+    fn create_budget_item(&self, input: &BudgetItemInput) -> Result<OwnedBudgetItem> {
+        let conn = self.connect()?;
+        input.validate()?;
+        // The input handles are `invalid_parameter` (400) — the
+        // recurrences' spelling; the own-id guards (404) sit on the
+        // PATCH/DELETE endpoints only.
+        require_ref(&conn, "budgets", input.budget_id, "budget")?;
+        if let Some(c) = input.category_id {
+            require_category_ref(&conn, c)?;
+        }
+        conn.execute(
+            "INSERT INTO budget_items \
+               (id, source_id, budget_id, category_id, monthly_minor, occasional_minor) \
+             VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM budget_items), NULL, \
+               ?1, ?2, ?3, ?4)",
+            params![
+                input.budget_id,
+                input.category_id,
+                input.monthly.minor_units(),
+                input.occasional.minor_units(),
+            ],
+        )
+        .map_err(map_err)?;
+        let id: i64 = conn
+            .query_row("SELECT MAX(id) FROM budget_items", [], |r| r.get(0))
+            .map_err(map_err)?;
+        fetch_budget_item(&conn, id)
+    }
+
+    fn update_budget_item(&self, id: i64, input: &BudgetItemInput) -> Result<OwnedBudgetItem> {
+        let conn = self.connect()?;
+        input.validate()?;
+        require_budget_item(&conn, id)?;
+        require_ref(&conn, "budgets", input.budget_id, "budget")?;
+        if let Some(c) = input.category_id {
+            require_category_ref(&conn, c)?;
+        }
+        // Full replace of the managed fields (the owning budget moves
+        // with the line — the CASCADE stays out of it).
+        conn.execute(
+            "UPDATE budget_items SET budget_id = ?1, category_id = ?2, \
+               monthly_minor = ?3, occasional_minor = ?4 \
+             WHERE id = ?5",
+            params![
+                input.budget_id,
+                input.category_id,
+                input.monthly.minor_units(),
+                input.occasional.minor_units(),
+                id,
+            ],
+        )
+        .map_err(map_err)?;
+        fetch_budget_item(&conn, id)
+    }
+
+    fn delete_budget_item(&self, id: i64) -> Result<()> {
+        let conn = self.connect()?;
+        require_budget_item(&conn, id)?;
+        conn.execute("DELETE FROM budget_items WHERE id = ?", params![id])
+            .map_err(map_err)?;
+        Ok(())
+    }
+
+    // -- Investments & portfolios (Task 012) -------------------------------
+
+    fn securities(&self) -> Result<Vec<OwnedSecurity>> {
+        let conn = self.connect()?;
+        let mut stmt = conn.prepare(SECURITIES_SELECT).map_err(map_err)?;
+        let rows = stmt
+            .query_map([], security_from_row)
+            .map_err(map_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(map_err)?);
+        }
+        Ok(out)
+    }
+
+    fn positions(&self) -> Result<Vec<OwnedPosition>> {
+        let conn = self.connect()?;
+        let mut stmt = conn.prepare(POSITIONS_SELECT).map_err(map_err)?;
+        let rows = stmt.query_map([], position_from_row).map_err(map_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(map_err)?);
+        }
+        Ok(out)
+    }
+
+    fn create_position(&self, input: &PositionInput) -> Result<OwnedPosition> {
+        let conn = self.connect()?;
+        input.validate()?;
+        require_ref(&conn, "securities", input.security_id, "security")?;
+        if let Some(account) = input.account_id {
+            require_ref(&conn, "accounts", account, "account")?;
+        }
+        conn.execute(
+            "INSERT INTO positions (id, source_id, security_id, account_id, quantity) \
+             VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM positions), NULL, ?1, ?2, ?3)",
+            params![input.security_id, input.account_id, input.quantity],
+        )
+        .map_err(map_err)?;
+        let id: i64 = conn
+            .query_row("SELECT MAX(id) FROM positions", [], |r| r.get(0))
+            .map_err(map_err)?;
+        fetch_position(&conn, id)
+    }
+
+    fn update_position(&self, id: i64, input: &PositionInput) -> Result<OwnedPosition> {
+        let conn = self.connect()?;
+        input.validate()?;
+        require_position(&conn, id)?;
+        require_ref(&conn, "securities", input.security_id, "security")?;
+        if let Some(account) = input.account_id {
+            require_ref(&conn, "accounts", account, "account")?;
+        }
+        conn.execute(
+            "UPDATE positions SET security_id = ?1, account_id = ?2, quantity = ?3 \
+             WHERE id = ?4",
+            params![input.security_id, input.account_id, input.quantity, id],
+        )
+        .map_err(map_err)?;
+        fetch_position(&conn, id)
+    }
+
+    fn delete_position(&self, id: i64) -> Result<()> {
+        let conn = self.connect()?;
+        require_position(&conn, id)?;
+        conn.execute("DELETE FROM positions WHERE id = ?", params![id])
+            .map_err(map_err)?;
+        Ok(())
+    }
+
+    fn portfolio(&self, q: &PortfolioQuery) -> Result<PortfolioValuation> {
+        let conn = self.connect()?;
+        // The FX rates dated on or before the valuation date: ordered
+        // ascending so the newest effective date overwrites the map
+        // entry (last-valid-rate, the same rule as the quotes).
+        let mut fx: BTreeMap<(i64, i64), f64> = BTreeMap::new();
+        let mut stmt = conn
+            .prepare(
+                "SELECT f.from_currency_id, f.to_currency_id, f.rate \
+                   FROM fx_rates f \
+                  WHERE f.effective_date <= ?1 \
+                  ORDER BY f.effective_date",
+            )
+            .map_err(map_err)?;
+        let rows = stmt
+            .query_map(params![q.as_of.clone()], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, f64>(2)?,
+                ))
+            })
+            .map_err(map_err)?;
+        for row in rows {
+            let (from, to, rate) = row.map_err(map_err)?;
+            fx.insert((from, to), rate);
+        }
+
+        let mut stmt = conn.prepare(PORTFOLIO_SELECT).map_err(map_err)?;
+        let stale_modifier = format!("-{STALE_QUOTE_DAYS} days");
+        let rows = stmt
+            .query_map(params![q.as_of.clone(), stale_modifier], portfolio_row)
+            .map_err(map_err)?;
+
+        let mut groups: Vec<PortfolioGroup> = Vec::new();
+        let mut complete = true;
+        for row in rows {
+            let r = row.map_err(map_err)?;
+            let item = build_portfolio_item(&r, &fx);
+            if item.value.is_none() {
+                // T10: a missing quote makes the valuation
+                // incomplete — the figure is never silently zero.
+                complete = false;
+            }
+            match groups.last_mut() {
+                Some(last) if last.account_id == r.account_id => last.items.push(item),
+                _ => groups.push(PortfolioGroup {
+                    account_id: r.account_id,
+                    account_name: r.account_name,
+                    currency_iso: r.account_currency_iso,
+                    items: vec![item],
+                    subtotal: None,
+                }),
+            }
+        }
+        // The subtotals sum the convertible items (best-effort); the
+        // total sums the subtotals — the Task 009 unconverted-mix
+        // policy, flagged by `complete`.
+        let mut total_minor: i64 = 0;
+        let mut any = false;
+        for group in &mut groups {
+            let mut sum: i64 = 0;
+            let mut group_any = false;
+            for item in &group.items {
+                if let Some(converted) = &item.converted_value {
+                    sum += converted.minor_units();
+                    group_any = true;
+                }
+            }
+            group.subtotal = if group_any { Some(Amount(sum)) } else { None };
+            if group_any {
+                any = true;
+                total_minor += sum;
+            }
+        }
+        Ok(PortfolioValuation {
+            as_of: q.as_of.clone(),
+            groups,
+            total: if any { Some(Amount(total_minor)) } else { None },
+            complete,
+        })
+    }
+
+    fn price_observations(&self, q: &PriceObservationQuery) -> Result<Vec<OwnedPriceObservation>> {
+        let conn = self.connect()?;
+        let mut cond = String::new();
+        let mut vals: Vec<SqlValue> = Vec::new();
+        if let Some(s) = q.security {
+            cond.push_str(" AND po.security_id = ?");
+            vals.push(SqlValue::Integer(s));
+        }
+        if let Some(f) = &q.from {
+            cond.push_str(" AND po.date >= ?");
+            vals.push(SqlValue::Text(f.clone()));
+        }
+        if let Some(t) = &q.to {
+            cond.push_str(" AND po.date <= ?");
+            vals.push(SqlValue::Text(t.clone()));
+        }
+        let sql = format!("{PRICE_OBSERVATIONS_SELECT} WHERE 1 = 1{cond} ORDER BY po.date, po.id");
+        let mut stmt = conn.prepare(&sql).map_err(map_err)?;
+        let rows = stmt
+            .query_map(params_from_iter(vals.into_iter()), observation_from_row)
+            .map_err(map_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(map_err)?);
+        }
+        Ok(out)
+    }
+
+    fn create_price_observation(&self, input: &PriceObservationInput) -> Result<OwnedPriceObservation> {
+        let conn = self.connect()?;
+        input.validate()?;
+        require_ref(&conn, "securities", input.security_id, "security")?;
+        conn.execute(
+            "INSERT INTO price_observations \
+               (id, source_id, security_id, date, price_minor, source) \
+             VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM price_observations), NULL, \
+                     ?1, ?2, ?3, NULL)",
+            params![input.security_id, input.date, input.price.minor_units()],
+        )
+        .map_err(map_err)?;
+        let id: i64 = conn
+            .query_row("SELECT MAX(id) FROM price_observations", [], |r| r.get(0))
+            .map_err(map_err)?;
+        fetch_observation(&conn, id)
+    }
+
+    fn delete_price_observation(&self, id: i64) -> Result<()> {
+        let conn = self.connect()?;
+        require_observation(&conn, id)?;
+        conn.execute("DELETE FROM price_observations WHERE id = ?", params![id])
+            .map_err(map_err)?;
+        Ok(())
+    }
+
+    fn investment_transactions(
+        &self,
+        security: Option<i64>,
+    ) -> Result<Vec<OwnedInvestmentTransaction>> {
+        let conn = self.connect()?;
+        let mut cond = String::new();
+        let mut vals: Vec<SqlValue> = Vec::new();
+        if let Some(s) = security {
+            cond.push_str(" AND t.security_id = ?");
+            vals.push(SqlValue::Integer(s));
+        }
+        let sql = format!(
+            "{INVESTMENT_TRANSACTIONS_SELECT} WHERE 1 = 1{cond} \
+             ORDER BY (t.date IS NULL), t.date DESC, t.id DESC"
+        );
+        let mut stmt = conn.prepare(&sql).map_err(map_err)?;
+        let rows = stmt
+            .query_map(params_from_iter(vals.into_iter()), investment_tx_from_row)
+            .map_err(map_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(map_err)?);
+        }
+        Ok(out)
+    }
+}
+
+/// The budget-items read model: the category name resolved (never
+/// invented: `NULL` stays `NULL`).
+const BUDGET_ITEMS_SELECT: &str = "SELECT bi.id, bi.source_id, bi.budget_id, \
+       bi.category_id, cat.name, bi.monthly_minor, bi.occasional_minor \
+  FROM budget_items bi \
+  LEFT JOIN categories cat ON cat.id = bi.category_id";
+
+fn budget_item_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OwnedBudgetItem> {
+    Ok(OwnedBudgetItem {
+        id: row.get(0)?,
+        source_id: row.get(1)?,
+        budget_id: row.get(2)?,
+        category_id: row.get(3)?,
+        category_name: row.get(4)?,
+        monthly: Amount(row.get(5)?),
+        occasional: Amount(row.get(6)?),
+    })
+}
+
+fn budget_items_for(conn: &Connection, budget_id: i64) -> Result<Vec<OwnedBudgetItem>> {
+    let sql = format!(
+        "SELECT * FROM ({BUDGET_ITEMS_SELECT}) WHERE budget_id = ? ORDER BY id"
+    );
+    let mut stmt = conn.prepare(&sql).map_err(map_err)?;
+    let rows = stmt
+        .query_map(params![budget_id], budget_item_from_row)
+        .map_err(map_err)?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(map_err)?);
+    }
+    Ok(out)
+}
+
+fn fetch_budget(conn: &Connection, id: i64) -> Result<OwnedBudget> {
+    conn.query_row(
+        "SELECT id, source_id, name, start_date, end_date FROM budgets WHERE id = ?",
+        params![id],
+        |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, Option<i64>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+            ))
+        },
+    )
+    .map_err(map_err)
+    .and_then(|(id, source_id, name, start_date, end_date)| {
+        budget_items_for(conn, id).map(|items| OwnedBudget {
+            id,
+            source_id,
+            name,
+            start_date,
+            end_date,
+            items,
+        })
+    })
+}
+
+fn fetch_budget_item(conn: &Connection, id: i64) -> Result<OwnedBudgetItem> {
+    // Re-uses the read model verbatim (one SELECT, no drift between
+    // list and detail); `id` is bound, not interpolated. The wrapper
+    // sees the inner columns by bare name (`bi.` is inside the
+    // subquery only).
+    let sql = format!("SELECT * FROM ({BUDGET_ITEMS_SELECT}) WHERE id = ?");
+    conn.query_row(&sql, params![id], budget_item_from_row)
+        .map_err(map_err)
+}
+
+/// The own-id guard (Task 011): a PATCH/DELETE on an unknown handle is
+/// `not_found` → 404 (the accounts/categories spelling — the id is the
+/// resource itself).
+fn require_budget(conn: &Connection, id: i64) -> Result<()> {
+    let exists: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM budgets WHERE id = ?",
+            params![id],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
+    if exists == 0 {
+        return Err(Error::NotFound(format!("budget {id}")));
+    }
+    Ok(())
+}
+
+fn require_budget_item(conn: &Connection, id: i64) -> Result<()> {
+    let exists: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM budget_items WHERE id = ?",
+            params![id],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
+    if exists == 0 {
+        return Err(Error::NotFound(format!("budget item {id}")));
+    }
+    Ok(())
+}
+
+// -- Investments & portfolios (Task 012) -----------------------------------
+
+/// The securities read model: the currency ISO resolved (never
+/// invented), Money's watchlist flag and the bond fields.
+const SECURITIES_SELECT: &str = "SELECT s.id, s.source_id, s.name, s.symbol, cr.iso_code, \
+       s.country, s.watchlist, s.maturity_date, s.coupon_rate \
+  FROM securities s \
+  LEFT JOIN currencies cr ON cr.id = s.currency_id \
+ ORDER BY s.name, s.id";
+
+fn security_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OwnedSecurity> {
+    Ok(OwnedSecurity {
+        id: row.get(0)?,
+        source_id: row.get(1)?,
+        name: row.get(2)?,
+        symbol: row.get(3)?,
+        currency_iso: row.get(4)?,
+        country: row.get(5)?,
+        watchlist: row.get::<_, i64>(6)? != 0,
+        maturity_date: row.get(7)?,
+        coupon_rate: row.get(8)?,
+    })
+}
+
+/// The positions read model: security and account names + currency
+/// ISOs resolved (never invented; an account-less position keeps
+/// NULL — the real `SOQ` rows 2/4 shape).
+const POSITIONS_SELECT: &str = "SELECT p.id, p.source_id, p.security_id, sec.name, sec.symbol, \
+       cr.iso_code, p.account_id, acc.name, accr.iso_code, p.quantity \
+  FROM positions p \
+  JOIN securities sec ON sec.id = p.security_id \
+  LEFT JOIN currencies cr ON cr.id = sec.currency_id \
+  LEFT JOIN accounts acc ON acc.id = p.account_id \
+  LEFT JOIN currencies accr ON accr.id = acc.currency_id";
+
+fn position_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OwnedPosition> {
+    Ok(OwnedPosition {
+        id: row.get(0)?,
+        source_id: row.get(1)?,
+        security_id: row.get(2)?,
+        security_name: row.get(3)?,
+        security_symbol: row.get(4)?,
+        currency_iso: row.get(5)?,
+        account_id: row.get(6)?,
+        account_name: row.get(7)?,
+        account_currency_iso: row.get(8)?,
+        quantity: row.get(9)?,
+    })
+}
+
+fn fetch_position(conn: &Connection, id: i64) -> Result<OwnedPosition> {
+    // Re-uses the read model verbatim (one SELECT, no drift between
+    // list and detail); the inner alias is not visible outside, so
+    // the bound column is the bare name (the budget idiom).
+    let sql = format!("SELECT * FROM ({POSITIONS_SELECT}) WHERE id = ?");
+    conn.query_row(&sql, params![id], position_from_row)
+        .map_err(map_err)
+}
+
+/// The portfolio valuation query (Task 012 / VAL-001): every position
+/// with its last-valid-quote pick — the newest observation dated on
+/// or before `?1`, flagged fresh against `date(?1, ?2)` — its
+/// security's cost basis (investment details, buys minus sells by the
+/// transaction sign) and the total quantity per security (the cost
+/// allocation denominator). Account-less positions sort last; groups
+/// are contiguous by construction.
+const PORTFOLIO_SELECT: &str = "WITH latest_quote AS ( \
+       SELECT po.security_id, po.date, po.price_minor, po.source, \
+              (po.date >= date(?1, ?2)) AS fresh \
+         FROM price_observations po \
+        WHERE po.date <= ?1 \
+          AND po.date = (SELECT MAX(po2.date) \
+                           FROM price_observations po2 \
+                          WHERE po2.security_id = po.security_id \
+                            AND po2.date <= ?1) \
+     ), \
+     cost AS ( \
+       SELECT t.security_id, \
+              SUM(CASE WHEN t.amount_minor < 0 \
+                       THEN d.price_minor * d.quantity \
+                       WHEN t.amount_minor > 0 \
+                       THEN -(d.price_minor * d.quantity) \
+                       ELSE 0 END) AS cost_minor \
+         FROM investment_details d \
+         JOIN transactions t ON t.id = d.transaction_id \
+        WHERE t.security_id IS NOT NULL \
+        GROUP BY t.security_id \
+     ), \
+     qty AS ( \
+       SELECT security_id, SUM(quantity) AS qty_total \
+         FROM positions GROUP BY security_id \
+     ) \
+     SELECT p.id, p.security_id, sec.name, sec.symbol, cr.iso_code, \
+            sec.currency_id, p.account_id, acc.name, accr.iso_code, \
+            accr.id, p.quantity, lq.date, lq.price_minor, lq.source, \
+            lq.fresh, c.cost_minor, q.qty_total \
+       FROM positions p \
+       JOIN securities sec ON sec.id = p.security_id \
+       LEFT JOIN currencies cr ON cr.id = sec.currency_id \
+       LEFT JOIN accounts acc ON acc.id = p.account_id \
+       LEFT JOIN currencies accr ON accr.id = acc.currency_id \
+       LEFT JOIN latest_quote lq ON lq.security_id = p.security_id \
+       LEFT JOIN cost c ON c.security_id = p.security_id \
+       LEFT JOIN qty q ON q.security_id = p.security_id \
+      ORDER BY (p.account_id IS NULL), acc.name, sec.name, p.id";
+
+/// One raw row of [`PORTFOLIO_SELECT`] (private: [`build_portfolio_item`]
+/// turns it into a [`PortfolioItem`]).
+struct PortfolioRow {
+    position_id: i64,
+    security_id: i64,
+    security_name: String,
+    symbol: Option<String>,
+    // Column 4 (`cr.iso_code`) is intentionally not mapped: the
+    // valuation only needs the currency *ids* (the group carries the
+    // ISO for display).
+    currency_id: Option<i64>,
+    account_id: Option<i64>,
+    account_name: Option<String>,
+    account_currency_iso: Option<String>,
+    account_currency_id: Option<i64>,
+    quantity: f64,
+    quote_date: Option<String>,
+    quote_price_minor: Option<i64>,
+    quote_source: Option<i64>,
+    fresh: Option<i64>,
+    cost_minor: Option<f64>,
+    qty_total: Option<f64>,
+}
+
+fn portfolio_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PortfolioRow> {
+    Ok(PortfolioRow {
+        position_id: row.get(0)?,
+        security_id: row.get(1)?,
+        security_name: row.get(2)?,
+        symbol: row.get(3)?,
+        currency_id: row.get(5)?,
+        account_id: row.get(6)?,
+        account_name: row.get(7)?,
+        account_currency_iso: row.get(8)?,
+        account_currency_id: row.get(9)?,
+        quantity: row.get(10)?,
+        quote_date: row.get(11)?,
+        quote_price_minor: row.get(12)?,
+        quote_source: row.get(13)?,
+        fresh: row.get(14)?,
+        cost_minor: row.get(15)?,
+        qty_total: row.get(16)?,
+    })
+}
+
+/// Assembles one [`PortfolioItem`] from a raw valuation row: the
+/// quote rule's pick with its freshness, the market value, the
+/// proportionally allocated acquisition cost, the unrealised gain and
+/// the FX conversion (the rate map holds the newest rate ≤ `as_of`
+/// per (from, to) currency pair).
+fn build_portfolio_item(r: &PortfolioRow, fx: &BTreeMap<(i64, i64), f64>) -> PortfolioItem {
+    let quote = match (&r.quote_date, r.quote_price_minor) {
+        (Some(date), Some(price_minor)) => Some(SecurityQuote {
+            price: Amount(price_minor),
+            date: date.clone(),
+            source: r.quote_source,
+        }),
+        _ => None,
+    };
+    let quote_status = match (&quote, r.fresh) {
+        (Some(_), Some(1)) => QuoteStatus::Fresh,
+        (Some(_), _) => QuoteStatus::Stale,
+        (None, _) => QuoteStatus::Missing,
+    };
+    // Market value: quantity × quote price in the security's
+    // currency. A zero quantity is honestly zero — T10's "never
+    // silently zero" is about the missing-quote case.
+    let value = quote
+        .as_ref()
+        .map(|q| Amount((r.quantity * q.price.minor_units() as f64).round() as i64));
+    // Allocated acquisition cost: the security's cost basis split
+    // across its positions by quantity; a zero total quantity (the
+    // real export's SOQ rows are all 0.0) allocates nothing.
+    let cost = match (r.cost_minor, r.qty_total) {
+        (Some(cost_minor), Some(qty_total)) if qty_total > 0.0 => {
+            Some(Amount((cost_minor * (r.quantity / qty_total)).round() as i64))
+        }
+        _ => None,
+    };
+    let gain = match (value.as_ref(), cost.as_ref()) {
+        (Some(v), Some(c)) => Some(Amount(v.minor_units() - c.minor_units())),
+        _ => None,
+    };
+    // FX conversion into the account currency: same currency needs no
+    // rate; otherwise the newest rate ≤ `as_of`, direct (divide) or
+    // reversed (multiply).
+    let converted = match (value.as_ref(), r.currency_id, r.account_currency_id) {
+        (Some(v), Some(sec_cur), Some(acc_cur)) => {
+            let minor = v.minor_units() as f64;
+            if acc_cur == sec_cur {
+                Some(*v)
+            } else {
+                match (fx.get(&(acc_cur, sec_cur)), fx.get(&(sec_cur, acc_cur))) {
+                    (Some(&rate), _) if rate > 0.0 => Some(Amount((minor / rate).round() as i64)),
+                    (None, Some(&rate)) if rate > 0.0 => {
+                        Some(Amount((minor * rate).round() as i64))
+                    }
+                    _ => None,
+                }
+            }
+        }
+        _ => None,
+    };
+    let fx_missing = value.is_some()
+        && r.currency_id.is_some()
+        && r.account_currency_id.is_some()
+        && converted.is_none();
+    PortfolioItem {
+        position_id: r.position_id,
+        security_id: r.security_id,
+        security_name: r.security_name.clone(),
+        symbol: r.symbol.clone(),
+        quantity: r.quantity,
+        quote_status,
+        quote,
+        value,
+        cost,
+        gain,
+        converted_value: converted,
+        fx_missing,
+    }
+}
+
+/// The price-observations read model: the security name/symbol
+/// resolved (never invented).
+const PRICE_OBSERVATIONS_SELECT: &str = "SELECT po.id, po.source_id, po.security_id, \
+       sec.name, sec.symbol, po.date, po.price_minor, po.source \
+  FROM price_observations po \
+  JOIN securities sec ON sec.id = po.security_id";
+
+fn observation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OwnedPriceObservation> {
+    Ok(OwnedPriceObservation {
+        id: row.get(0)?,
+        source_id: row.get(1)?,
+        security_id: row.get(2)?,
+        security_name: row.get(3)?,
+        symbol: row.get(4)?,
+        date: row.get(5)?,
+        price: Amount(row.get(6)?),
+        source: row.get(7)?,
+    })
+}
+
+fn fetch_observation(conn: &Connection, id: i64) -> Result<OwnedPriceObservation> {
+    let sql = format!("SELECT * FROM ({PRICE_OBSERVATIONS_SELECT}) WHERE id = ?");
+    conn.query_row(&sql, params![id], observation_from_row)
+        .map_err(map_err)
+}
+
+/// The investment-transactions read model (Task 012 / INV-001): the
+/// transaction's own ledger fields plus its `TRN_INV` details, the
+/// account currency resolved.
+const INVESTMENT_TRANSACTIONS_SELECT: &str = "SELECT t.id, t.source_id, t.date, t.memo, \
+       t.amount_minor, cr.iso_code, d.price_minor, d.quantity, d.commission_minor, d.lot \
+  FROM investment_details d \
+  JOIN transactions t ON t.id = d.transaction_id \
+  LEFT JOIN accounts acc ON acc.id = t.account_id \
+  LEFT JOIN currencies cr ON cr.id = acc.currency_id";
+
+fn investment_tx_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OwnedInvestmentTransaction> {
+    Ok(OwnedInvestmentTransaction {
+        transaction_id: row.get(0)?,
+        source_id: row.get(1)?,
+        date: row.get(2)?,
+        memo: row.get(3)?,
+        amount: Amount(row.get(4)?),
+        currency_iso: row.get(5)?,
+        price: Amount(row.get(6)?),
+        quantity: row.get(7)?,
+        commission: row.get::<_, Option<i64>>(8)?.map(Amount),
+        lot: row.get(9)?,
+    })
+}
+
+/// The own-id guards of the position/observation writes (Task 012):
+/// a PATCH/DELETE on an unknown handle is `not_found` → 404 (the
+/// accounts/categories spelling — the id is the resource itself).
+fn require_position(conn: &Connection, id: i64) -> Result<()> {
+    let exists: i64 = conn
+        .query_row("SELECT COUNT(*) FROM positions WHERE id = ?", params![id], |r| {
+            r.get(0)
+        })
+        .map_err(map_err)?;
+    if exists == 0 {
+        return Err(Error::NotFound(format!("position {id}")));
+    }
+    Ok(())
+}
+
+fn require_observation(conn: &Connection, id: i64) -> Result<()> {
+    let exists: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM price_observations WHERE id = ?",
+            params![id],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
+    if exists == 0 {
+        return Err(Error::NotFound(format!("price observation {id}")));
+    }
+    Ok(())
+}
+
+/// Trims an optional name; an empty/whitespace name stores `NULL`
+/// (the UI renders the fallback «Budget N» — never a blank row).
+fn trim_to_null(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// The number of calendar months a period **touches** (inclusive):
+/// `2026-01-15 → 2026-03-10` spans 3 (a monthly plan pays three
+/// times). Both dates are ISO-shaped (validated upstream); the
+/// formula is pure calendar arithmetic, no crate.
+fn months_spanned(start: &str, end: &str) -> i64 {
+    let y1: i64 = start[..4].parse().unwrap_or(0);
+    let m1: i64 = start[5..7].parse().unwrap_or(0);
+    let y2: i64 = end[..4].parse().unwrap_or(0);
+    let m2: i64 = end[5..7].parse().unwrap_or(0);
+    ((y2 * 12 + m2) - (y1 * 12 + m1)).max(0) + 1
+}
+
+/// The owned-accounts read model: joins the currency **source handle**
+/// and ISO code (never invented: `NULL` stays `NULL`) and computes
+/// balance/count per account in one grouped aggregate.
+const ACCOUNTS_SELECT: &str = "SELECT a.id, a.source_id, a.name, c.source_id, c.iso_code, \
+       a.account_kind, a.institution, a.icon_id, a.icon_color, \
+       a.closed, a.closed_on, \
+       COALESCE(SUM(t.amount_minor), 0), COUNT(t.id) \
+  FROM accounts a \
+  LEFT JOIN currencies c ON c.id = a.currency_id \
+  LEFT JOIN transactions t ON t.account_id = a.id \
+  GROUP BY a.id, a.source_id, a.name, c.source_id, c.iso_code, \
+           a.account_kind, a.institution, a.icon_id, a.icon_color, \
+           a.closed, a.closed_on \
+  ORDER BY a.name COLLATE NOCASE, a.id";
+
+fn account_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OwnedAccount> {
+    let kind: String = row.get(5)?;
+    // The CHECK constraint confines the column to the five spellings;
+    // the fallthrough keeps a corrupted row honest instead of panicking.
+    let account_kind = match kind.as_str() {
+        "cash" => AccountKind::Cash,
+        "credit" => AccountKind::Credit,
+        "investment" => AccountKind::Investment,
+        "other" => AccountKind::Other,
+        _ => AccountKind::Bank,
+    };
+    Ok(OwnedAccount {
+        id: row.get(0)?,
+        source_id: row.get(1)?,
+        name: row.get(2)?,
+        currency_id: row.get(3)?,
+        currency_iso: row.get(4)?,
+        account_kind,
+        institution: row.get(6)?,
+        icon_id: row.get(7)?,
+        icon_color: row.get(8)?,
+        closed: row.get::<_, i64>(9)? != 0,
+        closed_on: row.get(10)?,
+        balance: Amount(row.get(11)?),
+        transactions: row.get(12)?,
+    })
+}
+
+fn fetch_account(conn: &Connection, id: i64) -> Result<OwnedAccount> {
+    // Re-uses the read model verbatim (one SELECT, no drift between
+    // list and detail); `id` is bound, not interpolated.
+    let sql = format!("SELECT * FROM ({ACCOUNTS_SELECT}) WHERE id = ?");
+    conn.query_row(&sql, params![id], |row| account_from_row(row))
+        .map_err(map_err)
+}
+
+fn require_account(conn: &Connection, id: i64) -> Result<()> {
+    let exists: i64 = conn
+        .query_row("SELECT COUNT(*) FROM accounts WHERE id = ?", params![id], |r| {
+            r.get(0)
+        })
+        .map_err(map_err)?;
+    if exists == 0 {
+        return Err(Error::NotFound(format!("account {id}")));
+    }
+    Ok(())
+}
+
+// -- Categories & payees helpers (Task 008) ----------------------------------
+
+/// The owned categories read model (Task 008): provenance `source_id`
+/// and the referencing-transaction count (the delete policy) travel
+/// with the row, exactly like the accounts' balance.
+const CATEGORIES_SELECT: &str = "SELECT c.id, c.source_id, c.name, c.parent_id, c.level, c.tax, \
+       (SELECT COUNT(*) FROM transactions t WHERE t.category_id = c.id) \
+  FROM categories c ORDER BY c.name COLLATE NOCASE, c.id";
+
+/// The owned payees read model (Task 008): provenance `source_id`, the
+/// `PAY.fHidden` flag and the referencing-transaction count.
+const PAYEES_SELECT: &str = "SELECT p.id, p.source_id, p.name, p.hidden, \
+       (SELECT COUNT(*) FROM transactions t WHERE t.payee_id = p.id) \
+  FROM payees p ORDER BY p.name COLLATE NOCASE, p.id";
+
+fn category_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OwnedCategory> {
+    Ok(OwnedCategory {
+        id: row.get(0)?,
+        source_id: row.get(1)?,
+        name: row.get(2)?,
+        parent_id: row.get(3)?,
+        level: row.get(4)?,
+        tax: row.get::<_, i64>(5)? != 0,
+        transaction_count: row.get(6)?,
+    })
+}
+
+fn payee_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OwnedPayee> {
+    Ok(OwnedPayee {
+        id: row.get(0)?,
+        source_id: row.get(1)?,
+        name: row.get(2)?,
+        hidden: row.get::<_, i64>(3)? != 0,
+        transaction_count: row.get(4)?,
+    })
+}
+
+/// Re-uses the read model verbatim (one SELECT, no drift between list
+/// and detail); `id` is bound, not interpolated (the accounts idiom).
+fn fetch_category(conn: &Connection, id: i64) -> Result<OwnedCategory> {
+    let sql = format!("SELECT * FROM ({CATEGORIES_SELECT}) WHERE id = ?");
+    conn.query_row(&sql, params![id], category_from_row)
+        .map_err(map_err)
+}
+
+fn fetch_payee(conn: &Connection, id: i64) -> Result<OwnedPayee> {
+    let sql = format!("SELECT * FROM ({PAYEES_SELECT}) WHERE id = ?");
+    conn.query_row(&sql, params![id], payee_from_row)
+        .map_err(map_err)
+}
+
+fn require_category(conn: &Connection, id: i64) -> Result<()> {
+    let exists: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM categories WHERE id = ?",
+            params![id],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
+    if exists == 0 {
+        return Err(Error::NotFound(format!("category {id}")));
+    }
+    Ok(())
+}
+
+/// The parent handle of a category input, when set, must exist.
+fn require_category_parent(conn: &Connection, parent: Option<i64>) -> Result<()> {
+    if let Some(pid) = parent {
+        require_category(&conn, pid)?;
+    }
+    Ok(())
+}
+
+fn require_payee(conn: &Connection, id: i64) -> Result<()> {
+    let exists: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM payees WHERE id = ?",
+            params![id],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
+    if exists == 0 {
+        return Err(Error::NotFound(format!("payee {id}")));
+    }
+    Ok(())
+}
+
+/// Shared name validation: trimmed, non-empty (the accounts idiom).
+fn validate_name(raw: &str) -> Result<String> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err(Error::InvalidParameter("name must not be empty".into()));
+    }
+    Ok(name.to_string())
+}
+
+/// Recomputes `categories.level` for the whole hierarchy: roots are
+/// `COALESCE(level, 0)`, every descendant one deeper. Runs after every
+/// create/parent-move so a user-created subtree is consistent even
+/// though the insert seeds `NULL` (the ETL-seeded rows already carry
+/// their source levels and are unchanged by it).
+fn recompute_levels(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "WITH roots(id, lvl) AS ( \
+            SELECT id, COALESCE(level, 0) FROM categories WHERE parent_id IS NULL \
+            UNION ALL \
+            SELECT c.id, roots.lvl + 1 FROM categories c JOIN roots ON c.parent_id = roots.id \
+         ) \
+         UPDATE categories SET level = roots.lvl FROM roots \
+         WHERE categories.id = roots.id",
+    )
+    .map_err(map_err)
+}
+
+/// True when `candidate` sits inside the subtree rooted at `id`
+/// (walking parents upward). Used by the parent-move cycle guard; the
+/// depth guard only fires on a corrupted hierarchy.
+fn subtree_contains(conn: &Connection, id: i64, candidate: i64) -> Result<bool> {
+    let mut current = candidate;
+    for _ in 0..1000 {
+        let parent: Option<i64> = conn
+            .query_row(
+                "SELECT parent_id FROM categories WHERE id = ?",
+                params![current],
+                |r| r.get(0),
+            )
+            .map_err(map_err)?;
+        match parent {
+            None => return Ok(false),
+            Some(p) if p == id => return Ok(true),
+            Some(p) => current = p,
+        }
+    }
+    Err(Error::Database("category hierarchy is cyclic".into()))
+}
+
+/// The owned-transactions read model (Task 007): names resolved
+/// (account/category/payee), the account's currency ISO (for formatting)
+/// and the transfer counterpart resolved through the `transfers` pair
+/// table (pair-clean since the ETL: one row per `TRN_XFER` pair). A
+/// transaction that is a leg of several pairs reports one counterpart
+/// (the from-leg wins); `None` when it belongs to no pair.
+const TRANSACTIONS_SELECT: &str = "SELECT t.id, t.source_id, t.account_id, a.name, cur.iso_code, \
+       t.category_id, cat.name, t.payee_id, pay.name, t.date, t.amount_minor, t.vat_minor, \
+       t.memo, t.status, \
+       COALESCE(xf.to_transaction_id, xt.from_transaction_id), ca.name \
+  FROM transactions t \
+  JOIN accounts a ON a.id = t.account_id \
+  LEFT JOIN currencies cur ON cur.id = a.currency_id \
+  LEFT JOIN categories cat ON cat.id = t.category_id \
+  LEFT JOIN payees pay ON pay.id = t.payee_id \
+  LEFT JOIN transfers xf ON xf.from_transaction_id = t.id \
+  LEFT JOIN transfers xt ON xt.to_transaction_id = t.id \
+  LEFT JOIN transactions ct ON ct.id = COALESCE(xf.to_transaction_id, xt.from_transaction_id) \
+  LEFT JOIN accounts ca ON ca.id = ct.account_id";
+
+fn owned_transaction_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OwnedTransaction> {
+    let status: String = row.get(13)?;
+    // The CHECK confines the column to the three spellings; the
+    // fallthrough keeps a corrupted row honest instead of panicking
+    // (same idiom as the account kind).
+    let status = TransactionStatus::from_wire(&status).unwrap_or(TransactionStatus::Uncleared);
+    let transfer = match (row.get::<_, Option<i64>>(14)?, row.get::<_, Option<String>>(15)?) {
+        (Some(id), Some(name)) => Some(OwnedTransferLink {
+            transaction_id: id,
+            account_name: name,
+        }),
+        _ => None,
+    };
+    Ok(OwnedTransaction {
+        id: row.get(0)?,
+        source_id: row.get(1)?,
+        account_id: row.get(2)?,
+        account_name: row.get(3)?,
+        currency_iso: row.get(4)?,
+        category_id: row.get(5)?,
+        category_name: row.get(6)?,
+        payee_id: row.get(7)?,
+        payee_name: row.get(8)?,
+        date: row.get(9)?,
+        amount: Amount(row.get(10)?),
+        vat: row.get::<_, Option<i64>>(11)?.map(Amount),
+        memo: row.get(12)?,
+        status,
+        transfer,
+    })
+}
+
+fn fetch_owned_transaction(conn: &Connection, id: i64) -> Result<OwnedTransaction> {
+    // Re-uses the read model verbatim (one SELECT, no drift between list
+    // and detail); `id` is bound, not interpolated.
+    let sql = format!("SELECT * FROM ({TRANSACTIONS_SELECT}) WHERE id = ?");
+    conn.query_row(&sql, params![id], owned_transaction_from_row)
+        .map_err(map_err)
+}
+
+fn require_transaction(conn: &Connection, id: i64) -> Result<()> {
+    let exists: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM transactions WHERE id = ?",
+            params![id],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
+    if exists == 0 {
+        return Err(Error::NotFound(format!("transaction {id}")));
+    }
+    Ok(())
+}
+
+/// Filter fragment shared by the page and count queries (same idiom as
+/// the domain `transaction_filters`). A row with `date IS NULL` matches
+/// only when no date filter is given — the range comparison is textual.
+fn owned_transaction_filters(q: &OwnedTransactionQuery) -> (String, Vec<SqlValue>) {
+    let mut cond = String::new();
+    let mut vals: Vec<SqlValue> = Vec::new();
+    if let Some(v) = q.account {
+        cond.push_str(" AND t.account_id = ?");
+        vals.push(SqlValue::Integer(v));
+    }
+    if let Some(v) = q.category {
+        cond.push_str(" AND t.category_id = ?");
+        vals.push(SqlValue::Integer(v));
+    }
+    if let Some(v) = q.payee {
+        cond.push_str(" AND t.payee_id = ?");
+        vals.push(SqlValue::Integer(v));
+    }
+    if let Some(s) = q.status {
+        cond.push_str(" AND t.status = ?");
+        vals.push(SqlValue::Text(s.as_str().to_string()));
+    }
+    if let Some(f) = &q.from {
+        cond.push_str(" AND t.date >= ?");
+        vals.push(SqlValue::Text(f.clone()));
+    }
+    if let Some(t) = &q.to {
+        cond.push_str(" AND t.date <= ?");
+        vals.push(SqlValue::Text(t.clone()));
+    }
+    if let Some(m) = &q.memo {
+        // LIKE is case-insensitive for ASCII by default; the wildcard
+        // characters of the user's text are escaped (ESCAPE '\').
+        cond.push_str(" AND t.memo LIKE ? ESCAPE '\\'");
+        let escaped = m
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        vals.push(SqlValue::Text(format!("%{escaped}%")));
+    }
+    (cond, vals)
+}
+
+/// The splits read model: category name resolved, amounts in minor units.
+const SPLITS_SELECT: &str = "SELECT s.id, s.transaction_id, s.category_id, cat.name, \
+       s.amount_minor, s.memo \
+  FROM transaction_splits s \
+  LEFT JOIN categories cat ON cat.id = s.category_id";
+
+fn split_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TransactionSplit> {
+    Ok(TransactionSplit {
+        id: row.get(0)?,
+        transaction_id: row.get(1)?,
+        category_id: row.get(2)?,
+        category_name: row.get(3)?,
+        amount: Amount(row.get(4)?),
+        memo: row.get(5)?,
+    })
+}
+
+fn fetch_split(conn: &Connection, id: i64) -> Result<TransactionSplit> {
+    let sql = format!("SELECT * FROM ({SPLITS_SELECT}) WHERE id = ?");
+    conn.query_row(&sql, params![id], split_from_row)
+        .map_err(map_err)
+}
+
+/// The recurrences read model (Task 010): names resolved (account/
+/// category/payee) and the account's currency ISO (for formatting),
+/// same join family as [`TRANSACTIONS_SELECT`].
+const RECURRENCES_SELECT: &str = "SELECT r.id, r.source_id, r.account_id, a.name, cur.iso_code, \
+       r.category_id, cat.name, r.payee_id, pay.name, r.amount_minor, r.vat_minor, \
+       r.memo, r.frequency, r.start_date, r.end_date, r.paused \
+  FROM recurrences r \
+  JOIN accounts a ON a.id = r.account_id \
+  LEFT JOIN currencies cur ON cur.id = a.currency_id \
+  LEFT JOIN categories cat ON cat.id = r.category_id \
+  LEFT JOIN payees pay ON pay.id = r.payee_id";
+
+fn recurrence_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OwnedRecurrence> {
+    let frequency: String = row.get(12)?;
+    // The CHECK confines the column to the three spellings; the
+    // fallthrough keeps a corrupted row honest instead of panicking
+    // (same idiom as the transaction status).
+    let frequency =
+        RecurrenceFrequency::from_wire(&frequency).unwrap_or(RecurrenceFrequency::Monthly);
+    let paused: i64 = row.get(15)?;
+    Ok(OwnedRecurrence {
+        id: row.get(0)?,
+        source_id: row.get(1)?,
+        account_id: row.get(2)?,
+        account_name: row.get(3)?,
+        currency_iso: row.get(4)?,
+        category_id: row.get(5)?,
+        category_name: row.get(6)?,
+        payee_id: row.get(7)?,
+        payee_name: row.get(8)?,
+        amount: Amount(row.get(9)?),
+        vat: row.get::<_, Option<i64>>(10)?.map(Amount),
+        memo: row.get(11)?,
+        frequency,
+        start_date: row.get(13)?,
+        end_date: row.get(14)?,
+        paused: paused != 0,
+    })
+}
+
+/// The occurrences read model (Task 010): the rule's fields resolved
+/// through the join — amounts and memos are **not** stored on the
+/// occurrence rows, so editing a rule propagates to its pending
+/// occurrences for free.
+const OCCURRENCES_SELECT: &str = "SELECT o.id, o.recurrence_id, o.due_date, o.status, \
+       o.transaction_id, r.account_id, a.name, cur.iso_code, cat.name, pay.name, \
+       r.amount_minor, r.memo, r.frequency, r.paused \
+  FROM recurrence_occurrences o \
+  JOIN recurrences r ON r.id = o.recurrence_id \
+  JOIN accounts a ON a.id = r.account_id \
+  LEFT JOIN currencies cur ON cur.id = a.currency_id \
+  LEFT JOIN categories cat ON cat.id = r.category_id \
+  LEFT JOIN payees pay ON pay.id = r.payee_id";
+
+fn occurrence_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OwnedOccurrence> {
+    let status: String = row.get(3)?;
+    let status = OccurrenceStatus::from_wire(&status).unwrap_or(OccurrenceStatus::Pending);
+    let frequency: String = row.get(12)?;
+    let frequency =
+        RecurrenceFrequency::from_wire(&frequency).unwrap_or(RecurrenceFrequency::Monthly);
+    let paused: i64 = row.get(13)?;
+    Ok(OwnedOccurrence {
+        id: row.get(0)?,
+        recurrence_id: row.get(1)?,
+        due_date: row.get(2)?,
+        status,
+        transaction_id: row.get(4)?,
+        account_id: row.get(5)?,
+        account_name: row.get(6)?,
+        currency_iso: row.get(7)?,
+        category_name: row.get(8)?,
+        payee_name: row.get(9)?,
+        amount: Amount(row.get(10)?),
+        memo: row.get(11)?,
+        frequency,
+        paused: paused != 0,
+    })
+}
+
+fn fetch_recurrence(conn: &Connection, id: i64) -> Result<OwnedRecurrence> {
+    let sql = format!("SELECT * FROM ({RECURRENCES_SELECT}) WHERE id = ?");
+    conn.query_row(&sql, params![id], recurrence_from_row)
+        .map_err(map_err)
+}
+
+fn fetch_occurrence(conn: &Connection, id: i64) -> Result<OwnedOccurrence> {
+    let sql = format!("SELECT * FROM ({OCCURRENCES_SELECT}) WHERE id = ?");
+    conn.query_row(&sql, params![id], occurrence_from_row)
+        .map_err(map_err)
+}
+
+fn require_recurrence(conn: &Connection, id: i64) -> Result<()> {
+    let exists: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM recurrences WHERE id = ?",
+            params![id],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
+    if exists == 0 {
+        return Err(Error::NotFound(format!("recurrence {id}")));
+    }
+    Ok(())
+}
+
+fn require_occurrence(conn: &Connection, id: i64) -> Result<()> {
+    let exists: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM recurrence_occurrences WHERE id = ?",
+            params![id],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
+    if exists == 0 {
+        return Err(Error::NotFound(format!("occurrence {id}")));
+    }
+    Ok(())
+}
+
+/// The stored status of an occurrence (existence already checked).
+fn occurrence_status(conn: &Connection, id: i64) -> Result<OccurrenceStatus> {
+    let raw: String = conn
+        .query_row(
+            "SELECT status FROM recurrence_occurrences WHERE id = ?",
+            params![id],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
+    Ok(OccurrenceStatus::from_wire(&raw).unwrap_or(OccurrenceStatus::Pending))
+}
+
+/// Drops the **pending** occurrences of a rule (recorded/skipped
+/// survive — ADR-021) and is reused by the ETL re-sync too.
+pub(crate) fn drop_pending_for(conn: &Connection, recurrence_id: i64) -> Result<()> {
+    conn.execute(
+        "DELETE FROM recurrence_occurrences \
+         WHERE recurrence_id = ? AND status = 'pending'",
+        params![recurrence_id],
+    )
+    .map_err(map_err)?;
+    Ok(())
+}
+
+/// The owned-handle guards of a recurrence input: an unknown account/
+/// category/payee is an `invalid_parameter` (same spelling as
+/// `add_split`'s category check).
+fn require_account_ref(conn: &Connection, id: i64) -> Result<()> {
+    require_ref(conn, "accounts", id, "account")
+}
+
+fn require_category_ref(conn: &Connection, id: i64) -> Result<()> {
+    require_ref(conn, "categories", id, "category")
+}
+
+fn require_payee_ref(conn: &Connection, id: i64) -> Result<()> {
+    require_ref(conn, "payees", id, "payee")
+}
+
+fn require_ref(conn: &Connection, table: &str, id: i64, label: &str) -> Result<()> {
+    let sql = format!("SELECT COUNT(*) FROM {table} WHERE id = ?");
+    let known: i64 = conn
+        .query_row(&sql, params![id], |r| r.get(0))
+        .map_err(map_err)?;
+    if known == 0 {
+        return Err(Error::InvalidParameter(format!("unknown {label} {id}")));
+    }
+    Ok(())
+}
+
+/// The occurrence-grid window (BIL-001): due dates from 60 days before
+/// today (missed payments stay visible) up to 365 days ahead. The
+/// per-rule cursor `recurrences.materialized_until` makes every run
+/// incremental — it only inserts the grid dates past the cursor, and
+/// a user-edited or skipped due date is never resurrected.
+pub(crate) const MATERIALIZE_LOOKBACK: &str = "-60 days";
+pub(crate) const MATERIALIZE_HORIZON: &str = "+365 days";
+
+/// Grid iteration guard: the anchor could be decades old, so the loop
+/// is capped (a yearly rule from year 1 would otherwise run ~2000
+/// iterations before the horizon check).
+const MAX_GRID_STEPS: i64 = 2000;
+
+/// Materialises every unpaused rule's occurrence grid (called by the
+/// read endpoints and by the ETL backfill; both live in this crate,
+/// hence `pub(crate)`).
+pub(crate) fn materialize_occurrences(conn: &Connection) -> Result<()> {
+    let window_start: String = conn
+        .query_row(
+            &format!("SELECT date('now', '{MATERIALIZE_LOOKBACK}')"),
+            [],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
+    let horizon: String = conn
+        .query_row(
+            &format!("SELECT date('now', '{MATERIALIZE_HORIZON}')"),
+            [],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, start_date, end_date, frequency, materialized_until \
+               FROM recurrences WHERE paused = 0 ORDER BY id",
+        )
+        .map_err(map_err)?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(4)?,
+            ))
+        })
+        .map_err(map_err)?;
+    for row in rows {
+        let (id, start_date, end_date, frequency, cursor) = row.map_err(map_err)?;
+        let end_date = end_date.as_deref();
+        let cursor = cursor.as_deref();
+        materialize_rule(conn, id, &start_date, end_date, &frequency, cursor, &window_start, &horizon)?;
+    }
+    Ok(())
+}
+
+/// Walks one rule's grid (`start_date + n × frequency`), inserting the
+/// due dates past the cursor and inside the window. The cursor advances
+/// over every **considered** date — including the ones skipped as older
+/// than the window — so a re-run never rescans (or resurrects) them.
+#[allow(clippy::too_many_arguments)]
+fn materialize_rule(
+    conn: &Connection,
+    id: i64,
+    start_date: &str,
+    end_date: Option<&str>,
+    frequency: &str,
+    cursor: Option<&str>,
+    window_start: &str,
+    horizon: &str,
+) -> Result<()> {
+    let step = RecurrenceFrequency::from_wire(frequency)
+        .map(|f| f.months())
+        .unwrap_or(1);
+    let mut n: i64 = 0;
+    let mut new_cursor: Option<String> = None;
+    while n <= MAX_GRID_STEPS {
+        n += 1;
+        let due = add_months(start_date, n * step)?;
+        if end_date.is_some_and(|e| due.as_str() > e) || due.as_str() > horizon {
+            break;
+        }
+        if cursor.is_some_and(|c| due.as_str() <= c) {
+            continue; // already materialised (or deliberately skipped)
+        }
+        if due.as_str() >= window_start {
+            // INSERT OR IGNORE: a recorded/skipped row on the same date
+            // survives (UNIQUE(recurrence_id, due_date)).
+            conn.execute(
+                "INSERT OR IGNORE INTO recurrence_occurrences \
+                   (id, recurrence_id, due_date, status, transaction_id) \
+                 VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM recurrence_occurrences), \
+                   ?1, ?2, 'pending', NULL)",
+                params![id, due],
+            )
+            .map_err(map_err)?;
+        }
+        new_cursor = Some(due);
+    }
+    if let Some(due) = new_cursor {
+        conn.execute(
+            "UPDATE recurrences SET materialized_until = ?1 WHERE id = ?2",
+            params![due, id],
+        )
+        .map_err(map_err)?;
+    }
+    Ok(())
+}
+
+/// Shared validation for create/update: non-empty trimmed name, known
+/// currency (by source handle).
+fn validate_input(conn: &Connection, input: &AccountInput) -> Result<()> {
+    if input.name.trim().is_empty() {
+        return Err(Error::InvalidParameter("account name is empty".into()));
+    }
+    if let Some(handle) = input.currency_id {
+        let known: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM currencies WHERE source_id = ?",
+                params![handle],
+                |r| r.get(0),
+            )
+            .map_err(map_err)?;
+        if known == 0 {
+            return Err(Error::InvalidParameter(format!(
+                "unknown currency {handle}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Unique-per-test temp database path (no tempfile dependency).
+    fn temp_path(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "xmoney-owned-{}-{}-{}",
+            tag,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir.join("xmoney.sqlite")
+    }
+
+    fn cleanup(path: &Path) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::remove_dir_all(parent);
+        }
+    }
+
+    /// Inserts one row per table family, in FK order; returns nothing.
+    fn seed(conn: &Connection) -> Result<()> {
+        conn.execute_batch(
+            "INSERT INTO currencies (id, source_id, name, iso_code, symbol)
+             VALUES (1, 43, 'Euro', 'EUR', '€');
+             INSERT INTO accounts (id, source_id, name, currency_id, closed)
+             VALUES (1, 100, 'Conto test', 1, 0);
+             INSERT INTO transactions (id, source_id, account_id, date, amount_minor)
+             VALUES (1, 1000, 1, '2026-01-15', -1234500),
+                    (2, 1001, 1, '2026-01-16', 1234500);
+             INSERT INTO transfers (id, source_id, from_transaction_id, to_transaction_id)
+             VALUES (1, 500, 1, 2);",
+        )
+        .map_err(map_err)?;
+        Ok(())
+    }
+
+    #[test]
+    fn open_creates_parent_directory_and_schema() {
+        let path = temp_path("open").join("nested").join("deeper.sqlite");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        assert!(path.exists(), "database file must be created");
+        assert_eq!(owned.path(), path);
+        let info = owned.info().expect("info");
+        assert_eq!(info.schema_version, 8);
+        assert_eq!(info.migrations.len(), 8);
+        assert_eq!(info.migrations[0].name, "0001_init");
+        assert_eq!(info.migrations[1].name, "0002_accounts_write");
+        assert_eq!(info.migrations[2].name, "0003_transaction_status");
+        assert_eq!(info.migrations[3].name, "0004_account_icons");
+        assert_eq!(info.migrations[4].name, "0005_categories_payees");
+        assert_eq!(info.migrations[5].name, "0006_recurrences");
+        assert_eq!(info.migrations[6].name, "0007_budgets_write");
+        assert_eq!(info.migrations[7].name, "0008_investments");
+        let names: Vec<&str> = info.tables.iter().map(|t| t.name.as_str()).collect();
+        for expected in [
+            "accounts",
+            "budget_items",
+            "budgets",
+            "categories",
+            "currencies",
+            "fx_rates",
+            "investment_details",
+            "payees",
+            "positions",
+            "price_observations",
+            "recurrence_occurrences",
+            "recurrences",
+            "securities",
+            "sic_codes",
+            "schema_migrations",
+            "transaction_splits",
+            "transactions",
+            "transfers",
+        ] {
+            assert!(names.contains(&expected), "missing table {expected}");
+        }
+        cleanup(&path);
+    }
+
+    #[test]
+    fn reopening_applies_nothing() {
+        let path = temp_path("idem");
+        let first = OwnedDatabase::open(&path).expect("first open");
+        let applied = first.info().expect("info").migrations[0].applied_at.clone();
+        drop(first);
+        let second = OwnedDatabase::open(&path).expect("second open");
+        let info = second.info().expect("info");
+        assert_eq!(info.schema_version, 8);
+        assert_eq!(info.migrations.len(), 8, "migrations must not re-apply");
+        assert_eq!(info.migrations[0].applied_at, applied);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn investments_schema_pins_the_checks() {
+        let path = temp_path("investments");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        let conn = owned.connect().expect("connect");
+        conn.execute_batch(
+            "INSERT INTO currencies (id, source_id, name, iso_code)
+             VALUES (1, 43, 'Euro', 'EUR');
+             INSERT INTO accounts (id, source_id, name, currency_id, closed)
+             VALUES (1, 100, 'Conto test', 1, 0);
+             INSERT INTO securities (id, source_id, name, currency_id)
+             VALUES (1, 10, 'Titolo test', 1);",
+        )
+        .expect("seed");
+        // The 0008 ALTERs landed: the watchlist defaults to 0.
+        let watchlist: i64 = conn
+            .query_row("SELECT watchlist FROM securities WHERE id = 1", [], |r| {
+                r.get(0)
+            })
+            .expect("read watchlist");
+        assert_eq!(watchlist, 0);
+        // A negative quantity fails the CHECK.
+        let err = conn
+            .execute(
+                "INSERT INTO positions (id, security_id, account_id, quantity)
+                 VALUES (1, 1, 1, -2.0)",
+                [],
+            )
+            .expect_err("the quantity CHECK must bite");
+        assert!(err.to_string().contains("CHECK"), "got {err}");
+        // Multiple NULL `source_id`s coexist (UNIQUE admits NULLs) —
+        // XMoney-created positions, including the account-less ones
+        // (the real SOQ rows 2/4 shape).
+        conn.execute(
+            "INSERT INTO positions (id, security_id, account_id, quantity)
+             VALUES (2, 1, NULL, 3.0), (3, 1, 1, 0.0)",
+            [],
+        )
+        .expect("user positions");
+        // A negative or malformed price fails the observation CHECKs.
+        let err = conn
+            .execute(
+                "INSERT INTO price_observations (id, security_id, date, price_minor)
+                 VALUES (1, 1, '2026-06-15', -1)",
+                [],
+            )
+            .expect_err("the price CHECK must bite");
+        assert!(err.to_string().contains("CHECK"), "got {err}");
+        let err = conn
+            .execute(
+                "INSERT INTO price_observations (id, security_id, date, price_minor)
+                 VALUES (2, 1, '15/06/2026', 100)",
+                [],
+            )
+            .expect_err("the date GLOB must bite");
+        assert!(err.to_string().contains("CHECK"), "got {err}");
+        // The fx triple is the key: the same (from, to, date) twice
+        // fails, a different date does not.
+        conn.execute(
+            "INSERT INTO fx_rates (id, from_currency_id, to_currency_id, rate, effective_date)
+             VALUES (1, 1, 1, 1.5, '2001-01-10')",
+            [],
+        )
+        .expect("first rate");
+        let err = conn
+            .execute(
+                "INSERT INTO fx_rates (id, from_currency_id, to_currency_id, rate, effective_date)
+                 VALUES (2, 1, 1, 2.0, '2001-01-10')",
+                [],
+            )
+            .expect_err("the fx triple UNIQUE must bite");
+        assert!(
+            err.to_string().contains("UNIQUE") || err.to_string().contains("unique"),
+            "got {err}"
+        );
+        conn.execute(
+            "INSERT INTO fx_rates (id, from_currency_id, to_currency_id, rate, effective_date)
+             VALUES (3, 1, 1, 2.0, '2002-01-10')",
+            [],
+        )
+        .expect("a different date is a different key");
+        cleanup(&path);
+    }
+
+    #[test]
+    fn foreign_keys_are_enforced() {
+        let path = temp_path("fk");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        let conn = owned.connect().expect("connect");
+        // Orphan account → currencies miss.
+        let err = conn
+            .execute(
+                "INSERT INTO accounts (id, source_id, name, currency_id) VALUES (1, 10, 'X', 99)",
+                [],
+            )
+            .expect_err("FK must reject an unknown currency");
+        assert!(err.to_string().contains("FOREIGN KEY"), "got: {err}");
+        // Transaction without account.
+        let err = conn
+            .execute(
+                "INSERT INTO transactions (id, source_id, account_id, amount_minor)
+                 VALUES (1, 100, 99, 0)",
+                [],
+            )
+            .expect_err("FK must reject an unknown account");
+        assert!(err.to_string().contains("FOREIGN KEY"), "got: {err}");
+        cleanup(&path);
+    }
+
+    #[test]
+    fn source_ids_are_unique_and_dates_shape_checked() {
+        let path = temp_path("uniq");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        let conn = owned.connect().expect("connect");
+        conn.execute(
+            "INSERT INTO currencies (id, source_id, name) VALUES (1, 43, 'Euro')",
+            [],
+        )
+        .map_err(map_err)
+        .expect("seed currency");
+        let err = conn
+            .execute(
+                "INSERT INTO currencies (id, source_id, name) VALUES (2, 43, 'Duplicata')",
+                [],
+            )
+            .expect_err("source_id must be UNIQUE");
+        assert!(err.to_string().contains("UNIQUE"), "got: {err}");
+        // Shape-only date check (calendar exactness lives in core).
+        conn.execute(
+            "INSERT INTO transactions (id, source_id, account_id, date, amount_minor)
+             VALUES (0, 0, 0, '2026-13-40', 0)",
+            [],
+        )
+        .expect_err("account 0 does not exist (FK) — retry with a real account");
+        conn.execute(
+            "INSERT INTO accounts (id, source_id, name) VALUES (1, 100, 'Conto')",
+            [],
+        )
+        .map_err(map_err)
+        .expect("seed account");
+        conn.execute(
+            "INSERT INTO transactions (id, source_id, account_id, date, amount_minor)
+             VALUES (1, 1000, 1, '2026-13-40', 0)",
+            [],
+        )
+        .map_err(map_err)
+        .expect("shape-valid date must pass");
+        conn.execute(
+            "INSERT INTO transactions (id, source_id, account_id, date, amount_minor)
+             VALUES (2, 1001, 1, NULL, 0)",
+            [],
+        )
+        .map_err(map_err)
+        .expect("NULL date must pass");
+        let err = conn
+            .execute(
+                "INSERT INTO transactions (id, source_id, account_id, date, amount_minor)
+                 VALUES (3, 1002, 1, 'ieri', 0)",
+                [],
+            )
+            .expect_err("non-ISO date must fail the CHECK");
+        assert!(err.to_string().contains("CHECK"), "got: {err}");
+        cleanup(&path);
+    }
+
+    #[test]
+    fn budget_items_cascade_and_counts_work() {
+        let path = temp_path("cascade");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        let conn = owned.connect().expect("connect");
+        conn.execute_batch(
+            "INSERT INTO budgets (id, source_id, name) VALUES (1, 1, 'Budget test');
+             INSERT INTO budget_items (id, source_id, budget_id, monthly_minor)
+             VALUES (1, 10, 1, 3000000), (2, 11, 1, 0);",
+        )
+        .map_err(map_err)
+        .expect("seed budget");
+        let info = owned.info().expect("info");
+        let count = |name: &str| {
+            info.tables
+                .iter()
+                .find(|t| t.name == name)
+                .map(|t| t.rows)
+                .expect("table present")
+        };
+        assert_eq!(count("budgets"), 1);
+        assert_eq!(count("budget_items"), 2);
+        conn.execute("DELETE FROM budgets WHERE id = 1", [])
+            .map_err(map_err)
+            .expect("delete budget");
+        assert_eq!(count("budget_items"), 2, "info is a snapshot; re-read below");
+        let info = owned.info().expect("info");
+        assert_eq!(
+            info.tables
+                .iter()
+                .find(|t| t.name == "budget_items")
+                .map(|t| t.rows),
+            Some(0),
+            "ON DELETE CASCADE must remove the items"
+        );
+        cleanup(&path);
+    }
+
+    #[test]
+    fn seed_data_round_trips_through_info() {
+        let path = temp_path("seed");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        let conn = owned.connect().expect("connect");
+        seed(&conn).expect("seed");
+        let info = owned.info().expect("info");
+        let count = |name: &str| {
+            info.tables
+                .iter()
+                .find(|t| t.name == name)
+                .map(|t| t.rows)
+                .expect("table present")
+        };
+        assert_eq!(count("currencies"), 1);
+        assert_eq!(count("accounts"), 1);
+        assert_eq!(count("transactions"), 2);
+        assert_eq!(count("transfers"), 1);
+        assert_eq!(count("transaction_splits"), 0);
+        assert_eq!(count("schema_migrations"), 8);
+        cleanup(&path);
+    }
+
+    /// The 0002 rebuild must preserve the migrated rows and let the new
+    /// write path work on top of them (balance is computed, never stored).
+    #[test]
+    fn account_write_path_and_computed_balances() {
+        let path = temp_path("accounts");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        let conn = owned.connect().expect("connect");
+        seed(&conn).expect("seed");
+
+        // Seeded row: balance = -1234500 + 1234500 = 0, two transactions.
+        let accounts = owned.accounts().expect("accounts");
+        assert_eq!(accounts.len(), 1);
+        let seeded = &accounts[0];
+        assert_eq!(seeded.id, 1);
+        assert_eq!(seeded.source_id, Some(100));
+        assert_eq!(seeded.currency_iso.as_deref(), Some("EUR"));
+        assert_eq!(seeded.balance.0, 0);
+        assert_eq!(seeded.transactions, 2);
+
+        // Create: user-made accounts have source_id NULL, kind defaulting.
+        // The currency is addressed by source handle (43 = the seeded
+        // EUR row), never by the owned table id.
+        let created = owned
+            .create_account(&AccountInput {
+                name: "  Conto secondario ".into(),
+                currency_id: Some(43),
+                account_kind: AccountKind::Credit,
+                institution: Some("Banca Provini".into()),
+                icon_id: Some("account:credit-card".into()),
+                icon_color: Some("#0033A0".into()),
+            })
+            .expect("create");
+        assert_eq!(created.currency_id, Some(43), "handle round-trips");
+        assert_eq!(created.source_id, None);
+        assert_eq!(created.name, "Conto secondario", "name must be trimmed");
+        assert_eq!(created.account_kind, AccountKind::Credit);
+        assert_eq!(created.balance.0, 0);
+        assert_eq!(created.transactions, 0);
+        assert_eq!(
+            created.icon_id.as_deref(),
+            Some("account:credit-card"),
+            "icon id round-trips"
+        );
+        assert_eq!(
+            created.icon_color.as_deref(),
+            Some("#0033A0"),
+            "icon colour round-trips"
+        );
+
+        // Update replaces the editable fields wholesale — including the
+        // icons: omitting them clears them (no hidden state).
+        let updated = owned
+            .update_account(
+                created.id,
+                &AccountInput {
+                    name: "Conto secondario".into(),
+                    currency_id: None,
+                    account_kind: AccountKind::Cash,
+                    institution: None,
+                    icon_id: None,
+                    icon_color: None,
+                },
+            )
+            .expect("update");
+        assert_eq!(updated.currency_id, None);
+        assert_eq!(updated.account_kind, AccountKind::Cash);
+        assert_eq!(updated.institution, None);
+        assert_eq!(updated.icon_id, None, "icon cleared by the update");
+        assert_eq!(updated.icon_color, None, "icon colour cleared too");
+
+        // Validation: empty name / unknown currency → InvalidParameter.
+        let err = owned
+            .create_account(&AccountInput {
+                name: "   ".into(),
+                currency_id: None,
+                account_kind: AccountKind::Other,
+                institution: None,
+                icon_id: None,
+                icon_color: None,
+            })
+            .expect_err("empty name must be rejected");
+        assert!(matches!(err, Error::InvalidParameter(_)), "got: {err}");
+        let err = owned
+            .create_account(&AccountInput {
+                name: "X".into(),
+                currency_id: Some(999),
+                account_kind: AccountKind::Other,
+                institution: None,
+                icon_id: None,
+                icon_color: None,
+            })
+            .expect_err("unknown currency must be rejected");
+        assert!(matches!(err, Error::InvalidParameter(_)), "got: {err}");
+
+        // Close/reopen: stamped once, monotonic; unknown id → NotFound.
+        let closed = owned.set_account_closed(created.id, true).expect("close");
+        assert!(closed.closed);
+        assert!(closed.closed_on.is_some());
+        let closed_again = owned.set_account_closed(created.id, true).expect("re-close");
+        assert_eq!(closed_again.closed_on, closed.closed_on, "stamp is idempotent");
+        let reopened = owned.set_account_closed(created.id, false).expect("reopen");
+        assert!(!reopened.closed);
+        assert_eq!(reopened.closed_on, None);
+        let err = owned.set_account_closed(404, true).expect_err("unknown id");
+        assert!(matches!(err, Error::NotFound(_)), "got: {err}");
+        let err = owned
+            .update_account(404, &AccountInput {
+                name: "X".into(),
+                currency_id: None,
+                account_kind: AccountKind::Other,
+                institution: None,
+                icon_id: None,
+                icon_color: None,
+            })
+            .expect_err("unknown id");
+        assert!(matches!(err, Error::NotFound(_)), "got: {err}");
+
+        // The rebuilt table keeps the CHECK constraints (kind + date shape).
+        let err = conn
+            .execute(
+                "INSERT INTO accounts (id, name, account_kind) VALUES (50, 'X', 'savings')",
+                [],
+            )
+            .expect_err("account_kind CHECK must hold after the rebuild");
+        assert!(err.to_string().contains("CHECK"), "got: {err}");
+
+        cleanup(&path);
+    }
+
+    /// Seeds the register fixture (Task 007): two accounts, categories,
+    /// payees and five transactions covering dated/NULL-date rows, a
+    /// transfer pair (3 → 4) and the three statuses.
+    fn seed_register(conn: &Connection) -> Result<()> {
+        conn.execute_batch(
+            "INSERT INTO currencies (id, source_id, name, iso_code)
+             VALUES (1, 43, 'Euro', 'EUR');
+             INSERT INTO accounts (id, source_id, name, currency_id)
+             VALUES (1, 100, 'Conto A', 1), (2, 101, 'Conto B', 1);
+             INSERT INTO categories (id, source_id, name)
+             VALUES (1, 10, 'Spese'), (2, 11, 'Stipendio');
+             INSERT INTO payees (id, source_id, name)
+             VALUES (1, 20, 'Supermercato'), (2, 21, 'Datore');
+             INSERT INTO transactions
+               (id, source_id, account_id, category_id, payee_id, date,
+                amount_minor, vat_minor, memo, status)
+             VALUES
+               (1, 1000, 1, 1, 1, '2026-01-15', -1234500, NULL, 'Spesa grande', 'uncleared'),
+               (2, 1001, 1, NULL, NULL, NULL, 500000, NULL, NULL, 'uncleared'),
+               (3, 1002, 1, 2, 2, '2026-02-01', 9000000, NULL, 'Stipendio gennaio', 'cleared'),
+               (4, 1003, 2, NULL, NULL, '2026-02-01', -9000000, NULL, 'Trasferimento', 'uncleared'),
+               (5, 1004, 1, NULL, NULL, '2026-01-20', -250000, NULL, 'caffè', 'reconciled');
+             INSERT INTO transfers (id, source_id, from_transaction_id, to_transaction_id)
+             VALUES (1, 500, 3, 4);",
+        )
+        .map_err(map_err)?;
+        Ok(())
+    }
+
+    fn default_query() -> OwnedTransactionQuery {
+        OwnedTransactionQuery::new(None, None, None, None, None, None, None, None, None)
+            .expect("default query must validate")
+    }
+
+    #[test]
+    fn register_orders_newest_first_and_null_dates_last() {
+        let path = temp_path("register-order");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        seed_register(&owned.connect().expect("connect")).expect("seed");
+
+        let page = owned.owned_transactions(&default_query()).expect("page");
+        assert_eq!(page.total, 5);
+        assert_eq!(page.limit, 50, "default page size");
+        let order: Vec<i64> = page.transactions.iter().map(|t| t.id).collect();
+        // Dated rows newest first (same-date ties break by id DESC),
+        // the NULL-date row last (TRX-001's stable ordering).
+        assert_eq!(order, vec![4, 3, 5, 1, 2], "got: {order:?}");
+
+        // The read model resolves every name and the currency.
+        let t4 = &page.transactions[0];
+        assert_eq!(t4.account_name, "Conto B");
+        assert_eq!(t4.currency_iso.as_deref(), Some("EUR"));
+        assert_eq!(t4.amount.0, -9000000);
+        let t3 = &page.transactions[1];
+        assert_eq!(t3.category_name.as_deref(), Some("Stipendio"));
+        assert_eq!(t3.payee_name.as_deref(), Some("Datore"));
+        assert_eq!(t3.memo.as_deref(), Some("Stipendio gennaio"));
+
+        cleanup(&path);
+    }
+
+    #[test]
+    fn register_filters_and_pagination() {
+        let path = temp_path("register-filters");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        seed_register(&owned.connect().expect("connect")).expect("seed");
+
+        let ids = |q: &OwnedTransactionQuery| {
+            let page = owned.owned_transactions(q).expect("page");
+            (page.total, page.transactions.iter().map(|t| t.id).collect::<Vec<_>>())
+        };
+
+        // Account filter (owned handle): rows 1, 2, 3, 5 — dated rows
+        // newest first, the NULL-date row last.
+        assert_eq!(
+            ids(&OwnedTransactionQuery::new(Some(1), None, None, None, None, None, None, None, None).unwrap()),
+            (4, vec![3, 5, 1, 2])
+        );
+        // Category + payee filters.
+        assert_eq!(
+            ids(&OwnedTransactionQuery::new(None, Some(1), Some(1), None, None, None, None, None, None).unwrap()),
+            (1, vec![1])
+        );
+        // Status filter.
+        assert_eq!(
+            ids(&OwnedTransactionQuery::new(None, None, None, Some("uncleared".into()), None, None, None, None, None).unwrap()),
+            (3, vec![4, 1, 2])
+        );
+        // Date range: the NULL-date row drops out of a range filter.
+        assert_eq!(
+            ids(&OwnedTransactionQuery::new(None, None, None, None, None, Some("2026-02-01".into()), Some("2026-02-01".into()), None, None).unwrap()),
+            (2, vec![4, 3])
+        );
+        // Memo substring, case-insensitive.
+        assert_eq!(
+            ids(&OwnedTransactionQuery::new(None, None, None, None, Some("CAFF".into()), None, None, None, None).unwrap()),
+            (1, vec![5])
+        );
+        // Pagination: the total ignores the page size.
+        let page = owned
+            .owned_transactions(
+                &OwnedTransactionQuery::new(None, None, None, None, None, None, None, Some(2), Some(2))
+                    .unwrap(),
+            )
+            .expect("page");
+        assert_eq!(page.total, 5);
+        assert_eq!(page.limit, 2);
+        assert_eq!(page.offset, 2);
+        assert_eq!(page.transactions.iter().map(|t| t.id).collect::<Vec<_>>(), vec![5, 1]);
+
+        // Validation errors.
+        assert!(matches!(
+            OwnedTransactionQuery::new(None, None, None, Some("pending".into()), None, None, None, None, None),
+            Err(Error::InvalidParameter(_))
+        ));
+        assert!(matches!(
+            OwnedTransactionQuery::new(None, None, None, None, None, Some("2026-06-01".into()), Some("2026-01-01".into()), None, None),
+            Err(Error::InvalidParameter(_))
+        ));
+        // A whitespace-only memo filter is absent.
+        let q = OwnedTransactionQuery::new(None, None, None, None, Some("   ".into()), None, None, None, None).unwrap();
+        assert_eq!(q.memo, None);
+
+        cleanup(&path);
+    }
+
+    #[test]
+    fn register_resolves_transfer_counterparts() {
+        let path = temp_path("register-transfer");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        seed_register(&owned.connect().expect("connect")).expect("seed");
+
+        let page = owned.owned_transactions(&default_query()).expect("page");
+        let by_id = |id: i64| page.transactions.iter().find(|t| t.id == id).expect("row");
+
+        // The pair is resolved from both directions (3 is the from-leg,
+        // 4 the to-leg); every other row has no counterpart.
+        let from = by_id(3).transfer.as_ref().expect("from-leg link");
+        assert_eq!(from.transaction_id, 4);
+        assert_eq!(from.account_name, "Conto B");
+        let to = by_id(4).transfer.as_ref().expect("to-leg link");
+        assert_eq!(to.transaction_id, 3);
+        assert_eq!(to.account_name, "Conto A");
+        assert!(by_id(1).transfer.is_none());
+        assert!(by_id(2).transfer.is_none());
+
+        cleanup(&path);
+    }
+
+    #[test]
+    fn register_status_write_path() {
+        let path = temp_path("register-status");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        seed_register(&owned.connect().expect("connect")).expect("seed");
+
+        // The ETL-equivalent default: every seeded row keeps its status;
+        // a fresh insert without the column defaults to 'uncleared'.
+        let conn = owned.connect().expect("connect");
+        conn.execute(
+            "INSERT INTO transactions (id, source_id, account_id, amount_minor)
+             VALUES (6, 1005, 1, -10000)",
+            [],
+        )
+        .map_err(map_err)
+        .expect("insert");
+        let fresh = owned
+            .owned_transactions(
+                &OwnedTransactionQuery::new(None, None, None, None, None, None, None, None, None)
+                    .unwrap(),
+            )
+            .expect("page");
+        assert!(
+            fresh.transactions.iter().any(|t| t.id == 6 && t.status == TransactionStatus::Uncleared),
+            "the column default must be uncleared"
+        );
+
+        // Status changes stick and re-read through the same SELECT.
+        let updated = owned
+            .set_transaction_status(1, TransactionStatus::Reconciled)
+            .expect("update");
+        assert_eq!(updated.status, TransactionStatus::Reconciled);
+        assert_eq!(updated.id, 1);
+        let err = owned
+            .set_transaction_status(404, TransactionStatus::Cleared)
+            .expect_err("unknown transaction");
+        assert!(matches!(err, Error::NotFound(_)), "got: {err}");
+
+        // The CHECK survives the ALTER (a corrupted row cannot appear).
+        let err = conn
+            .execute(
+                "INSERT INTO transactions (id, source_id, account_id, amount_minor, status)
+                 VALUES (7, 1006, 1, 0, 'pending')",
+                [],
+            )
+            .expect_err("status CHECK must hold");
+        assert!(err.to_string().contains("CHECK"), "got: {err}");
+
+        cleanup(&path);
+    }
+
+    #[test]
+    fn splits_add_list_remove() {
+        let path = temp_path("splits");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        seed_register(&owned.connect().expect("connect")).expect("seed");
+
+        let input = SplitInput {
+            category_id: Some(1),
+            amount: Amount::from_currency_units(-617.25),
+            memo: Some("parte 1".into()),
+        };
+        let split = owned.add_split(1, &input).expect("add");
+        assert_eq!(split.transaction_id, 1);
+        assert_eq!(split.category_id, Some(1));
+        assert_eq!(split.category_name.as_deref(), Some("Spese"));
+        assert_eq!(split.amount.0, -6172500);
+        assert_eq!(split.memo.as_deref(), Some("parte 1"));
+
+        // A second split and the list ordering.
+        owned
+            .add_split(
+                1,
+                &SplitInput {
+                    category_id: None,
+                    amount: Amount::from_currency_units(-617.25),
+                    memo: None,
+                },
+            )
+            .expect("add second");
+        let splits = owned.transaction_splits(1).expect("list");
+        assert_eq!(splits.len(), 2);
+        assert_eq!(splits[0].id, split.id);
+        assert!(splits[1].category_name.is_none());
+
+        // Removal: the transaction itself is never removed.
+        owned.remove_split(splits[1].id).expect("remove");
+        assert_eq!(owned.transaction_splits(1).expect("list").len(), 1);
+        assert!(matches!(
+            owned.remove_split(splits[1].id),
+            Err(Error::NotFound(_))
+        ));
+
+        // Validation: unknown category / unknown transaction.
+        assert!(matches!(
+            owned.add_split(1, &SplitInput {
+                category_id: Some(999),
+                amount: Amount::from_currency_units(1.0),
+                memo: None,
+            }),
+            Err(Error::InvalidParameter(_))
+        ));
+        assert!(matches!(
+            owned.add_split(404, &SplitInput {
+                category_id: None,
+                amount: Amount::from_currency_units(1.0),
+                memo: None,
+            }),
+            Err(Error::NotFound(_))
+        ));
+        assert!(matches!(
+            owned.transaction_splits(404),
+            Err(Error::NotFound(_))
+        ));
+
+        cleanup(&path);
+    }
+
+    #[test]
+    fn owned_filter_dropdowns_are_ordered_by_name() {
+        let path = temp_path("dropdowns");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        seed_register(&owned.connect().expect("connect")).expect("seed");
+
+        let categories = owned.owned_categories().expect("categories");
+        let names: Vec<&str> = categories.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["Spese", "Stipendio"], "ordered by name");
+        assert!(categories.iter().all(|c| c.id > 0), "owned handles");
+
+        let payees = owned.owned_payees().expect("payees");
+        let names: Vec<&str> = payees.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, vec!["Datore", "Supermercato"]);
+
+        cleanup(&path);
+    }
+
+    /// Regression for the live-volume failure: 0002 rebuilds `accounts`,
+    /// whose implicit `DELETE FROM` violates `transactions.account_id`
+    /// while `foreign_keys = ON` — so `migrate` must toggle the pragma
+    /// around each migration. Simulates a *populated* version-1 database
+    /// (the tests above always migrate an empty one).
+    #[test]
+    fn migration_rebuild_survives_a_populated_v1_database() {
+        let path = temp_path("rebuild");
+        {
+            let conn = Connection::open_with_flags(
+                &path,
+                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+            )
+            .expect("open v1");
+            conn.pragma_update(None, "foreign_keys", 1).expect("pragma");
+            conn.execute_batch(MIGRATIONS_TABLE).expect("migrations table");
+            conn.execute_batch(MIGRATIONS[0].sql).expect("0001");
+            conn.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at)
+                 VALUES (1, ?1, '2026-01-01T00:00:00Z')",
+                params![MIGRATIONS[0].name],
+            )
+            .expect("stamp");
+            seed(&conn).expect("seed");
+        }
+
+        // Opening applies 0002 over the seeded rows: the rebuild must not
+        // fail on the FK, and the row (with its balance) must survive.
+        let owned = OwnedDatabase::open(&path).expect("0002 over populated v1");
+        let info = owned.info().expect("info");
+        assert_eq!(info.schema_version, 8, "0002…0008 all apply");
+        let accounts = owned.accounts().expect("accounts");
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].name, "Conto test");
+        assert_eq!(accounts[0].balance.0, 0, "transactions survived");
+        assert_eq!(accounts[0].transactions, 2);
+
+        cleanup(&path);
+    }
+
+    /// 0007 (Task 011): the budgets rebuild preserves the v6 rows,
+    /// relaxes `source_id` to nullable-UNIQUE (several user-created
+    /// budgets coexist) and the plan CHECKs reject a negative amount.
+    #[test]
+    fn budgets_rebuild_preserves_rows_and_pins_the_check() {
+        let path = temp_path("budwrite");
+        {
+            // A populated version-6 database: 0001…0006 applied and
+            // stamped, one source budget + line through the pre-0007
+            // schema (there `source_id` is still NOT NULL).
+            let conn = Connection::open_with_flags(
+                &path,
+                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+            )
+            .expect("open v6");
+            conn.pragma_update(None, "foreign_keys", 1).expect("pragma");
+            conn.execute_batch(MIGRATIONS_TABLE).expect("migrations table");
+            for (i, migration) in MIGRATIONS[..6].iter().enumerate() {
+                conn.execute_batch(migration.sql)
+                    .expect("migration");
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at)
+                     VALUES (?1, ?2, '2026-01-01T00:00:00Z')",
+                    params![i as i64 + 1, migration.name],
+                )
+                .expect("stamp");
+            }
+            conn.execute_batch(
+                "INSERT INTO currencies (id, source_id, name, iso_code)
+                 VALUES (1, 43, 'Euro', 'EUR');
+                 INSERT INTO accounts (id, source_id, name, currency_id)
+                 VALUES (1, 100, 'Conto test', 1);
+                 INSERT INTO categories (id, source_id, name, parent_id, level, tax)
+                 VALUES (1, 10, 'Alimentari', NULL, 0, 0);
+                 INSERT INTO budgets (id, source_id, name, start_date, end_date)
+                 VALUES (1, 7, 'Vecchio budget', '2026-01-01', '2026-12-31');
+                 INSERT INTO budget_items (id, source_id, budget_id, category_id,
+                                           monthly_minor, occasional_minor)
+                 VALUES (10, 70, 1, 1, 3000000, 0);",
+            )
+            .expect("seed v6 budgets");
+        }
+
+        let owned = OwnedDatabase::open(&path).expect("0007 over populated v6");
+        let info = owned.info().expect("info");
+        assert_eq!(info.schema_version, 8);
+        let budgets = owned.budgets().expect("budgets");
+        assert_eq!(budgets.len(), 1, "the seeded budget survived");
+        assert_eq!(budgets[0].name.as_deref(), Some("Vecchio budget"));
+        assert_eq!(budgets[0].items.len(), 1);
+        assert_eq!(budgets[0].items[0].monthly.minor_units(), 3_000_000);
+
+        // Two user-created budgets (NULL source_id) coexist — SQLite's
+        // UNIQUE admits multiple NULLs.
+        let a = owned
+            .create_budget(&BudgetInput {
+                name: Some("Mio".into()),
+                start_date: None,
+                end_date: None,
+            })
+            .expect("create a");
+        let b = owned
+            .create_budget(&BudgetInput {
+                name: None,
+                start_date: None,
+                end_date: None,
+            })
+            .expect("create b");
+        assert!(a.source_id.is_none() && b.source_id.is_none());
+
+        // The plan CHECK: a negative monthly amount is rejected.
+        let conn = owned.connect().expect("connect");
+        let err = conn
+            .execute(
+                "INSERT INTO budget_items (id, source_id, budget_id, monthly_minor)
+                 VALUES (99, NULL, ?, -1)",
+                params![a.id],
+            )
+            .expect_err("negative plan");
+        assert!(err.to_string().to_uppercase().contains("CHECK"), "{err}");
+
+        cleanup(&path);
+    }
+
+    /// A categories/payees/transactions fixture for the Task 008 write
+    /// path: one referenced category (with a child) and one referenced
+    /// payee, plus an unused category and payee.
+    fn seed_catpay(conn: &Connection) -> Result<()> {
+        conn.execute_batch(
+            "INSERT INTO currencies (id, source_id, name, iso_code)
+             VALUES (1, 43, 'Euro', 'EUR');
+             INSERT INTO accounts (id, source_id, name, currency_id)
+             VALUES (1, 100, 'Conto test', 1);
+             INSERT INTO categories (id, source_id, name, parent_id, level, tax)
+             VALUES (1, 10, 'Alimentari', NULL, 0, 0),
+                    (2, 11, 'Supermercato', 1, 1, 0),
+                    (3, 12, 'Libera', NULL, 0, 0);
+             INSERT INTO payees (id, source_id, name, hidden)
+             VALUES (1, 100, 'Pay test', 0),
+                    (2, 101, 'Pay libera', 0);
+             INSERT INTO transactions (id, source_id, account_id, category_id, payee_id, date, amount_minor)
+             VALUES (1, 1000, 1, 1, 1, '2026-01-15', -1234500);",
+        )
+        .map_err(map_err)
+    }
+
+    /// Task 008: the categories write path — create (`source_id` NULL,
+    /// trimmed name, levels recomputed), rename, parent move with a
+    /// cycle guard, and the delete policy (in use → conflict).
+    #[test]
+    fn category_write_path() {
+        let path = temp_path("catwrite");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        seed_catpay(&owned.connect().expect("connect")).expect("seed");
+
+        // Read model: provenance and the referencing count.
+        let cats = owned.owned_categories().expect("categories");
+        let cat1 = cats.iter().find(|c| c.id == 1).unwrap();
+        assert_eq!(cat1.source_id, Some(10));
+        assert_eq!(cat1.transaction_count, 1);
+
+        // Create: trimmed name, top level, no provenance.
+        let created = owned
+            .create_category(&CategoryInput {
+                name: "  Trasporti  ".into(),
+                parent_id: None,
+                tax: false,
+            })
+            .expect("create");
+        assert_eq!(created.name, "Trasporti");
+        assert_eq!(created.source_id, None);
+        assert_eq!(created.level, Some(0));
+
+        // Create a child: the level is derived from the parent.
+        let child = owned
+            .create_category(&CategoryInput {
+                name: "Metro".into(),
+                parent_id: Some(created.id),
+                tax: false,
+            })
+            .expect("create child");
+        assert_eq!(child.level, Some(1));
+
+        // Move: the migrated parent follows its child's new root.
+        let moved = owned
+            .update_category(
+                2,
+                &CategoryInput {
+                    name: "Supermercato".into(),
+                    parent_id: Some(created.id),
+                    tax: true,
+                },
+            )
+            .expect("move");
+        assert_eq!(moved.parent_id, Some(created.id));
+        assert_eq!(moved.level, Some(1));
+        assert!(moved.tax);
+
+        // Cycle guard: a move into the category's own subtree is
+        // rejected (Trasporti → Metro would loop: Metro's parent is
+        // Trasporti).
+        let err = owned
+            .update_category(
+                created.id,
+                &CategoryInput {
+                    name: "Trasporti".into(),
+                    parent_id: Some(child.id),
+                    tax: false,
+                },
+            )
+            .expect_err("cycle");
+        assert_eq!(err.code(), "invalid_parameter");
+        // Self-parent is the same rejection.
+        assert_eq!(
+            owned
+                .update_category(
+                    1,
+                    &CategoryInput {
+                        name: "Alimentari".into(),
+                        parent_id: Some(1),
+                        tax: false,
+                    },
+                )
+                .expect_err("self").code(),
+            "invalid_parameter"
+        );
+
+        // Empty name is rejected.
+        assert_eq!(
+            owned
+                .create_category(&CategoryInput {
+                    name: "   ".into(),
+                    parent_id: None,
+                    tax: false,
+                })
+                .expect_err("empty")
+                .code(),
+            "invalid_parameter"
+        );
+
+        // Delete policy: in use (child + transaction) → conflict; the
+        // unused category deletes fine.
+        assert_eq!(owned.delete_category(1).expect_err("in use").code(), "in_use");
+        owned.delete_category(3).expect("unused deletes");
+        owned.delete_category(created.id).expect_err("children remain");
+        owned.delete_category(child.id).expect("child deletes");
+        // The moved category is still a child of `created`: detach it
+        // (back to the root) before the parent can go.
+        owned
+            .update_category(
+                2,
+                &CategoryInput {
+                    name: "Supermercato".into(),
+                    parent_id: None,
+                    tax: false,
+                },
+            )
+            .expect("detach");
+        owned.delete_category(created.id).expect("parent deletes");
+
+        cleanup(&path);
+    }
+
+    /// Task 008: the payees write path — create, rename, the hidden
+    /// toggle and the delete policy; plus the SIC read model.
+    #[test]
+    fn payee_write_path_and_sic() {
+        let path = temp_path("paywrite");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        seed_catpay(&owned.connect().expect("connect")).expect("seed");
+
+        let payees = owned.owned_payees().expect("payees");
+        let pay1 = payees.iter().find(|p| p.id == 1).unwrap();
+        assert_eq!(pay1.source_id, Some(100));
+        assert!(!pay1.hidden);
+        assert_eq!(pay1.transaction_count, 1);
+
+        let created = owned
+            .create_payee(&PayeeInput {
+                name: " Fornitore ".into(),
+                hidden: false,
+            })
+            .expect("create");
+        assert_eq!(created.name, "Fornitore");
+        assert_eq!(created.source_id, None);
+        assert!(!created.hidden);
+
+        let renamed = owned
+            .update_payee(
+                created.id,
+                &PayeeInput {
+                    name: "Fornitore Test".into(),
+                    hidden: true,
+                },
+            )
+            .expect("update");
+        assert_eq!(renamed.name, "Fornitore Test");
+        assert!(renamed.hidden);
+
+        // Delete policy: referenced → conflict; unused → gone.
+        assert_eq!(owned.delete_payee(1).expect_err("in use").code(), "in_use");
+        owned.delete_payee(created.id).expect("unused deletes");
+        assert_eq!(
+            owned.delete_payee(999).expect_err("unknown").code(),
+            "not_found"
+        );
+
+        // SIC mappings: empty until rows exist, then resolved by name.
+        assert!(owned.sic_mappings().expect("sic").is_empty());
+        let conn = owned.connect().expect("connect");
+        conn.execute(
+            "INSERT INTO sic_codes (sic, category_id) VALUES (5411, 1)",
+            [],
+        )
+        .expect("sic insert");
+        let mappings = owned.sic_mappings().expect("sic");
+        assert_eq!(mappings.len(), 1);
+        assert_eq!(mappings[0].sic, 5411);
+        assert_eq!(mappings[0].category_name, "Alimentari");
+
+        cleanup(&path);
+    }
+
+    #[test]
+    fn annual_reports_aggregate_per_year() {
+        let path = temp_path("annual");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        {
+            let conn = owned.connect().expect("connect");
+            // `seed` contributes rows 1/2, a transfer pair (both legs
+            // excluded) dated 2026-01.
+            seed(&conn).expect("seed");
+            conn.execute_batch(
+                "INSERT INTO categories (id, source_id, name)
+                 VALUES (1, 10, 'Trasf. interno');
+                 INSERT INTO transactions
+                   (id, source_id, account_id, category_id, date, amount_minor)
+                 VALUES
+                   (3, 1002, 1, NULL, '2026-02-01', -502500),
+                   (4, 1003, 1, NULL, '2025-06-01',  100000),
+                   (5, 1004, 1, 1,    '2026-03-01',  700000),
+                   (6, 1005, 1, NULL, '2026-04-01',  800000),
+                   (7, 1006, 1, NULL, NULL,          900000);",
+            )
+            .expect("extra seed");
+        }
+        // Row 3 counts (expense); row 4 counts (2025 income); row 5 is
+        // excluded by the `Trasf.%` category rule; row 6 counts
+        // (income); row 7 is excluded by the NULL date; rows 1/2 by the
+        // transfer-leg rule.
+        let reports = owned.annual_reports().expect("annual");
+        assert_eq!(
+            reports,
+            vec![
+                AnnualReport {
+                    year: 2026,
+                    operations: 2,
+                    income: 80.0,
+                    expenses: -50.25,
+                    net: 29.75,
+                },
+                AnnualReport {
+                    year: 2025,
+                    operations: 1,
+                    income: 10.0,
+                    expenses: 0.0,
+                    net: 10.0,
+                },
+            ]
+        );
+        cleanup(&path);
+    }
+}

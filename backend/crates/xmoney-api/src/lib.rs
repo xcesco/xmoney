@@ -1,0 +1,20 @@
+//! # xmoney-api
+//!
+//! Axum REST adapter: exposes [`xmoney_core::DatabaseService`] over HTTP,
+//! with structured errors, OpenAPI documentation and Swagger UI.
+//!
+//! All SQLite work runs inside `tokio::task::spawn_blocking` so the async
+//! runtime is never blocked by database I/O.
+
+pub mod auth;
+pub mod backup;
+pub mod errors;
+pub mod handlers;
+pub mod openapi;
+pub mod router;
+pub mod state;
+
+pub use auth::AuthConfig;
+pub use backup::BackupConfig;
+pub use router::build_router;
+pub use state::AppState;

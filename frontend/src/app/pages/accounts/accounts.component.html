@@ -1,0 +1,217 @@
+<div class="accounts-page">
+  <header class="page-header">
+    <div>
+      <h1>{{ settings.t('accounts.title') }}</h1>
+      <p class="page-subtitle">{{ settings.t('accounts.subtitle') }}</p>
+    </div>
+    <button mat-flat-button type="button" data-testid="accounts-new" (click)="openDialog(null)">
+      <span class="material-symbols-outlined" aria-hidden="true">add</span>
+      {{ settings.t('accounts.new') }}
+    </button>
+  </header>
+
+  <div class="toolbar">
+    <mat-form-field class="search-field" subscriptSizing="dynamic">
+      <mat-label>{{ settings.t('accounts.searchPlaceholder') }}</mat-label>
+      <input
+        matInput
+        type="search"
+        [value]="search()"
+        (input)="search.set($any($event.target).value)"
+        data-testid="accounts-search"
+      />
+    </mat-form-field>
+    <mat-checkbox
+      [checked]="hideClosed()"
+      (change)="hideClosed.set($event.checked)"
+      data-testid="hide-closed"
+    >
+      {{ settings.t('accounts.hideClosed') }}
+    </mat-checkbox>
+    <span class="toolbar__spacer"></span>
+  </div>
+
+  @if (loading()) {
+    <div class="state-block" data-testid="accounts-loading">
+      <mat-progress-spinner mode="indeterminate" diameter="36" />
+    </div>
+  } @else if (errorMessage()) {
+    <mat-card class="error-card" data-testid="accounts-error">
+      <mat-card-content>
+        <p class="error-card__title">{{ settings.t('common.error') }}</p>
+        <p class="error-card__detail">{{ errorMessage() }}</p>
+        <button mat-stroked-button type="button" (click)="load()">
+          {{ settings.t('common.retry') }}
+        </button>
+      </mat-card-content>
+    </mat-card>
+  } @else if (accounts().length === 0) {
+    <xm-empty-state
+      icon="account_balance"
+      [title]="settings.t('accounts.empty.title')"
+      [message]="settings.t('accounts.empty.message')"
+    />
+  } @else if (groups().length === 0) {
+    <xm-empty-state icon="filter_alt" [title]="settings.t('accounts.noResults')" />
+  } @else {
+    @for (group of groups(); track group.kind) {
+      <section
+        class="kind-group"
+        data-testid="account-group"
+        [attr.data-kind]="group.kind"
+      >
+        <header class="kind-group__header">
+          <xm-icon
+            [icon]="kindIcon(group.kind)"
+            [size]="24"
+            [chip]="true"
+            [decorative]="true"
+          />
+          <h2>{{ group.label }}</h2>
+          <xm-badge [label]="group.count.toString()" />
+        </header>
+
+        <table class="account-table">
+          @for (cg of group.currencyGroups; track cg.iso) {
+            <tbody>
+              <!-- User decision 2026-12-26: the subtotal comes FIRST, then
+                   the column-header row (previously a single `thead` above
+                   every subtotal). Each currency block repeats its own
+                   header so it stays self-describing. -->
+              <tr class="subtotal-row" data-testid="currency-subtotal">
+                <td [attr.colspan]="2">
+                  <span class="subtotal-row__label">
+                    {{ cg.iso ?? settings.t('accounts.noCurrency') }} ·
+                    {{ settings.t('accounts.subtotal') }}
+                  </span>
+                </td>
+                <td class="num">
+                  <xm-amount [value]="cg.subtotal" [currency]="cg.iso" />
+                </td>
+                <td [attr.colspan]="2"></td>
+              </tr>
+              <tr class="head-row">
+                <th>{{ settings.t('accounts.col.name') }}</th>
+                <th class="num">{{ settings.t('accounts.col.transactions') }}</th>
+                <th class="num">{{ settings.t('accounts.col.balance') }}</th>
+                <th>{{ settings.t('accounts.col.status') }}</th>
+                <th class="actions-col"></th>
+              </tr>
+              @for (account of cg.accounts; track account.id) {
+                <tr
+                  class="account-row"
+                  [class.is-closed]="account.closed"
+                  data-testid="account-row"
+                >
+                  <td>
+                    <div class="account-name">
+                      @if (accountBank(account); as bank) {
+                        <xm-institution-icon
+                          class="account-name__icon"
+                          [institution]="bank.id"
+                          mode="monochrome"
+                          [size]="24"
+                          [color]="account.icon_color"
+                          [decorative]="true"
+                        />
+                      } @else {
+                        <xm-icon
+                          class="account-name__icon"
+                          [icon]="accountIcon(account)"
+                          [size]="24"
+                          [chip]="true"
+                          [colorMode]="account.icon_color ? 'custom' : 'semantic'"
+                          [color]="account.icon_color"
+                          [decorative]="true"
+                        />
+                      }
+                      <span class="account-name__body">
+                        <span class="account-name__text">{{ account.name }}</span>
+                        @if (account.institution) {
+                          <span class="account-name__institution">
+                            <!-- The 14 px logo chip follows the row icon:
+                                 with a custom icon the big chip already
+                                 carries the identity, so the small one is
+                                 dropped (user feedback: the small chip
+                                 lagged behind the dialog's icon). -->
+                            @if (account.icon_id === null) {
+                              <xm-institution-icon
+                                [institution]="account.institution"
+                                [decorative]="true"
+                                [size]="14"
+                              />
+                            }
+                            {{ account.institution }}
+                          </span>
+                        }
+                        @if (account.source_id === null) {
+                          <xm-badge [label]="settings.t('accounts.source.xmoney')" tone="info" />
+                        }
+                      </span>
+                    </div>
+                  </td>
+                  <td class="num">{{ account.transactions }}</td>
+                  <td class="num">
+                    <xm-amount [value]="account.balance" [currency]="account.currency_iso" />
+                  </td>
+                  <td>
+                    <xm-badge
+                      [label]="
+                        account.closed
+                          ? settings.t('accounts.status.closed')
+                          : settings.t('accounts.status.open')
+                      "
+                      [tone]="account.closed ? 'neutral' : 'positive'"
+                    />
+                    @if (account.closed && account.closed_on) {
+                      <span class="closed-on">
+                        {{ settings.t('accounts.closedOn') }} {{ account.closed_on }}
+                      </span>
+                    }
+                  </td>
+                  <td class="actions">
+                    <button
+                      mat-icon-button
+                      type="button"
+                      [matTooltip]="settings.t('accounts.viewTransactions')"
+                      (click)="viewTransactions(account)"
+                      data-testid="account-transactions"
+                    >
+                      <span class="material-symbols-outlined" aria-hidden="true">
+                        receipt_long
+                      </span>
+                    </button>
+                    <button
+                      mat-icon-button
+                      type="button"
+                      [matTooltip]="settings.t('accounts.edit')"
+                      (click)="openDialog(account)"
+                      data-testid="account-edit"
+                    >
+                      <span class="material-symbols-outlined" aria-hidden="true">edit</span>
+                    </button>
+                    <button
+                      mat-icon-button
+                      type="button"
+                      [matTooltip]="
+                        account.closed
+                          ? settings.t('accounts.reopen')
+                          : settings.t('accounts.close')
+                      "
+                      (click)="toggleClosed(account)"
+                      [attr.data-testid]="account.closed ? 'account-reopen' : 'account-close'"
+                    >
+                      <span class="material-symbols-outlined" aria-hidden="true">
+                        {{ account.closed ? 'unarchive' : 'archive' }}
+                      </span>
+                    </button>
+                  </td>
+                </tr>
+              }
+            </tbody>
+          }
+        </table>
+      </section>
+    }
+  }
+</div>

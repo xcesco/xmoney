@@ -1,0 +1,255 @@
+.explorer-layout {
+  display: grid;
+  grid-template-columns: minmax(240px, 320px) 1fr;
+  gap: 1rem;
+  align-items: start;
+
+  @media (max-width: 720px) {
+    grid-template-columns: 1fr;
+  }
+}
+
+.table-pane {
+  background: var(--xmoney-surface);
+  border: 1px solid var(--xmoney-border);
+  border-radius: 8px;
+  padding: 0.75rem;
+  position: sticky;
+  top: 4.5rem;
+  max-height: calc(100dvh - 6rem);
+  overflow-y: auto;
+}
+
+.table-search {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.45rem 0.6rem;
+  border-radius: 6px;
+  border: 1px solid var(--xmoney-border);
+  background: var(--xmoney-bg);
+  color: var(--xmoney-text);
+  margin-bottom: 0.5rem;
+}
+
+.table-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+
+  .table-item {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr auto;
+    grid-template-areas: 'name kind' 'count count';
+    gap: 0 0.5rem;
+    text-align: left;
+    padding: 0.4rem 0.55rem;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+
+    &:hover {
+      background: color-mix(in srgb, var(--xmoney-accent) 8%, transparent);
+    }
+
+    &.selected {
+      border-color: var(--xmoney-accent);
+      background: color-mix(in srgb, var(--xmoney-accent) 12%, transparent);
+    }
+  }
+
+  .item-name {
+    grid-area: name;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  .item-kind {
+    grid-area: kind;
+    font-size: 0.7rem;
+    color: var(--xmoney-text-muted);
+    text-transform: uppercase;
+  }
+
+  .item-count {
+    grid-area: count;
+    font-size: 0.75rem;
+    color: var(--xmoney-text-muted);
+  }
+
+  .empty {
+    padding: 0.5rem;
+    font-size: 0.85rem;
+    color: var(--xmoney-text-muted);
+  }
+}
+
+.detail-pane {
+  min-width: 0;
+}
+
+.hint {
+  color: var(--xmoney-text-muted);
+  padding: 2rem 0;
+}
+
+.detail {
+  background: var(--xmoney-surface);
+  border: 1px solid var(--xmoney-border);
+  border-radius: 8px;
+  padding: 1rem;
+
+  h2 {
+    margin: 0;
+    font-size: 1.25rem;
+  }
+
+  h3 {
+    margin: 1rem 0 0.5rem;
+    font-size: 1.05rem;
+  }
+
+  h4 {
+    margin: 0.9rem 0 0.4rem;
+    font-size: 0.9rem;
+    color: var(--xmoney-text-muted);
+  }
+}
+
+.detail-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  border-bottom: 1px solid var(--xmoney-border);
+  padding-bottom: 0.75rem;
+
+  .detail-meta {
+    margin: 0.2rem 0;
+    font-size: 0.8rem;
+    color: var(--xmoney-text-muted);
+  }
+
+  .detail-description {
+    margin: 0.2rem 0 0;
+    font-size: 0.9rem;
+  }
+}
+
+.schema-table,
+.records-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+
+  th,
+  td {
+    border: 1px solid var(--xmoney-border);
+    padding: 0.3rem 0.5rem;
+    text-align: left;
+    vertical-align: top;
+  }
+
+  th {
+    background: color-mix(in srgb, var(--xmoney-accent) 7%, var(--xmoney-surface));
+    white-space: nowrap;
+  }
+
+  td:last-child {
+    overflow-wrap: anywhere;
+  }
+}
+
+.records-scroll {
+  overflow-x: auto;
+  border-radius: 6px;
+}
+
+.sort-button {
+  border: none;
+  background: none;
+  cursor: pointer;
+  color: inherit;
+  font-size: 0.75rem;
+  padding: 0 0.15rem;
+}
+
+.records-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 1rem;
+  margin-top: 1rem;
+
+  h3 {
+    margin: 0;
+  }
+
+  p {
+    margin: 0;
+    font-size: 0.85rem;
+    color: var(--xmoney-text-muted);
+  }
+}
+
+.pagination {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0.5rem 0;
+
+  .page-indicator {
+    font-size: 0.85rem;
+    color: var(--xmoney-text-muted);
+  }
+}
+
+.rel-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.85rem;
+
+  li {
+    display: flex;
+    align-items: baseline;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+  }
+
+  .rel-note {
+    color: var(--xmoney-text-muted);
+  }
+
+  .empty {
+    color: var(--xmoney-text-muted);
+  }
+}
+
+.create-sql {
+  background: var(--xmoney-bg);
+  border: 1px solid var(--xmoney-border);
+  border-radius: 6px;
+  padding: 0.6rem;
+  overflow-x: auto;
+  font-size: 0.78rem;
+}
+
+.pane-loading {
+  display: flex;
+  justify-content: center;
+  padding: 1rem 0;
+}
+
+.pane-error {
+  font-size: 0.85rem;
+  color: var(--xmoney-warn);
+}

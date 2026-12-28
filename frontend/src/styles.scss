@@ -1,0 +1,236 @@
+// ============================================================================
+// Global stylesheet (Task 005): design tokens + Material Design 3 theming.
+//
+//   1. `mat.theme()` provides the Material baseline (typography, density,
+//      state/elevation/shape tokens) for light and dark.
+//   2. The `--mat-sys-*` colour tokens are then overridden with the XMoney
+//      brand values, so every Material component follows the identity.
+//   3. `--xmoney-*` tokens (styles/_tokens.scss) serve plain markup and the
+//      generic UI components. `html.dark-theme` is toggled by
+//      SettingsService (modes: light / dark / system).
+// ============================================================================
+@use 'sass:map';
+@use '@angular/material' as mat;
+@use './styles/tokens' as xm; // stylelint-disable-line -- path relative to src/
+
+html {
+  height: 100%;
+  color-scheme: light;
+
+  @include mat.theme((
+    color: (
+      theme-type: light,
+      primary: mat.$cyan-palette,
+      tertiary: mat.$violet-palette,
+    ),
+    typography: Roboto,
+    density: 0,
+  ));
+
+  // XMoney design tokens (mode-independent + light semantics).
+  @include xm.xm-static-tokens;
+  @include xm.xm-color-tokens(xm.$light);
+
+  // Material system colours — light theme (brand teal/violet, accessible
+  // tonal variants; the neon #2DD4BF lives in the dark theme + accents).
+  --mat-sys-primary: #0f766e;
+  --mat-sys-on-primary: #f0fdfa;
+  --mat-sys-primary-container: #99f6e4;
+  --mat-sys-on-primary-container: #042f2e;
+  --mat-sys-inverse-primary: #5eead4;
+  --mat-sys-secondary: #6d28d9;
+  --mat-sys-on-secondary: #f5f3ff;
+  --mat-sys-secondary-container: #ede9fe;
+  --mat-sys-on-secondary-container: #2e1065;
+  --mat-sys-tertiary: #6d28d9;
+  --mat-sys-on-tertiary: #f5f3ff;
+  --mat-sys-tertiary-container: #ede9fe;
+  --mat-sys-on-tertiary-container: #2e1065;
+  --mat-sys-error: #be123c;
+  --mat-sys-on-error: #fff1f2;
+  --mat-sys-error-container: #ffe4e6;
+  --mat-sys-on-error-container: #4c0519;
+  --mat-sys-background: #f5f7fa;
+  --mat-sys-on-background: #0f172a;
+  --mat-sys-surface: #ffffff;
+  --mat-sys-surface-dim: #e8ecf1;
+  --mat-sys-on-surface: #0f172a;
+  --mat-sys-surface-variant: #e2e8f0;
+  --mat-sys-on-surface-variant: #475569;
+  --mat-sys-outline: #94a3b8;
+  --mat-sys-outline-variant: #cbd5e1;
+  --mat-sys-inverse-surface: #0f172a;
+  --mat-sys-inverse-on-surface: #f8fafc;
+  --mat-sys-surface-container-lowest: #ffffff;
+  --mat-sys-surface-container-low: #f8fafc;
+  --mat-sys-surface-container: #f5f7fa;
+  --mat-sys-surface-container-high: #f1f4f9;
+  --mat-sys-surface-container-highest: #edf1f7;
+}
+
+html.dark-theme {
+  color-scheme: dark;
+
+  @include mat.theme((
+    color: (
+      theme-type: dark,
+      primary: mat.$cyan-palette,
+      tertiary: mat.$violet-palette,
+    ),
+    typography: Roboto,
+    density: 0,
+  ));
+
+  @include xm.xm-color-tokens(xm.$dark);
+
+  // Material system colours — dark theme (the neon brand references).
+  --mat-sys-primary: #{map.get(xm.$dark, 'primary')};
+  --mat-sys-on-primary: #04211c;
+  --mat-sys-primary-container: #114e48;
+  --mat-sys-on-primary-container: #99f6e4;
+  --mat-sys-inverse-primary: #0f766e;
+  --mat-sys-secondary: #a78bfa;
+  --mat-sys-on-secondary: #2e1065;
+  --mat-sys-secondary-container: #4c1d95;
+  --mat-sys-on-secondary-container: #ede9fe;
+  --mat-sys-tertiary: #a78bfa;
+  --mat-sys-on-tertiary: #2e1065;
+  --mat-sys-tertiary-container: #4c1d95;
+  --mat-sys-on-tertiary-container: #ede9fe;
+  --mat-sys-error: #fb7185;
+  --mat-sys-on-error: #4c0519;
+  --mat-sys-error-container: #881337;
+  --mat-sys-on-error-container: #ffe4e6;
+  --mat-sys-background: #0b1120;
+  --mat-sys-on-background: #e2e8f0;
+  --mat-sys-surface: #182235;
+  --mat-sys-surface-dim: #0b1120;
+  --mat-sys-on-surface: #e2e8f0;
+  --mat-sys-surface-variant: #293548;
+  --mat-sys-on-surface-variant: #94a3b8;
+  --mat-sys-outline: #475569;
+  --mat-sys-outline-variant: #293548;
+  --mat-sys-inverse-surface: #e2e8f0;
+  --mat-sys-inverse-on-surface: #0b1120;
+  --mat-sys-surface-container-lowest: #0d1526;
+  --mat-sys-surface-container-low: #131d30;
+  --mat-sys-surface-container: #182235;
+  --mat-sys-surface-container-high: #1d283c;
+  --mat-sys-surface-container-highest: #232f45;
+}
+
+// --- Material Symbols (self-hosted, public/fonts) ----------------------------
+@font-face {
+  font-family: 'Material Symbols Outlined';
+  font-style: normal;
+  font-weight: 100 700;
+  font-display: block;
+  src: url('/fonts/material-symbols-outlined.woff2') format('woff2');
+}
+
+// --- Roboto (self-hosted variable font, public/fonts) -------------------------
+// The Material typography tokens reference `Roboto` by name with no fallback,
+// so without a hosted family every Material surface would fall back to the
+// browser default (serif). One variable file covers weights 400–700.
+@font-face {
+  font-family: 'Roboto';
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url('/fonts/roboto-latin.woff2') format('woff2');
+}
+
+.material-symbols-outlined {
+  font-family: 'Material Symbols Outlined';
+  font-weight: normal;
+  font-style: normal;
+  font-size: 24px;
+  line-height: 1;
+  letter-spacing: normal;
+  text-transform: none;
+  display: inline-block;
+  white-space: nowrap;
+  word-wrap: normal;
+  direction: ltr;
+  -webkit-font-feature-settings: 'liga';
+  font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+  -webkit-font-smoothing: antialiased;
+}
+
+// --- Base ---------------------------------------------------------------------
+body {
+  margin: 0;
+  min-height: 100%;
+  font-family: var(--xmoney-font-family);
+  background: var(--xmoney-bg);
+  color: var(--xmoney-text);
+}
+
+:focus-visible {
+  outline: var(--xmoney-focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--xmoney-radius-sm);
+}
+
+// --- Shared page primitives ----------------------------------------------------
+.page-header {
+  margin-bottom: var(--xmoney-space-4);
+
+  h1 {
+    margin: 0 0 var(--xmoney-space-1);
+    font-size: var(--xmoney-text-2xl-size);
+    line-height: var(--xmoney-text-2xl-line);
+    font-weight: var(--xmoney-weight-semibold);
+    letter-spacing: -0.01em;
+  }
+
+  p {
+    margin: 0;
+    font-size: var(--xmoney-text-md-size);
+    color: var(--xmoney-text-muted);
+  }
+}
+
+.card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: var(--xmoney-space-4);
+}
+
+.status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.15rem 0.6rem;
+  border-radius: var(--xmoney-radius-full);
+  font-size: var(--xmoney-text-sm-size);
+  font-weight: var(--xmoney-weight-medium);
+  border: 1px solid var(--xmoney-border);
+
+  &.ok {
+    color: var(--xmoney-positive);
+    border-color: color-mix(in srgb, var(--xmoney-positive) 45%, var(--xmoney-border));
+  }
+
+  &.warn {
+    color: var(--xmoney-negative);
+    border-color: color-mix(in srgb, var(--xmoney-negative) 45%, var(--xmoney-border));
+  }
+}
+// --- Shell footer + phone adjustments (owned by the shell, global by design) --
+.shell-footer {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--xmoney-space-3);
+  padding: var(--xmoney-space-3) var(--xmoney-space-4);
+  font-size: var(--xmoney-text-xs-size);
+  color: var(--xmoney-text-muted);
+  border-top: 1px solid var(--xmoney-border);
+}
+
+@media (max-width: 599.98px) {
+  .shell-search,
+  .shell-crumbs {
+    display: none;
+  }
+}

@@ -1,0 +1,61 @@
+//! Core error type shared by every layer.
+
+use std::fmt;
+
+/// Errors produced by the core services and the infrastructure adapters.
+///
+/// Each variant maps to a well-known HTTP status in the API adapter and
+/// carries a machine-readable `code` used by clients.
+#[derive(Debug)]
+pub enum Error {
+    /// The configured SQLite database file does not exist (or is not readable).
+    DatabaseNotFound(String),
+    /// The requested table/view is not present in the database schema.
+    TableNotFound(String),
+    /// A client-supplied parameter (table name, column, limit, ...) is invalid.
+    InvalidParameter(String),
+    /// `PRAGMA integrity_check` did not return `ok`.
+    IntegrityCheck(String),
+    /// A requested entity (e.g. an owned account id) does not exist.
+    NotFound(String),
+    /// The entity exists but cannot be acted on yet — e.g. a category
+    /// or payee still referenced by transactions (Task 008's delete
+    /// policy; maps to HTTP 409).
+    Conflict(String),
+    /// Any other infrastructure failure (rusqlite, I/O, ...).
+    Database(String),
+}
+
+impl Error {
+    /// Stable machine-readable error code (used in API error responses).
+    pub fn code(&self) -> &'static str {
+        match self {
+            Error::DatabaseNotFound(_) => "database_not_found",
+            Error::TableNotFound(_) => "table_not_found",
+            Error::InvalidParameter(_) => "invalid_parameter",
+            Error::IntegrityCheck(_) => "integrity_check_failed",
+            Error::NotFound(_) => "not_found",
+            Error::Conflict(_) => "in_use",
+            Error::Database(_) => "database_error",
+        }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::DatabaseNotFound(p) => write!(f, "database not found: {p}"),
+            Error::TableNotFound(t) => write!(f, "table or view not found: {t}"),
+            Error::InvalidParameter(m) => write!(f, "invalid parameter: {m}"),
+            Error::IntegrityCheck(m) => write!(f, "integrity check failed: {m}"),
+            Error::NotFound(m) => write!(f, "not found: {m}"),
+            Error::Conflict(m) => write!(f, "in use: {m}"),
+            Error::Database(m) => write!(f, "database error: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Convenience result alias for core operations.
+pub type Result<T> = std::result::Result<T, Error>;

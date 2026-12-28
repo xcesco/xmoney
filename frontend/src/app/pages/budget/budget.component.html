@@ -1,0 +1,202 @@
+<div class="budget-page" data-testid="budget-page">
+  <header class="page-header">
+    <h1>{{ settings.t('budget.title') }}</h1>
+    <p>{{ settings.t('budget.subtitle') }}</p>
+  </header>
+
+  @if (loading()) {
+    <div class="state-block" data-testid="budget-loading">
+      <mat-progress-spinner mode="indeterminate" diameter="36" />
+    </div>
+  } @else if (errorMessage(); as message) {
+    <mat-card class="error-card" data-testid="budget-error">
+      <mat-card-content>
+        <p class="error-card__title">{{ settings.t('common.error') }}</p>
+        <p class="error-card__detail">{{ message }}</p>
+        <button mat-stroked-button type="button" (click)="load()">
+          {{ settings.t('common.retry') }}
+        </button>
+      </mat-card-content>
+    </mat-card>
+  } @else {
+    <!-- --- Budget selector -------------------------------------------------- -->
+    <section class="section">
+      <div class="section__header">
+        <h2>{{ settings.t('budget.title') }}</h2>
+        <div class="toolbar">
+          @if (budgets().length > 0) {
+            <mat-form-field class="budget-select">
+              <mat-label>{{ settings.t('budget.title') }}</mat-label>
+              <mat-select
+                [value]="selectedId()"
+                data-testid="budget-select"
+                (selectionChange)="selectBudget($event.value)"
+              >
+                @for (budget of budgets(); track budget.id) {
+                  <mat-option [value]="budget.id">{{ budgetLabel(budget) }}</mat-option>
+                }
+              </mat-select>
+            </mat-form-field>
+          }
+          <button
+            mat-flat-button
+            type="button"
+            data-testid="budget-new"
+            (click)="openBudgetDialog(null)"
+          >
+            <xm-icon icon="navigation:add" [size]="20" [decorative]="true" />
+            {{ settings.t('budget.new') }}
+          </button>
+          @if (selected(); as budget) {
+            <button
+              mat-icon-button
+              type="button"
+              [matTooltip]="settings.t('budget.edit')"
+              data-testid="budget-edit"
+              (click)="openBudgetDialog(budget)"
+            >
+              <span class="material-symbols-outlined" aria-hidden="true">edit</span>
+            </button>
+            <button
+              mat-icon-button
+              type="button"
+              [matTooltip]="settings.t('budget.delete')"
+              data-testid="budget-delete"
+              (click)="deleteBudget()"
+            >
+              <span class="material-symbols-outlined" aria-hidden="true">delete</span>
+            </button>
+          }
+        </div>
+      </div>
+
+      @if (budgets().length === 0) {
+        <xm-empty-state
+          icon="savings"
+          [title]="settings.t('budget.empty.title')"
+          [message]="settings.t('budget.empty.message')"
+          data-testid="budget-empty"
+        />
+      } @else if (selected(); as budget) {
+        @if (budget.start_date !== null && budget.end_date !== null) {
+          <p class="section__subtitle" data-testid="budget-period">
+            {{ budget.start_date }} — {{ budget.end_date }}
+          </p>
+        }
+
+        <!-- --- Plan vs actual ------------------------------------------------- -->
+        <div class="section__header">
+          <h2>{{ settings.t('budget.items.title') }}</h2>
+          <button
+            mat-flat-button
+            type="button"
+            data-testid="budget-item-new"
+            (click)="openItemDialog(null)"
+          >
+            <xm-icon icon="navigation:add" [size]="20" [decorative]="true" />
+            {{ settings.t('budget.items.new') }}
+          </button>
+        </div>
+
+        @if (rows().length === 0) {
+          <xm-empty-state
+            icon="list_alt"
+            [title]="settings.t('budget.items.empty.title')"
+            [message]="settings.t('budget.items.empty.message')"
+            data-testid="budget-items-empty"
+          />
+        } @else {
+          <div class="table-scroll">
+            <table class="row-table" data-testid="budget-items-table">
+              <tr class="head-row">
+                <th>{{ settings.t('budget.col.category') }}</th>
+                <th class="num">{{ settings.t('budget.col.monthly') }}</th>
+                <th class="num">{{ settings.t('budget.col.occasional') }}</th>
+                <th class="num">{{ settings.t('budget.col.planned') }}</th>
+                <th class="num">{{ settings.t('budget.col.actual') }}</th>
+                <th class="num">{{ settings.t('budget.col.variance') }}</th>
+                <th class="actions-col"></th>
+              </tr>
+              @for (row of rows(); track row.item.id) {
+                <tr
+                  class="item-row"
+                  data-testid="budget-item-row"
+                  [attr.data-id]="row.item.id"
+                >
+                  <td class="name-cell">
+                    {{ lineLabel(row.item.category_name) }}
+                    @if (row.item.source_id === null) {
+                      <xm-badge
+                        [label]="settings.t('accounts.source.xmoney')"
+                        tone="info"
+                      />
+                    }
+                  </td>
+                  <td class="num">
+                    <xm-amount [value]="row.item.monthly" [currency]="null" />
+                  </td>
+                  <td class="num">
+                    <xm-amount [value]="row.item.occasional" [currency]="null" />
+                  </td>
+                  <td class="num">
+                    <xm-amount [value]="row.variance?.planned ?? null" [currency]="null" />
+                  </td>
+                  <td class="num">
+                    <xm-amount [value]="row.variance?.actual ?? null" [currency]="null" />
+                  </td>
+                  <td class="num">
+                    <!-- tone 'auto': positive = within budget (Money's sign convention). -->
+                    <xm-amount
+                      [value]="row.variance?.variance ?? null"
+                      [currency]="null"
+                    />
+                  </td>
+                  <td class="actions-cell">
+                    <button
+                      mat-icon-button
+                      type="button"
+                      [matTooltip]="settings.t('budget.itemEdit')"
+                      data-testid="budget-item-edit"
+                      (click)="openItemDialog(row.item)"
+                    >
+                      <span class="material-symbols-outlined" aria-hidden="true">edit</span>
+                    </button>
+                    <button
+                      mat-icon-button
+                      type="button"
+                      [matTooltip]="settings.t('budget.itemDelete')"
+                      data-testid="budget-item-delete"
+                      (click)="deleteItem(row.item)"
+                    >
+                      <span class="material-symbols-outlined" aria-hidden="true">delete</span>
+                    </button>
+                  </td>
+                </tr>
+              }
+              @if (variance(); as report) {
+                <tr class="total-row" data-testid="budget-total-row">
+                  <td>{{ settings.t('budget.total') }}</td>
+                  <td class="num"></td>
+                  <td class="num"></td>
+                  <td class="num">
+                    <xm-amount [value]="report.planned_total" [currency]="null" />
+                  </td>
+                  <td class="num">
+                    <xm-amount [value]="report.actual_total" [currency]="null" />
+                  </td>
+                  <td class="num">
+                    <xm-amount [value]="report.variance_total" [currency]="null" />
+                  </td>
+                  <td></td>
+                </tr>
+              }
+            </table>
+          </div>
+          <p class="section__subtitle" data-testid="budget-period-note">
+            {{ periodNote() }}
+          </p>
+        }
+      }
+    </section>
+  }
+</div>

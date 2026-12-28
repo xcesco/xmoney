@@ -1,0 +1,182 @@
+// ============================================================================
+// XMoney design tokens — the single source of truth for the visual identity
+// (Task 005). Everything a component may need — colours, spacing, radii,
+// elevation, type scale, motion, z-index, sidebar metrics — is declared here
+// and emitted as CSS custom properties (`--xmoney-*`) by `styles.scss`.
+//
+// Rules of use (see docs/ui-ux/design-system.md):
+//   • components never hard-code a colour/size: they consume tokens only;
+//   • Material components are re-tuned by overriding `--mat-sys-*` with the
+//     same brand values (see styles.scss), so Material and XMoney surfaces
+//     stay coherent in both themes;
+//   • the neon brand colours are the *dark-theme* references; the light theme
+//     uses accessible tonal variants of the same hues (AA contrast) so text
+//     and fills stay readable on white — documented in design-decisions.md.
+// ============================================================================
+
+@use 'sass:map';
+
+// --- Brand palette (Task 005 spec §3 — the starting point) ------------------
+$brand: (
+  'primary': #2dd4bf,   // teal   — neon accent, dark-theme primary
+  'secondary': #a78bfa, // violet — secondary accent
+  'positive': #34d399,  // emerald
+  'negative': #fb7185,  // rose
+  'warning': #fbbf24,   // amber (not in the spec palette; needed for warn states)
+);
+
+// --- Light theme semantics --------------------------------------------------
+// `*-text` values are AA-contrast tonal variants of `$brand` on #ffffff.
+$light: (
+  'bg': #f5f7fa,
+  'surface': #ffffff,
+  'surface-2': #f8fafc,          // elevated / inset surfaces
+  'border': #e2e8f0,
+  'border-strong': #cbd5e1,
+  'text': #0f172a,
+  'text-muted': #475569,
+  'primary': #0f766e,            // teal-700  (4.8:1 on white)
+  'secondary': #6d28d9,          // violet-700
+  'positive': #047857,           // emerald-700
+  'negative': #be123c,           // rose-700
+  'warning': #b45309,            // amber-700
+  'glow-alpha': 22%,             // neon glow strength (light)
+);
+
+// --- Dark theme semantics ---------------------------------------------------
+$dark: (
+  'bg': #0b1120,
+  'surface': #182235,
+  'surface-2': #1e293b,
+  'border': #293548,
+  'border-strong': #3b4a61,
+  'text': #e2e8f0,
+  'text-muted': #94a3b8,
+  'primary': #2dd4bf,            // the neon reference itself
+  'secondary': #a78bfa,
+  'positive': #34d399,
+  'negative': #fb7185,
+  'warning': #fbbf24,
+  'glow-alpha': 38%,
+);
+
+// Tone → colour-token mapping shared by the generic UI components
+// (badge/amount/delta). Mirrored in TypeScript by `src/app/ui/tone.ts`.
+$tone-tokens: (
+  'neutral': 'text-muted',
+  'positive': 'positive',
+  'negative': 'negative',
+  'info': 'primary',
+  'warning': 'warning',
+);
+
+// --- Mode-independent tokens ------------------------------------------------
+$space: (
+  '1': 0.25rem, '2': 0.5rem, '3': 0.75rem, '4': 1rem,
+  '5': 1.5rem, '6': 2rem, '7': 3rem, '8': 4rem,
+);
+
+$radius: (
+  'sm': 6px, 'md': 10px, 'lg': 14px, 'xl': 20px, 'full': 999px,
+);
+
+// Icon sizes (px) — the standard scale of the entity-icon system
+// (Task 016): 16 / 20 / 24 / 32 / 48, emitted as `--xmoney-icon-*`.
+// `XMoneyIconComponent` selects one by its typed `size` input; pages
+// never hard-code icon dimensions.
+$icon-sizes: (
+  'xs': 16, 'sm': 20, 'md': 24, 'lg': 32, 'xl': 48,
+);
+
+// White glyph chip (user decision 2026-12-26: «applica sfondo bianco ai
+// glifi — così non si vedono»). Mode-independent on purpose: the
+// pictograms and the institution chips read as badges on any surface in
+// either theme, emitted as `--xmoney-glyph-chip`.
+$glyph-chip: #ffffff;
+
+$elevation-light: (
+  '1': 0 1px 2px rgb(15 23 42 / 8%),
+  '2': 0 4px 12px rgb(15 23 42 / 10%),
+  '3': 0 12px 32px rgb(15 23 42 / 14%),
+);
+
+$elevation-dark: (
+  '1': 0 1px 2px rgb(0 0 0 / 45%),
+  '2': 0 4px 14px rgb(0 0 0 / 55%),
+  '3': 0 14px 36px rgb(0 0 0 / 65%),
+);
+
+// Type scale (rem). Material owns component typography via `mat.theme()`;
+// these tokens serve plain markup (page headers, galleries, tables).
+$type-scale: (
+  'xs': (size: 0.75rem, line: 1rem),
+  'sm': (size: 0.8125rem, line: 1.125rem),
+  'md': (size: 0.875rem, line: 1.25rem),
+  'lg': (size: 1rem, line: 1.5rem),
+  'xl': (size: 1.125rem, line: 1.6rem),
+  '2xl': (size: 1.375rem, line: 1.8rem),
+  '3xl': (size: 1.75rem, line: 2.1rem),
+);
+
+$weights: ('regular': 400, 'medium': 500, 'semibold': 600, 'bold': 700);
+
+$motion: ('fast': 120ms, 'normal': 200ms, 'slow': 320ms);
+$motion-easing: 'cubic-bezier(0.2, 0, 0, 1)'; // M3 emphasized-decelerate
+
+$z-index: ('sidebar': 20, 'topbar': 30, 'overlay': 40, 'menu': 50, 'dialog': 60, 'snackbar': 70);
+
+$sidebar: ('width': 264px, 'collapsed-width': 72px);
+
+// Breakpoints (px). CSS media queries cannot read custom properties, so the
+// canonical values live here and are mirrored in the shell component.
+$breakpoints: ('sm': 600px, 'md': 960px, 'lg': 1280px);
+
+// --- Mixins -----------------------------------------------------------------
+
+/// Emits the mode-independent tokens (call once, from `:root`).
+@mixin xm-static-tokens {
+  @each $name, $value in $space {
+    --xmoney-space-#{$name}: #{$value};
+  }
+  @each $name, $value in $radius {
+    --xmoney-radius-#{$name}: #{$value};
+  }
+  @each $name, $value in $icon-sizes {
+    --xmoney-icon-#{$name}: #{$value}px;
+  }
+  --xmoney-glyph-chip: #{$glyph-chip};
+  @each $name, $pair in $type-scale {
+    --xmoney-text-#{$name}-size: #{map.get($pair, 'size')};
+    --xmoney-text-#{$name}-line: #{map.get($pair, 'line')};
+  }
+  @each $name, $value in $weights {
+    --xmoney-weight-#{$name}: #{$value};
+  }
+  @each $name, $value in $motion {
+    --xmoney-motion-#{$name}: #{$value};
+  }
+  --xmoney-motion-easing: #{$motion-easing};
+  @each $name, $value in $z-index {
+    --xmoney-z-#{$name}: #{$value};
+  }
+  --xmoney-sidebar-width: #{map.get($sidebar, 'width')};
+  --xmoney-sidebar-collapsed-width: #{map.get($sidebar, 'collapsed-width')};
+  --xmoney-font-family: Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --xmoney-focus-ring: 2px solid var(--xmoney-primary);
+  --xmoney-breakpoint-sm: #{map.get($breakpoints, 'sm')};
+  --xmoney-breakpoint-md: #{map.get($breakpoints, 'md')};
+  --xmoney-breakpoint-lg: #{map.get($breakpoints, 'lg')};
+}
+
+/// Emits the per-theme colour tokens (call from `:root` and `html.dark-theme`).
+@mixin xm-color-tokens($mode) {
+  @each $name, $value in $mode {
+    --xmoney-#{$name}: #{$value};
+  }
+  // Neon glow (discrete: used by active nav items and key figures only).
+  --xmoney-glow: 0 0 18px color-mix(in srgb, var(--xmoney-primary) #{map.get($mode, 'glow-alpha')}, transparent);
+  // Legacy aliases kept so pages written before Task 005 keep working.
+  --xmoney-accent: var(--xmoney-primary);
+  --xmoney-ok: var(--xmoney-positive);
+  --xmoney-warn: var(--xmoney-negative);
+}

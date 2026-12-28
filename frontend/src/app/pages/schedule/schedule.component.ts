@@ -1,0 +1,372 @@
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  computed,
+  inject,
+  signal,
+} from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { ActivatedRoute } from '@angular/router';
+import { HttpErrorResponse } from '@angular/common/http';
+import { MatDialog } from '@angular/material/dialog';
+import { MatSnackBar } from '@angular/material/snack-bar';
+import { MatButton, MatIconButton } from '@angular/material/button';
+import { MatCard, MatCardContent } from '@angular/material/card';
+import { MatCheckbox } from '@angular/material/checkbox';
+import { MatError, MatFormField, MatLabel } from '@angular/material/form-field';
+import { MatInput } from '@angular/material/input';
+import { MatOption, MatSelect } from '@angular/material/select';
+import { MatProgressSpinner } from '@angular/material/progress-spinner';
+import { MatTooltip } from '@angular/material/tooltip';
+import { forkJoin } from 'rxjs';
+
+import { ApiService } from '../../core/api.service';
+import { TranslationKey } from '../../core/i18n';
+import {
+  CashFlowProjection,
+  OwnedAccount,
+  OwnedCategory,
+  OwnedOccurrence,
+  OwnedPayee,
+  OwnedRecurrence,
+  RecurrenceFrequency,
+} from '../../core/models';
+import { SettingsService } from '../../core/settings.service';
+import { UiPreferencesService } from '../../core/ui-preferences.service';
+import { ConfirmService } from '../../ui/confirm.service';
+import { BadgeComponent } from '../../ui/badge.component';
+import { EmptyStateComponent } from '../../ui/empty-state.component';
+import { AmountComponent } from '../../ui/amount.component';
+import { XMoneyIconComponent } from '../../ui/xmoney-icon.component';
+import {
+  RecurrenceDialogComponent,
+  RecurrenceDialogData,
+  RecurrenceDialogResult,
+  RecurrencePrefill,
+} from './recurrence-dialog.component';
+
+/** Today as ISO `YYYY-MM-DD` (the grid's horizon reference). */
+export function todayIso(now: Date = new Date()): string {
+  return now.toISOString().slice(0, 10);
+}
+
+/** Today + `days` as ISO `YYYY-MM-DD` (the projection's default window). */
+export function isoPlusDays(days: number, now: Date = new Date()): string {
+  const date = new Date(now);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+/**
+ * Scheduled & recurring transactions page (Task 010): the rule list
+ * (pause/resume, edit, delete), the materialised due dates (record /
+ * skip / restore, account filter, persisted show-recorded toggle) and
+ * the cash-flow projection for one account and window (BIL-002). The
+ * register deep links here with `?recurrenceFrom=<txnId>&…` to prefill
+ * a new rule from a transaction.
+ */
+@Component({
+  selector: 'app-schedule',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [
+    AmountComponent,
+    BadgeComponent,
+    EmptyStateComponent,
+    MatButton,
+    MatCard,
+    MatCardContent,
+    MatCheckbox,
+    MatFormField,
+    MatIconButton,
+    MatInput,
+    MatLabel,
+    MatOption,
+    MatProgressSpinner,
+    MatSelect,
+    MatTooltip,
+    XMoneyIconComponent,
+  ],
+  templateUrl: './schedule.component.html',
+  styleUrl: './schedule.component.scss',
+})
+export class ScheduleComponent {
+  protected readonly settings = inject(SettingsService);
+  private readonly api = inject(ApiService);
+  private readonly dialog = inject(MatDialog);
+  private readonly snackbar = inject(MatSnackBar);
+  private readonly confirmService = inject(ConfirmService);
+  private readonly route = inject(ActivatedRoute);
+  // Captured once: `load()` also runs from subscribe callbacks, where
+  // no injection context exists (NG0203 with the bare takeUntilDestroyed).
+  private readonly destroyRef = inject(DestroyRef);
+
+  protected readonly recurrences = signal<OwnedRecurrence[]>([]);
+  protected readonly occurrences = signal<OwnedOccurrence[]>([]);
+  protected readonly accounts = signal<OwnedAccount[]>([]);
+  protected readonly categories = signal<OwnedCategory[]>([]);
+  protected readonly payees = signal<OwnedPayee[]>([]);
+  protected readonly loading = signal(true);
+  protected readonly errorMessage = signal<string | null>(null);
+
+  /** Ephemeral account filter of the occurrences table. */
+  protected readonly accountFilter = signal<number | null>(null);
+
+  /** Persisted across sessions (ADR-017): hide `recorded` rows by default. */
+  protected readonly showRecorded = inject(UiPreferencesService).persistedSignal<boolean>(
+    'schedule.showRecorded',
+    false,
+  );
+
+  /** Projection inputs (BIL-002): account + inclusive window. */
+  protected readonly projectionAccount = signal<number | null>(null);
+  protected readonly projectionFrom = signal(todayIso());
+  protected readonly projectionTo = signal(isoPlusDays(90));
+  protected readonly projection = signal<CashFlowProjection | null>(null);
+
+  /** Occurrences after the account filter and the recorded toggle. */
+  protected readonly visibleOccurrences = computed(() => {
+    const account = this.accountFilter();
+    const showRecorded = this.showRecorded();
+    return this.occurrences().filter((occurrence) => {
+      if (account !== null && occurrence.account_id !== account) return false;
+      if (!showRecorded && occurrence.status === 'recorded') return false;
+      return true;
+    });
+  });
+
+  /** The deep-linked transaction id, when the register sent us here. */
+  private readonly prefillParam = this.route.snapshot.queryParamMap.get('recurrenceFrom');
+  private prefillOpen = false;
+
+  constructor() {
+    this.load();
+  }
+
+  load(): void {
+    this.loading.set(true);
+    this.errorMessage.set(null);
+    forkJoin({
+      recurrences: this.api.ownedRecurrences(),
+      occurrences: this.api.ownedOccurrences(),
+      accounts: this.api.ownedAccounts(),
+      categories: this.api.ownedCategories(),
+      payees: this.api.ownedPayees(),
+    })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ recurrences, occurrences, accounts, categories, payees }) => {
+          this.recurrences.set(recurrences);
+          this.occurrences.set(occurrences);
+          this.accounts.set(accounts);
+          this.categories.set(categories);
+          this.payees.set(payees);
+          if (this.projectionAccount() === null && accounts.length > 0) {
+            this.projectionAccount.set(accounts[0].id);
+          }
+          this.loading.set(false);
+          this.openPrefilledDialog();
+        },
+        error: (err: unknown) => {
+          this.errorMessage.set(err instanceof Error ? err.message : String(err));
+          this.loading.set(false);
+        },
+      });
+  }
+
+  // -- Labels (typed-i18n: concatenation needs the cast, TS2345 trap) -------
+
+  protected frequencyLabel(frequency: RecurrenceFrequency): string {
+    return this.settings.t(('schedule.frequency.' + frequency) as TranslationKey);
+  }
+
+  protected statusLabel(status: OwnedOccurrence['status']): string {
+    return this.settings.t(('schedule.status.' + status) as TranslationKey);
+  }
+
+  protected isOverdue(occurrence: OwnedOccurrence): boolean {
+    return occurrence.status === 'pending' && occurrence.due_date < todayIso();
+  }
+
+  /** Period cell: `start – end` or the open-ended label. */
+  protected periodOf(recurrence: OwnedRecurrence): string {
+    const start = recurrence.start_date;
+    return recurrence.end_date === null
+      ? `${start} — ${this.settings.t('schedule.rules.periodOpen')}`
+      : `${start} — ${recurrence.end_date}`;
+  }
+
+  // -- Rules -----------------------------------------------------------------
+
+  protected openDialog(recurrence: OwnedRecurrence | null): void {
+    const data: RecurrenceDialogData = {
+      recurrence,
+      accounts: this.accounts(),
+      categories: this.categories(),
+      payees: this.payees(),
+    };
+    const ref = this.dialog.open(RecurrenceDialogComponent, {
+      width: 'min(480px, 92vw)',
+      data,
+    });
+    ref
+      .afterClosed()
+      .subscribe((result: RecurrenceDialogResult | undefined) => {
+        if (!result) return;
+        const doneKey: TranslationKey = recurrence ? 'schedule.updated' : 'schedule.created';
+        const request = recurrence
+          ? this.api.updateOwnedRecurrence(recurrence.id, result.input)
+          : this.api.createOwnedRecurrence(result.input);
+        request.subscribe({
+          next: () => {
+            this.notify(this.settings.t(doneKey));
+            this.load();
+          },
+          error: () => this.notify(this.settings.t('schedule.actionFailed')),
+        });
+      });
+  }
+
+  /** The `?recurrenceFrom=` deep link: prefill a new rule from the row. */
+  private openPrefilledDialog(): void {
+    if (this.prefillParam === null || this.prefillOpen) return;
+    this.prefillOpen = true;
+    const params = this.route.snapshot.queryParamMap;
+    const accountParam = params.get('account');
+    const account = accountParam !== null ? Number(accountParam) : NaN;
+    if (!Number.isInteger(account)) return;
+    const amountParam = params.get('amount');
+    const amount = amountParam !== null ? Number(amountParam) : NaN;
+    if (!Number.isFinite(amount)) return;
+    const memo = params.get('memo');
+    const category = params.get('category');
+    const payee = params.get('payee');
+    const date = params.get('date');
+    const prefill: RecurrencePrefill = {
+      account_id: account,
+      amount,
+      memo: memo !== null && memo.length > 0 ? memo : null,
+      category_id: category !== null ? Number(category) : null,
+      payee_id: payee !== null ? Number(payee) : null,
+      start_date: date !== null && date.length > 0 ? date : todayIso(),
+    };
+    const ref = this.dialog.open(RecurrenceDialogComponent, {
+      width: 'min(480px, 92vw)',
+      data: {
+        recurrence: null,
+        accounts: this.accounts(),
+        categories: this.categories(),
+        payees: this.payees(),
+        prefill,
+      } satisfies RecurrenceDialogData,
+    });
+    ref
+      .afterClosed()
+      .subscribe((result: RecurrenceDialogResult | undefined) => {
+        if (!result) return;
+        this.api.createOwnedRecurrence(result.input).subscribe({
+          next: () => {
+            this.notify(this.settings.t('schedule.created'));
+            this.load();
+          },
+          error: () => this.notify(this.settings.t('schedule.actionFailed')),
+        });
+      });
+  }
+
+  protected togglePaused(recurrence: OwnedRecurrence): void {
+    const request = recurrence.paused
+      ? this.api.resumeOwnedRecurrence(recurrence.id)
+      : this.api.pauseOwnedRecurrence(recurrence.id);
+    request.subscribe({
+      next: () => {
+        this.notify(this.settings.t(recurrence.paused ? 'schedule.resumed' : 'schedule.pausedDone'));
+        this.load();
+      },
+      error: () => this.notify(this.settings.t('schedule.actionFailed')),
+    });
+  }
+
+  protected deleteRecurrence(recurrence: OwnedRecurrence): void {
+    const name = recurrence.payee_name ?? recurrence.memo ?? recurrence.account_name;
+    this.confirmService
+      .confirm({
+        title: this.settings.t('schedule.rules.deleteConfirm.title'),
+        message: this.settings.t('schedule.rules.deleteConfirm.message', { name }),
+        icon: 'delete',
+        tone: 'warning',
+        confirmLabel: this.settings.t('schedule.rules.delete'),
+      })
+      .subscribe((confirmed) => {
+        if (!confirmed) return;
+        this.api.deleteOwnedRecurrence(recurrence.id).subscribe({
+          next: () => {
+            this.notify(this.settings.t('schedule.deleted'));
+            this.load();
+          },
+          error: (err: unknown) =>
+            this.notify(
+              err instanceof HttpErrorResponse && err.status === 409
+                ? this.settings.t('schedule.inUse')
+                : this.settings.t('schedule.actionFailed'),
+            ),
+        });
+      });
+  }
+
+  // -- Occurrences -------------------------------------------------------------
+
+  protected record(occurrence: OwnedOccurrence): void {
+    this.api.recordOwnedOccurrence(occurrence.id).subscribe({
+      next: () => {
+        this.notify(this.settings.t('schedule.recorded'));
+        this.load();
+      },
+      error: () => this.notify(this.settings.t('schedule.actionFailed')),
+    });
+  }
+
+  protected skip(occurrence: OwnedOccurrence): void {
+    this.api
+      .updateOwnedOccurrence(occurrence.id, { status: 'skipped' })
+      .subscribe({
+        next: () => {
+          this.notify(this.settings.t('schedule.skipped'));
+          this.load();
+        },
+        error: () => this.notify(this.settings.t('schedule.actionFailed')),
+      });
+  }
+
+  protected restore(occurrence: OwnedOccurrence): void {
+    this.api
+      .updateOwnedOccurrence(occurrence.id, { status: 'pending' })
+      .subscribe({
+        next: () => {
+          this.notify(this.settings.t('schedule.restored'));
+          this.load();
+        },
+        error: () => this.notify(this.settings.t('schedule.actionFailed')),
+      });
+  }
+
+  // -- Projection (BIL-002) ------------------------------------------------------
+
+  protected computeProjection(): void {
+    const account = this.projectionAccount();
+    const from = this.projectionFrom();
+    const to = this.projectionTo();
+    if (account === null || from.length === 0 || to.length === 0 || from > to) return;
+    this.api.ownedProjection(account, from, to).subscribe({
+      next: (projection) => this.projection.set(projection),
+      error: () => this.notify(this.settings.t('schedule.actionFailed')),
+    });
+  }
+
+  private notify(message: string): void {
+    this.snackbar.open(message, this.settings.t('common.ok'), {
+      duration: 4000,
+      panelClass: 'xm-snackbar',
+    });
+  }
+}

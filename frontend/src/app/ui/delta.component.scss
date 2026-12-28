@@ -1,0 +1,20 @@
+@use '../../styles/tokens' as xm;
+
+.xm-delta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--xmoney-space-1);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--xmoney-weight-medium);
+
+  @each $tone, $token in xm.$tone-tokens {
+    &[data-tone='#{$tone}'] {
+      color: var(--xmoney-#{$token});
+    }
+  }
+}
+
+.xm-delta__arrow {
+  font-size: 1em;
+  width: auto;
+}

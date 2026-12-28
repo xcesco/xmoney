@@ -1,0 +1,9 @@
+.xm-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--xmoney-space-3);
+  padding: var(--xmoney-space-5);
+  color: var(--xmoney-text-muted);
+  font-size: var(--xmoney-text-sm-size);
+}

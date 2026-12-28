@@ -1,0 +1,851 @@
+/**
+ * Typed mirrors of the REST API contracts exposed by `xmoney-api`
+ * (OpenAPI: `/api/v1/openapi.json`). No field is invented: every type
+ * below corresponds 1:1 to a serde-serialised Rust model.
+ */
+
+/** A single cell value as serialised by the persistence layer. */
+export type JsonValue =
+  | null
+  | string
+  | number
+  | boolean
+  | { $blob_hex: string };
+
+export interface HealthCheck {
+  name: string;
+  ok: boolean;
+  detail: string | null;
+}
+
+export interface HealthResponse {
+  status: 'ok' | 'degraded';
+  checks: HealthCheck[];
+}
+
+export interface DatabaseInfo {
+  path: string;
+  sqlite_version: string;
+  page_size: number | null;
+  size_bytes: number;
+  read_only: boolean;
+  integrity: string;
+  table_count: number;
+  view_count: number;
+  index_count: number;
+  trigger_count: number;
+  total_records: number;
+}
+
+export interface TableSummary {
+  name: string;
+  kind: string;
+  row_count: number | null;
+  column_count: number;
+  description: string | null;
+}
+
+export interface ColumnInfo {
+  name: string;
+  data_type: string | null;
+  not_null: boolean;
+  default_value: string | null;
+  is_primary_key: boolean;
+  primary_key_position: number | null;
+}
+
+export interface ForeignKeyInfo {
+  from_columns: string[];
+  to_table: string;
+  to_columns: string[];
+  on_update: string | null;
+  on_delete: string | null;
+}
+
+export interface IndexInfo {
+  name: string | null;
+  columns: string[];
+  unique: boolean;
+  origin: string;
+  partial: boolean;
+}
+
+export interface TableSchema {
+  name: string;
+  kind: string;
+  row_count: number | null;
+  columns: ColumnInfo[];
+  primary_key: string[];
+  foreign_keys: ForeignKeyInfo[];
+  indexes: IndexInfo[];
+  create_sql: string | null;
+  description: string | null;
+}
+
+export interface ViewSchema {
+  name: string;
+  create_sql: string | null;
+  description: string | null;
+}
+
+export interface SchemaDump {
+  sqlite_version: string;
+  tables: TableSchema[];
+  views: ViewSchema[];
+}
+
+export interface Relationship {
+  from_table: string;
+  from_column: string;
+  to_table: string;
+  to_column: string;
+  kind: 'verified' | 'hypothesized';
+  note: string | null;
+}
+
+export interface RecordPage {
+  table: string;
+  columns: string[];
+  /** One object per row, keyed by column name. */
+  records: Record<string, JsonValue>[];
+  total: number;
+  limit: number;
+  offset: number;
+  order_by: string | null;
+  order_descending: boolean;
+}
+
+/** Structured error envelope returned by the API. */
+export interface ApiErrorResponse {
+  error: { code: string; message: string };
+}
+
+/** Query parameters accepted by the records endpoint. */
+export interface RecordsParams {
+  limit?: number;
+  offset?: number;
+  order_by?: string;
+  order?: 'asc' | 'desc';
+}
+
+// ---------------------------------------------------------------------------
+// Domain model (Task 002) — `/api/v1/domain/*`
+//
+// Amounts are plain numbers in currency units: the export (Jackcess) already
+// divided the Jet MONEY scale by 10000, and the backend re-scales exactly
+// once into 1/10000 minor units (see `xmoney-core::domain::Amount`).
+// ---------------------------------------------------------------------------
+
+/** An account; `balance` is computed from TRN, never XACCT.amtBalance. */
+export interface Account {
+  id: number;
+  name: string;
+  currency: number | null;
+  closed: boolean;
+  balance: number;
+}
+
+/** A transaction with account/category/payee names already resolved. */
+export interface Transaction {
+  id: number;
+  account: number;
+  account_name: string;
+  /** ISO `YYYY-MM-DD`; null for the single sentinel-date row. */
+  date: string | null;
+  category: number | null;
+  category_name: string | null;
+  payee: number | null;
+  payee_name: string | null;
+  amount: number;
+  vat: number | null;
+  memo: string | null;
+  security: number | null;
+  /** Currency the amount was entered in (differs on foreign-currency rows). */
+  original_currency: number | null;
+  original_amount: number | null;
+}
+
+/** One page of transactions (newest first). */
+export interface TransactionPage {
+  transactions: Transaction[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+/** Filters accepted by the transactions endpoint. */
+export interface TransactionParams {
+  account?: number;
+  category?: number;
+  payee?: number;
+  /** Inclusive start date, ISO `YYYY-MM-DD`. */
+  from?: string;
+  /** Inclusive end date, ISO `YYYY-MM-DD`. */
+  to?: string;
+  limit?: number;
+  offset?: number;
+}
+
+/** One leg of a transfer between two accounts. */
+export interface TransferLeg {
+  transaction: number;
+  account: number;
+  account_name: string;
+  date: string | null;
+  amount: number;
+}
+
+/** A transfer pair (TRN_XFER), reported once with both legs resolved. */
+export interface TransferPair {
+  from: TransferLeg;
+  to: TransferLeg;
+}
+
+/** One page of transfer pairs (newest first). */
+export interface TransferPage {
+  transfers: TransferPair[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+/** Filters accepted by the transfers endpoint. */
+export interface TransferParams {
+  limit?: number;
+  offset?: number;
+}
+
+/** A spending/income category (hierarchical). */
+export interface Category {
+  id: number;
+  name: string;
+  parent: number | null;
+  level: number | null;
+  tax: boolean;
+}
+
+/** A payee/counter. */
+export interface Payee {
+  id: number;
+  name: string;
+}
+
+/** A currency. */
+export interface Currency {
+  id: number;
+  name: string;
+  iso_code: string | null;
+  symbol: string | null;
+}
+
+/** A security (thin in this file: prices/lots were barely used). */
+export interface Security {
+  id: number;
+  name: string;
+  symbol: string | null;
+  currency: number | null;
+  country: number | null;
+}
+
+/** One budget line. */
+export interface BudgetItem {
+  id: number;
+  budget: number;
+  category: number | null;
+  category_name: string | null;
+  monthly: number;
+  occasional: number;
+}
+
+/** A budget with its items; `name` is null when the source is uninterpretable. */
+export interface Budget {
+  id: number;
+  name: string | null;
+  start: string | null;
+  end: string | null;
+  items: BudgetItem[];
+}
+
+// ---------------------------------------------------------------------------
+// Owned database (Tasks 003/006) — `/api/v1/owned/*`
+//
+// The writable half: accounts managed inside XMoney. `balance` is
+// computed from the owned ledger (never stored); `currency_id` is a
+// **source handle** (`CRNC.hcrnc`), the same identity the domain models
+// use, so a read → edit round trip needs no translation.
+// ---------------------------------------------------------------------------
+
+/** The XMoney classification of an account (seeded from Money `ACCT.at`). */
+export type AccountKind = 'bank' | 'cash' | 'credit' | 'investment' | 'other';
+
+/** An account as stored in the owned database. */
+export interface OwnedAccount {
+  id: number;
+  /** `ACCT.hacct` provenance; `null` = created inside XMoney. */
+  source_id: number | null;
+  name: string;
+  /** Source currency handle (`CRNC.hcrnc`), when set. */
+  currency_id: number | null;
+  /** ISO code of the currency (never invented: `null` stays `null`). */
+  currency_iso: string | null;
+  account_kind: AccountKind;
+  institution: string | null;
+  /** The account's icon: a bank-registry id (the picker's vocabulary)
+   * or a legacy entity-catalogue id; `null` = the kind's pictogram. */
+  icon_id: string | null;
+  /** Hex colour of the icon; `null` = the catalogue's suggestion. */
+  icon_color: string | null;
+  closed: boolean;
+  /** ISO `YYYY-MM-DD` of the close, when closed. */
+  closed_on: string | null;
+  /** SUM of the account's owned transactions, in currency units. */
+  balance: number;
+  /** Number of transactions the balance sums over. */
+  transactions: number;
+}
+
+/** The managed fields of an account (create = full body, update = replace). */
+export interface AccountInput {
+  name: string;
+  currency_id: number | null;
+  account_kind: AccountKind;
+  institution: string | null;
+  /** Per-account icon choice (`null` = the kind's pictogram). */
+  icon_id: string | null;
+  /** Per-account icon colour (`null` = the catalogue's suggestion). */
+  icon_color: string | null;
+}
+
+/** One applied schema migration of the owned database. */
+export interface OwnedMigrationInfo {
+  version: number;
+  name: string;
+  applied_at: string;
+}
+
+/** Row count of one table in the owned database. */
+export interface OwnedTableInfo {
+  name: string;
+  rows: number;
+}
+
+/** Snapshot of the owned database: version, migrations, row counts. */
+export interface OwnedInfo {
+  schema_version: number;
+  migrations: OwnedMigrationInfo[];
+  tables: OwnedTableInfo[];
+}
+
+// ---------------------------------------------------------------------------
+// Transaction register (Task 007) — `/api/v1/owned/transactions` & friends
+//
+// The writable register: filters use **owned** handles (never the source
+// ones), the clearing status is XMoney's own (the ETL seeds every
+// transaction `uncleared`) and splits have no source counterpart
+// (`TRN_SPLIT` is empty).
+// ---------------------------------------------------------------------------
+
+/** The clearing status of a transaction (XMoney's own classification). */
+export type TransactionStatus = 'uncleared' | 'cleared' | 'reconciled';
+
+/** A transaction's counterpart leg when it belongs to a transfer pair. */
+export interface OwnedTransferLink {
+  /** Handle of the counterpart transaction. */
+  transaction_id: number;
+  /** Name of the counterpart's account. */
+  account_name: string;
+}
+
+/** A transaction as stored in the owned database, names resolved. */
+export interface OwnedTransaction {
+  id: number;
+  /** `TRN.htrn` provenance; `null` = created inside XMoney (Task 010). */
+  source_id: number | null;
+  /** Account handle (owned `accounts.id`). */
+  account_id: number;
+  account_name: string;
+  /** ISO code of the account currency (never invented: `null` stays). */
+  currency_iso: string | null;
+  category_id: number | null;
+  category_name: string | null;
+  payee_id: number | null;
+  payee_name: string | null;
+  /** ISO `YYYY-MM-DD`; `null` for the sentinel-date row. */
+  date: string | null;
+  /** Amount in currency units. */
+  amount: number;
+  vat: number | null;
+  memo: string | null;
+  status: TransactionStatus;
+  /** The counterpart leg, when part of a transfer pair. */
+  transfer: OwnedTransferLink | null;
+}
+
+/** One page of owned transactions (newest first, NULL dates last). */
+export interface OwnedTransactionPage {
+  transactions: OwnedTransaction[];
+  /** Total rows matching the filter (ignores pagination). */
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+/** Filters accepted by the owned-transactions endpoint. */
+export interface OwnedTransactionParams {
+  account?: number;
+  category?: number;
+  payee?: number;
+  status?: TransactionStatus;
+  /** Case-insensitive substring of the memo. */
+  q?: string;
+  /** Inclusive start date, ISO `YYYY-MM-DD`. */
+  from?: string;
+  /** Inclusive end date, ISO `YYYY-MM-DD`. */
+  to?: string;
+  limit?: number;
+  offset?: number;
+}
+
+/** A category as stored in the owned database (Task 008 write path). */
+export interface OwnedCategory {
+  id: number;
+  /** `CAT.hcat` provenance; `null` = created inside XMoney. */
+  source_id: number | null;
+  name: string;
+  parent_id: number | null;
+  level: number | null;
+  tax: boolean;
+  /** How many transactions reference the category (delete policy). */
+  transaction_count: number;
+}
+
+/** The input of a category create/update. */
+export interface CategoryInput {
+  name: string;
+  /** Parent category handle (owned `categories.id`); `null` = top level. */
+  parent_id: number | null;
+  tax: boolean;
+}
+
+/** A payee as stored in the owned database (Task 008 write path). */
+export interface OwnedPayee {
+  id: number;
+  /** `PAY.hpay` provenance; `null` = created inside XMoney. */
+  source_id: number | null;
+  name: string;
+  /** Hidden from the pick lists (`PAY.fHidden`). */
+  hidden: boolean;
+  /** How many transactions reference the payee (delete policy). */
+  transaction_count: number;
+}
+
+/** The input of a payee create/update. */
+export interface PayeeInput {
+  name: string;
+  hidden: boolean;
+}
+
+/** A SIC code mapped to a category (read-only; ETL-synced). */
+export interface SicMapping {
+  sic: number;
+  category_id: number;
+  category_name: string;
+}
+
+/** A split of a transaction (XMoney's own feature). */
+export interface TransactionSplit {
+  id: number;
+  transaction_id: number;
+  category_id: number | null;
+  category_name: string | null;
+  /** Split amount in currency units. */
+  amount: number;
+  memo: string | null;
+}
+
+/** The input of a new split. */
+export interface SplitInput {
+  category_id: number | null;
+  amount: number;
+  memo: string | null;
+}
+
+/**
+ * One year of the owned ledger's annual report (Task 009) — mirrors the
+ * source's `v_RENDCONTO_ANNUALE`: NULL dates, transfer legs and `Trasf.%`
+ * categories excluded.
+ *
+ * Sign convention (Money's view semantics): `income` ≥ 0, `expenses` ≤ 0
+ * (the sum of the negative amounts), `net = income + expenses`. The
+ * figures are **unconverted sums across accounts and currencies** — no
+ * FX policy is invented.
+ */
+export interface AnnualReport {
+  year: number;
+  operations: number;
+  income: number;
+  expenses: number;
+  net: number;
+}
+// ---------------------------------------------------------------------------
+// Scheduled & recurring transactions (Task 010) — `/api/v1/owned/recurrences`
+// & friends
+//
+// One rule per source TRN family (`frq IN (3,4,5)`, anchored at the
+// family's last transaction); the occurrence grid is materialised
+// lazily (lookback −60 d / horizon +365 d) and each due date carries a
+// pending/recorded/skipped state. Amounts/memos live on the rule —
+// editing a rule propagates to its pending occurrences.
+// ---------------------------------------------------------------------------
+
+/** The repetition frequency of a rule (Money's `TRN.frq` 3/4/5). */
+export type RecurrenceFrequency = 'monthly' | 'quarterly' | 'yearly';
+
+/** The state of one materialised due date. */
+export type OccurrenceStatus = 'pending' | 'recorded' | 'skipped';
+
+/** A recurrence rule as stored in the owned database, names resolved. */
+export interface OwnedRecurrence {
+  id: number;
+  /** Family anchor `htrn`; `null` = created inside XMoney. */
+  source_id: number | null;
+  /** Account handle (owned `accounts.id`). */
+  account_id: number;
+  account_name: string;
+  /** ISO code of the account currency (never invented: `null` stays). */
+  currency_iso: string | null;
+  category_id: number | null;
+  category_name: string | null;
+  payee_id: number | null;
+  payee_name: string | null;
+  /** Amount in the account currency. */
+  amount: number;
+  vat: number | null;
+  memo: string | null;
+  frequency: RecurrenceFrequency;
+  /** ISO date the grid is anchored at (inclusive). */
+  start_date: string;
+  /** ISO date the rule stops at (inclusive); `null` = open-ended. */
+  end_date: string | null;
+  /** Whether the rule is paused (its occurrences leave the schedule). */
+  paused: boolean;
+}
+
+/** The managed fields of a rule (create = full body, update = replace). */
+export interface RecurrenceInput {
+  account_id: number;
+  category_id: number | null;
+  payee_id: number | null;
+  amount: number;
+  vat: number | null;
+  memo: string | null;
+  frequency: RecurrenceFrequency;
+  start_date: string;
+  end_date: string | null;
+}
+
+/** One materialised occurrence, rule fields resolved for the UI. */
+export interface OwnedOccurrence {
+  id: number;
+  recurrence_id: number;
+  /** ISO due date. */
+  due_date: string;
+  status: OccurrenceStatus;
+  /** The transaction created by `record`, when recorded. */
+  transaction_id: number | null;
+  account_id: number;
+  account_name: string;
+  currency_iso: string | null;
+  category_name: string | null;
+  payee_name: string | null;
+  /** Amount in the account currency. */
+  amount: number;
+  memo: string | null;
+  frequency: RecurrenceFrequency;
+  /** Whether the rule is paused (paused rules leave the schedule). */
+  paused: boolean;
+}
+
+/** The managed fields of an occurrence (move date / skip / restore). */
+export interface OccurrenceInput {
+  /** New due date (ISO `YYYY-MM-DD`); pending occurrences only. */
+  due_date?: string | null;
+  /** New status; only `pending` ⇄ `skipped` transitions apply. */
+  status?: OccurrenceStatus | null;
+}
+
+/** One line of a cash-flow projection (an occurrence or the aggregate). */
+export interface ProjectionItem {
+  /** ISO due date; `null` on the synthetic aggregate row. */
+  due_date: string | null;
+  /** The rule the occurrence belongs to; `null` on the aggregate. */
+  recurrence_id: number | null;
+  amount: number;
+}
+
+/** A cash-flow projection for one account and window (BIL-002).
+ * `closing = opening + Σ items` by construction. */
+export interface CashFlowProjection {
+  account_id: number;
+  account_name: string;
+  currency_iso: string | null;
+  /** Inclusive window start. */
+  from: string;
+  /** Inclusive window end. */
+  to: string;
+  /** Balance at `from` (transactions dated strictly before it). */
+  opening: number;
+  /** The scheduled flows, oldest first, then the aggregate row. */
+  items: ProjectionItem[];
+  closing: number;
+}
+
+/** Filters accepted by the occurrences endpoint. */
+export interface OccurrenceParams {
+  account?: number;
+  /** Inclusive start date, ISO `YYYY-MM-DD`. */
+  from?: string;
+  /** Inclusive end date, ISO `YYYY-MM-DD`. */
+  to?: string;
+}
+
+// -- Budgets (Task 011) ------------------------------------------------------
+
+/** One budget line (owned database): a planned amount per category. */
+export interface OwnedBudgetItem {
+  id: number;
+  /** `BGT_ITM.hbgtitm`; `null` = created inside XMoney. */
+  source_id: number | null;
+  budget_id: number;
+  category_id: number | null;
+  /** Never invented: `null` stays `null`. */
+  category_name: string | null;
+  /** Planned amount per month (currency units). */
+  monthly: number;
+  /** Planned one-off amount for the whole period. */
+  occasional: number;
+}
+
+/** The managed fields of a budget line (create = full body, update =
+ * replace; every id is an owned handle). */
+export interface BudgetItemInput {
+  budget_id: number;
+  category_id: number | null;
+  monthly: number;
+  occasional: number;
+}
+
+/** A budget with its lines (owned database, BUD-001). */
+export interface OwnedBudget {
+  id: number;
+  /** `BGT.hbgt`; `null` = created inside XMoney. */
+  source_id: number | null;
+  /** `null` when the source name is uninterpretable (control chars). */
+  name: string | null;
+  /** ISO period start (inclusive), when set. */
+  start_date: string | null;
+  /** ISO period end (inclusive), when set. */
+  end_date: string | null;
+  items: OwnedBudgetItem[];
+}
+
+/** The managed fields of a budget (create = full body, update =
+ * replace; the lines are their own endpoints). */
+export interface BudgetInput {
+  name: string | null;
+  start_date: string | null;
+  end_date: string | null;
+}
+
+/** One line inside a variance report. Money's sign convention: actuals
+ * are raw ledger sums (expenses negative), so
+ * `variance = actual + planned` — positive means within budget. */
+export interface BudgetVarianceItem {
+  item_id: number;
+  category_id: number | null;
+  category_name: string | null;
+  /** Calendar months the period touches; `null` without a period. */
+  months: number | null;
+  planned: number | null;
+  actual: number | null;
+  variance: number | null;
+}
+
+/** The plan-vs-actual report of one budget (BUD-001). */
+export interface BudgetVariance {
+  budget_id: number;
+  start_date: string | null;
+  end_date: string | null;
+  months: number | null;
+  items: BudgetVarianceItem[];
+  planned_total: number | null;
+  actual_total: number | null;
+  variance_total: number | null;
+}
+
+// -- Investments & portfolios (Task 012) --------------------------------------
+
+/** Freshness of the quote backing a valuation (T06/T10). */
+export type QuoteStatus = 'fresh' | 'stale' | 'missing';
+
+/** A security from the owned registry: the currency ISO resolved,
+ * Money's watchlist flag and the bond fields. */
+export interface OwnedSecurity {
+  id: number;
+  /** `SEC.hsec`; `null` = created inside XMoney. */
+  source_id: number | null;
+  name: string;
+  /** Ticker/symbol, when set. */
+  symbol: string | null;
+  /** Quotation currency ISO, when resolvable. */
+  currency_iso: string | null;
+  /** Country handle, when set. */
+  country: number | null;
+  /** Money's watchlist flag (`SEC.fWatch`). */
+  watchlist: boolean;
+  /** Bond maturity (ISO date), when set. */
+  maturity_date: string | null;
+  /** Coupon rate (percent), when set. */
+  coupon_rate: number | null;
+}
+
+/** One position: a quantity of a security, optionally tied to an
+ * account (the source's rows 2/4 carry none — `null` stays `null`). */
+export interface OwnedPosition {
+  id: number;
+  /** `SOQ.hsoq`; `null` = created inside XMoney. */
+  source_id: number | null;
+  security_id: number;
+  security_name: string;
+  security_symbol: string | null;
+  /** The security's quotation currency ISO. */
+  currency_iso: string | null;
+  account_id: number | null;
+  account_name: string | null;
+  /** The account's currency ISO. */
+  account_currency_iso: string | null;
+  /** Shares/units held (never minor units — a REAL quantity). */
+  quantity: number;
+}
+
+/** The managed fields of a position (create = full body, update =
+ * replace; every id is an owned handle). */
+export interface PositionInput {
+  security_id: number;
+  account_id: number | null;
+  quantity: number;
+}
+
+/** The last-valid quote of a security on a valuation date (never a
+ * future price — T05). */
+export interface SecurityQuote {
+  /** Currency units (the security's currency). */
+  price: number;
+  /** ISO observation date. */
+  date: string;
+  /** `SP.src` provider id, when the observation came from the source. */
+  source: number | null;
+}
+
+/** One valued position inside the portfolio (VAL-001): a missing
+ * quote yields `null` value/cost/gain/converted — never a zero. */
+export interface PortfolioItem {
+  position_id: number;
+  security_id: number;
+  security_name: string;
+  symbol: string | null;
+  quantity: number;
+  quote_status: QuoteStatus;
+  quote: SecurityQuote | null;
+  /** Quantity × quote price, in the security's currency. */
+  value: number | null;
+  /** Allocated acquisition cost (buys − sells, by quantity). */
+  cost: number | null;
+  /** value − cost; `null` while either side is missing. */
+  gain: number | null;
+  /** Value converted into the account currency (FX applied). */
+  converted_value: number | null;
+  /** True when a value existed but no FX rate could convert it. */
+  fx_missing: boolean;
+}
+
+/** One account group of the portfolio: contiguous by construction,
+ * subtotals sum the convertible items (best-effort). */
+export interface PortfolioGroup {
+  account_id: number | null;
+  account_name: string | null;
+  /** The account's currency ISO. */
+  currency_iso: string | null;
+  items: PortfolioItem[];
+  subtotal: number | null;
+}
+
+/** The as-of portfolio valuation: groups per account, the total and
+ * the completeness flag (false while any position lacks a value). */
+export interface PortfolioValuation {
+  as_of: string;
+  groups: PortfolioGroup[];
+  total: number | null;
+  complete: boolean;
+}
+
+/** One price observation: a source quote or a manual entry (PRC-001;
+ * `source_id === null` marks the manual ones). */
+export interface OwnedPriceObservation {
+  id: number;
+  /** `SP.hsp`; `null` = manual entry. */
+  source_id: number | null;
+  security_id: number;
+  security_name: string;
+  symbol: string | null;
+  /** ISO observation date. */
+  date: string;
+  /** Currency units (the security's currency). */
+  price: number;
+  /** `SP.src` provider id, when carried. */
+  source: number | null;
+}
+
+/** The managed fields of a manual price entry. */
+export interface PriceObservationInput {
+  security_id: number;
+  /** ISO date (required). */
+  date: string;
+  /** Currency units, non-negative. */
+  price: number;
+}
+
+/** One investment transaction (INV-001): a ledger transaction that
+ * moved a security, with its `TRN_INV` details. Amount/currency are
+ * the account ledger's own. */
+export interface OwnedInvestmentTransaction {
+  transaction_id: number;
+  /** `TRN.htrn`; `null` = created inside XMoney. */
+  source_id: number | null;
+  date: string | null;
+  memo: string | null;
+  /** The ledger amount (currency units). */
+  amount: number;
+  currency_iso: string | null;
+  /** `TRN_INV.dPrice` (currency units). */
+  price: number;
+  /** `TRN_INV.qty`. */
+  quantity: number;
+  /** `TRN_INV.amtCmn`, when set. */
+  commission: number | null;
+  /** `TRN_INV.lott`, when set. */
+  lot: number | null;
+}
+
+/** One owned-database backup (Task 014 — ADR-025): a timestamped
+ * snapshot file of the writable database, kept under the retention
+ * count (`XMONEY_BACKUP_KEEP`). Mirrors the Rust `BackupInfo`. */
+export interface BackupInfo {
+  /** File name — also the restore identifier
+   * (`xmoney-YYYYMMDD-HHMMSS.sqlite`). */
+  name: string;
+  /** Size of the backup file in bytes. */
+  size_bytes: number;
+  /** RFC 3339 UTC timestamp decoded from the file name. */
+  created_at: string;
+}

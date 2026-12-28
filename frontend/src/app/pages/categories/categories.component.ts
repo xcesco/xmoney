@@ -1,0 +1,369 @@
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  computed,
+  inject,
+  signal,
+} from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { MatDialog } from '@angular/material/dialog';
+import { MatSnackBar } from '@angular/material/snack-bar';
+import { HttpErrorResponse } from '@angular/common/http';
+import { MatButton, MatIconButton } from '@angular/material/button';
+import { MatCard, MatCardContent } from '@angular/material/card';
+import { MatCheckbox } from '@angular/material/checkbox';
+import { MatError, MatFormField, MatLabel } from '@angular/material/form-field';
+import { MatInput } from '@angular/material/input';
+import { MatProgressSpinner } from '@angular/material/progress-spinner';
+import { MatTooltip } from '@angular/material/tooltip';
+import { forkJoin } from 'rxjs';
+
+import { ApiService } from '../../core/api.service';
+import { TranslationKey } from '../../core/i18n';
+import { OwnedCategory, OwnedPayee, SicMapping } from '../../core/models';
+import { SettingsService } from '../../core/settings.service';
+import { UiPreferencesService } from '../../core/ui-preferences.service';
+import { ConfirmService } from '../../ui/confirm.service';
+import { XMoneyIconComponent } from '../../ui/xmoney-icon.component';
+import { BadgeComponent } from '../../ui/badge.component';
+import { EmptyStateComponent } from '../../ui/empty-state.component';
+import {
+  CategoryDialogComponent,
+  CategoryDialogData,
+  CategoryDialogResult,
+} from './category-dialog.component';
+import {
+  PayeeDialogComponent,
+  PayeeDialogData,
+  PayeeDialogResult,
+} from './payee-dialog.component';
+
+/** A node of the category tree (pure view model — tested directly). */
+export interface CategoryNode {
+  category: OwnedCategory;
+  children: CategoryNode[];
+}
+
+/** One visible table row of the category tree. */
+export interface CategoryRow {
+  category: OwnedCategory;
+  /** 0 = top level; children are indented by this depth. */
+  depth: number;
+  /** Direct children — drives the chevron and the child badge. */
+  childCount: number;
+}
+
+/**
+ * Builds the category tree from the flat API list. A row whose
+ * `parent_id` points at a category outside the list becomes a root
+ * (defensive: the API never returns one, but the tree must not lose it).
+ */
+export function buildCategoryTree(
+  categories: readonly OwnedCategory[],
+): CategoryNode[] {
+  const byId = new Map(categories.map((c) => [c.id, c]));
+  const childrenOf = new Map<number, OwnedCategory[]>();
+  const roots: OwnedCategory[] = [];
+  for (const c of categories) {
+    if (c.parent_id !== null && byId.has(c.parent_id)) {
+      const list = childrenOf.get(c.parent_id) ?? [];
+      list.push(c);
+      childrenOf.set(c.parent_id, list);
+    } else {
+      roots.push(c);
+    }
+  }
+  const build = (category: OwnedCategory): CategoryNode => ({
+    category,
+    children: (childrenOf.get(category.id) ?? []).map(build),
+  });
+  return roots.map(build);
+}
+
+/**
+ * Depth-first flattening: a node's children appear only while its id
+ * is in `expanded` (roots are always visible). The API orders by
+ * name, so sibling order is preserved as-is.
+ */
+export function flattenCategoryTree(
+  nodes: readonly CategoryNode[],
+  expanded: ReadonlySet<number>,
+): CategoryRow[] {
+  const rows: CategoryRow[] = [];
+  const walk = (node: CategoryNode, depth: number): void => {
+    rows.push({
+      category: node.category,
+      depth,
+      childCount: node.children.length,
+    });
+    if (!expanded.has(node.category.id)) return;
+    for (const child of node.children) walk(child, depth + 1);
+  };
+  for (const node of nodes) walk(node, 0);
+  return rows;
+}
+
+/** Every id that has at least one child (the expand/collapse-all set). */
+export function expandableIds(nodes: readonly CategoryNode[]): number[] {
+  const ids: number[] = [];
+  const walk = (node: CategoryNode): void => {
+    if (node.children.length > 0) ids.push(node.category.id);
+    for (const child of node.children) walk(child);
+  };
+  for (const node of nodes) walk(node);
+  return ids;
+}
+
+/**
+ * Categories & payees page (Task 008): the owned category hierarchy
+ * (expand/collapse tree, tax flag, provenance badges), the payee list
+ * (with the persisted show-hidden filter, ADR-017) and the read-only
+ * SIC mapping table. Deletes go through the generic confirmation
+ * dialog (D11) and surface the backend's `in_use` conflict (409) when
+ * the row is still referenced.
+ */
+@Component({
+  selector: 'app-categories',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [
+    BadgeComponent,
+    EmptyStateComponent,
+    MatButton,
+    MatCard,
+    MatCardContent,
+    MatCheckbox,
+    MatFormField,
+    MatIconButton,
+    MatInput,
+    MatLabel,
+    MatProgressSpinner,
+    MatTooltip,
+    XMoneyIconComponent,
+  ],
+  templateUrl: './categories.component.html',
+  styleUrl: './categories.component.scss',
+})
+export class CategoriesComponent {
+  protected readonly settings = inject(SettingsService);
+  private readonly dialog = inject(MatDialog);
+  private readonly snackbar = inject(MatSnackBar);
+  private readonly confirmService = inject(ConfirmService);
+  private readonly api = inject(ApiService);
+  // Captured once: `load()` also runs from subscribe callbacks, where no
+  // injection context exists (NG0203 with the bare `takeUntilDestroyed()`).
+  private readonly destroyRef = inject(DestroyRef);
+
+  protected readonly categories = signal<OwnedCategory[]>([]);
+  protected readonly payees = signal<OwnedPayee[]>([]);
+  protected readonly sicMappings = signal<SicMapping[]>([]);
+  protected readonly loading = signal(true);
+  protected readonly errorMessage = signal<string | null>(null);
+  protected readonly search = signal('');
+
+  /** Ids of the expanded parent nodes (ephemeral — not persisted). */
+  protected readonly expanded = signal<ReadonlySet<number>>(new Set());
+
+  /** Persisted across sessions (ADR-017); the search box stays ephemeral. */
+  protected readonly showHiddenPayees = inject(UiPreferencesService).persistedSignal<boolean>(
+    'categories.showHiddenPayees',
+    false,
+  );
+
+  /** The tree, rebuilt whenever the category list changes. */
+  protected readonly tree = computed(() => buildCategoryTree(this.categories()));
+
+  /** Rows of the tree when no filter is active. */
+  protected readonly treeRows = computed(() =>
+    flattenCategoryTree(this.tree(), this.expanded()),
+  );
+
+  /** Flat search results: every category whose name matches. */
+  protected readonly searchRows = computed<CategoryRow[]>(() => {
+    const needle = this.search().trim().toLowerCase();
+    return this.categories()
+      .filter((category) => category.name.toLowerCase().includes(needle))
+      .map((category) => ({
+        category,
+        depth: 0,
+        childCount: this.categories().filter((c) => c.parent_id === category.id).length,
+      }));
+  });
+
+  /** Which list to render: tree when unfiltered, flat results otherwise. */
+  protected readonly rows = computed(() =>
+    this.search().trim().length === 0 ? this.treeRows() : this.searchRows(),
+  );
+
+  /** Payees: search filter + the persisted show-hidden toggle. */
+  protected readonly visiblePayees = computed(() => {
+    const needle = this.search().trim().toLowerCase();
+    return this.payees().filter((payee) => {
+      if (this.showHiddenPayees() === false && payee.hidden) return false;
+      if (needle.length === 0) return true;
+      return payee.name.toLowerCase().includes(needle);
+    });
+  });
+
+  constructor() {
+    this.load();
+  }
+
+  load(): void {
+    this.loading.set(true);
+    this.errorMessage.set(null);
+    forkJoin({
+      categories: this.api.ownedCategories(),
+      payees: this.api.ownedPayees(),
+      sicMappings: this.api.ownedSicMappings(),
+    })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ categories, payees, sicMappings }) => {
+          this.categories.set(categories);
+          this.payees.set(payees);
+          this.sicMappings.set(sicMappings);
+          this.loading.set(false);
+        },
+        error: (err: unknown) => {
+          this.errorMessage.set(err instanceof Error ? err.message : String(err));
+          this.loading.set(false);
+        },
+      });
+  }
+
+  /** The ids that could be expanded (any node with children). */
+  protected expandable(): number[] {
+    return expandableIds(this.tree());
+  }
+
+  protected toggle(id: number): void {
+    const next = new Set(this.expanded());
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    this.expanded.set(next);
+  }
+
+  protected expandAll(): void {
+    this.expanded.set(new Set(this.expandable()));
+  }
+
+  protected collapseAll(): void {
+    this.expanded.set(new Set());
+  }
+
+  /** Opens the create/edit dialog; the result drives create-or-update. */
+  protected openCategoryDialog(category: OwnedCategory | null): void {
+    const data: CategoryDialogData = { category, categories: this.categories() };
+    const ref = this.dialog.open(CategoryDialogComponent, {
+      width: 'min(480px, 92vw)',
+      data,
+    });
+    ref
+      .afterClosed()
+      .subscribe((result: CategoryDialogResult | undefined) => {
+        if (!result) return;
+        const doneKey: TranslationKey = category ? 'categories.updated' : 'categories.created';
+        const request = category
+          ? this.api.updateOwnedCategory(category.id, result.input)
+          : this.api.createOwnedCategory(result.input);
+        request.subscribe({
+          next: () => {
+            this.notify(this.settings.t(doneKey));
+            this.load();
+          },
+          error: () => this.notify(this.settings.t('categories.actionFailed')),
+        });
+      });
+  }
+
+  /** Deletes a category (D11 confirmation; 409 = still in use). */
+  protected deleteCategory(category: OwnedCategory): void {
+    this.confirmService
+      .confirm({
+        title: this.settings.t('categories.deleteConfirm.title'),
+        message: this.settings.t('categories.deleteConfirm.message', { name: category.name }),
+        icon: 'delete',
+        tone: 'warning',
+        confirmLabel: this.settings.t('categories.delete'),
+      })
+      .subscribe((confirmed) => {
+        if (!confirmed) return;
+        this.api.deleteOwnedCategory(category.id).subscribe({
+          next: () => {
+            this.notify(this.settings.t('categories.deleted'));
+            this.load();
+          },
+          error: (err: unknown) =>
+            this.notify(
+              err instanceof HttpErrorResponse && err.status === 409
+                ? this.settings.t('categories.inUse')
+                : this.settings.t('categories.actionFailed'),
+            ),
+        });
+      });
+  }
+
+  /** Opens the payee create/edit dialog. */
+  protected openPayeeDialog(payee: OwnedPayee | null): void {
+    const data: PayeeDialogData = { payee };
+    const ref = this.dialog.open(PayeeDialogComponent, {
+      width: 'min(420px, 92vw)',
+      data,
+    });
+    ref
+      .afterClosed()
+      .subscribe((result: PayeeDialogResult | undefined) => {
+        if (!result) return;
+        const doneKey: TranslationKey = payee
+          ? 'categories.payees.updated'
+          : 'categories.payees.created';
+        const request = payee
+          ? this.api.updateOwnedPayee(payee.id, result.input)
+          : this.api.createOwnedPayee(result.input);
+        request.subscribe({
+          next: () => {
+            this.notify(this.settings.t(doneKey));
+            this.load();
+          },
+          error: () => this.notify(this.settings.t('categories.payees.actionFailed')),
+        });
+      });
+  }
+
+  /** Deletes a payee (D11 confirmation; 409 = used by transactions). */
+  protected deletePayee(payee: OwnedPayee): void {
+    this.confirmService
+      .confirm({
+        title: this.settings.t('categories.payees.deleteConfirm.title'),
+        message: this.settings.t('categories.payees.deleteConfirm.message', {
+          name: payee.name,
+        }),
+        icon: 'delete',
+        tone: 'warning',
+        confirmLabel: this.settings.t('categories.payees.delete'),
+      })
+      .subscribe((confirmed) => {
+        if (!confirmed) return;
+        this.api.deleteOwnedPayee(payee.id).subscribe({
+          next: () => {
+            this.notify(this.settings.t('categories.payees.deleted'));
+            this.load();
+          },
+          error: (err: unknown) =>
+            this.notify(
+              err instanceof HttpErrorResponse && err.status === 409
+                ? this.settings.t('categories.payees.inUse')
+                : this.settings.t('categories.payees.actionFailed'),
+            ),
+        });
+      });
+  }
+
+  private notify(message: string): void {
+    this.snackbar.open(message, this.settings.t('common.ok'), {
+      duration: 4000,
+      panelClass: 'xm-snackbar',
+    });
+  }
+}

@@ -1,0 +1,817 @@
+# CLAUDE.md — Claude Code session notes
+
+Read [AGENTS.md](AGENTS.md) first: it holds the project rules, the
+Docker-only commands and the conventions. This file only adds the
+machine/session specifics learned while building Tasks 001–003.
+
+## This machine (Jetson)
+
+- aarch64, Ubuntu Noble, 14 cores. **No** local `cargo`, `node`, `npm`,
+  `sqlite3` CLI — everything runs in Docker.
+- `python3` is 3.12 (stdlib only, no pip packages); run helper scripts with
+  `python3 -I` and keep scratch scripts in `/tmp`.
+- Docker images used: `rust:1-bookworm` (rustc 1.100.1),
+  `node:22-bookworm-slim` (v22.24.0), `nginxinc/nginx-unprivileged:stable`
+  (nginx 1.30.6), Playwright e2e image built from `docker/tests/Dockerfile`.
+- Cargo cache volume `xmone-cargo-cache` keeps rebuilds fast; mount the repo
+  at `/src` and run from `/src/backend` so integration tests find
+  `tests/fixtures/money_test.sqlite` by ancestor walk.
+
+## Frontend pitfalls (all hit once, all fixed)
+
+- Angular Material 21 has **no** `$blue-pink-palette`; available palettes
+  include azure/blue/violet/… — `styles.scss` uses `mat.$azure-palette` +
+  `mat.$blue-palette`.
+- `provideAnimationsAsync` needs the explicit `@angular/animations`
+  dependency.
+- `takeUntilDestroyed` lives in `@angular/core/rxjs-interop`, not `rxjs`.
+- vitest 4 + `@angular/build:unit-test`: use `TestBed.flushEffects()` for
+  signal effects; with `forkJoin`, grab **both** request handles before
+  flushing (a cancelled sibling can never be flushed); trim interpolated
+  text before comparing.
+- npm 10.9.9 arborist bug (`Cannot read properties of null (reading
+  'edgesOut')`) on vitest 4 → `npm install -g npm@11` inside the container,
+  `rm -rf node_modules package-lock.json && npm install`, then
+  `docker run --rm -v "$PWD:/w" node:22-bookworm-slim chown -R 1000:1000
+  /w/frontend` (and `/w/tests/e2e`).
+
+## Docker/compose pitfalls
+
+- The frontend image has `curl` but **no `wget`** — healthchecks use curl.
+- Compose service DNS names are `xmoney-backend` / `xmoney-frontend` (the
+  `xmone-…` spelling in old notes/docs is a typo that caused a 502).
+- nginx resolves the backend via Docker DNS (`resolver 127.0.0.11`) at
+  request time, so it starts even if the backend is booting.
+- Backend healthcheck: `curl -fsS http://127.0.0.1:8080/api/v1/health`;
+  frontend: `curl -fsS http://127.0.0.1:8080/`.
+- The e2e image **COPYs `tests/e2e/`**: after changing the spec run
+  `docker compose --profile e2e build xmoney-e2e` — `run` alone silently
+  reuses the stale image (hit once: a new test "disappeared").
+- `scripts/smoke.sh` sources `.env` and probes `${XMONEY_BIND:-127.0.0.1}`;
+  probing loopback while `.env` binds `192.168.1.65` fails every check.
+
+## Backend pitfalls (Task 002)
+
+- utoipa 6: `paths(fn)` derives a `__path_<fn>` struct from the last path
+  segment — `openapi.rs` must import `__path_domain_*` **and** list the
+  bare `domain_*` names in `paths(...)`.
+- rusqlite 0.44: `row.get_ref(i)` returns `ValueRef`, not `Value`; use
+  owned `row.get::<_, Value>(i)` for blob/text inspection (as
+  `records.rs` does).
+- Amount scale: the Jackcess export already divided by 10,000 —
+  `data/money.sqlite` stores **currency-unit reals**. `Amount`
+  (`xmoney-core/src/domain.rs`) re-encodes ×10000 minor units with a
+  single rounding step and serialises as currency-unit `f64`. Docs that
+  said "stored ×10000" were corrected in Task 002.
+- `frontend/src/app/core/models.ts` mirrors the Rust domain models by
+  hand — keep them in sync (vitest + e2e pin the shapes).
+
+## Backend pitfalls (Task 003 — owned database)
+
+- A fresh **named volume inherits the ownership of the image's directory**:
+  `/owned` is pre-created and `chown 10001:10001`-ed in
+  `docker/backend/Dockerfile` (runtime user `xmoney`), so the backend can
+  create `xmoney.sqlite` without sudo (the Jetson has none).
+- `include_str!` paths are relative to the **source file**, not the crate
+  root: `xmoney-persistence/src/owned.rs` uses
+  `include_str!("migrations/0001_init.sql")`.
+- rusqlite `conn.transaction()` needs `&mut Connection` — `OwnedDatabase`
+  holds only the path and opens connections itself.
+- `PRAGMA foreign_keys` (like `query_only`) is **per connection**: set it
+  in `OwnedDatabase::connect()`, not once at open.
+- The api integration tests share one owned DB: open it once via
+  `OnceLock` (tests run in parallel threads and would race on migration).
+- `docker compose down -v` **wipes** the `xmoney-owned` volume; migrations
+  re-run automatically at the next `up` (that is the point — but data in
+  it is disposable until the Task 004 ETL writes real content).
+
+## Database facts (verified 2026-12-25)
+
+- `data/money.sqlite` SHA-256:
+  `ec0e54ce58ccea4f5579e759b4408dac9624dcfde707b2b104cb202f4ee167c9`.
+- 60 tables / 6 views / 11 indexes / 0 triggers / 19,954 rows / 973 columns
+  / **0 declared FKs**; engine reports SQLite 3.55.0 (rusqlite bundled).
+- Relationships: 79 (74 verified, 5 hypothesized self-references) via
+  `GET /api/v1/database/relationships`.
+- `PRAGMA query_only` must be set explicitly per connection —
+  `SQLITE_OPEN_READ_ONLY` alone does not enable it.
+- `TRN_XFER` is pair-clean: 726 rows / 726 distinct pairs / 0 mirrored
+  duplicates / 0 orphan legs → transfer queries can `INNER JOIN` with no
+  de-dup pass. `BGT.szFull` holds only control chars `'\x01\x02\x03'`
+  (→ `None` in the domain). `TRN.lHcrncUser`/`amtUser` are never null;
+  exactly 5 rows are foreign-currency entries; exactly 1 `TRN` row has
+  `dt IS NULL`.
+
+## Backend pitfalls (Task 004 — ETL)
+
+- Package names are `xmoney-*` but the cargo **cache volume** is
+  `xmone-cargo-cache` (historic spelling) — `cargo test -p
+  xmone-persistence` fails; it is `xmoney-persistence`.
+- `transfers.source_id` = `TRN_XFER.htrnFrom` (the pair table's PK);
+  the source SELECT has only 2 columns (`htrnFrom`, `htrnLink`) —
+  destructure 2, not 3.
+- Categories migrate in **two passes** (upsert with `parent_id = NULL`,
+  then resolve `parent_id` through a `source_id` subquery) because
+  handle order is not guaranteed; a single pass with a forward FK
+  subquery would silently NULL out children whose parent comes later.
+- The api integration tests share **one** owned DB via `OnceLock` and
+  `owned_info_endpoint` asserts it has 0 transaction rows → the ETL API
+  test builds the router with a **dedicated** owned database
+  (`test_app_with(owned)` in `xmoney-api/tests/api.rs`).
+- The fixture's `BGT_ITM` has an `szFull` name column at position 4 —
+  always select **named** columns (the real table has 21 columns).
+- rusqlite `query_map` results need the `r(...)`/`map_err` wrapper like
+  `prepare` does — `?` alone does not convert `rusqlite::Error`.
+
+## Backend pitfalls (Task 006 — accounts write path)
+
+- **Currency identity is the source handle** (`CRNC.hcrnc`) end-to-end:
+  `AccountInput.currency_id` is the handle, resolved to the owned
+  `currencies.id` on write via `(SELECT id … WHERE source_id = ?)` and
+  exposed back as `c.source_id` in the read model. Passing an owned-table
+  id (autoincrement) is the classic mistake — it fails the handle lookup
+  and 400s.
+- The api tests build owned DBs at `process::id()` paths — two tests with
+  the same path race ("disk I/O error"); `fresh_app(tag)` takes a tag.
+- Migration 0002 **rebuilds** `accounts` (create-copy-drop-rename); the
+  `transactions` FK re-resolves by name. The CHECK constraints survive
+  (pinned by a raw-connection insert of an invalid kind).
+- ETL re-run policy (ADR-016): source fields re-sync,
+  `closed = MAX(closed, excluded.closed)` (monotonic), user-created rows
+  (`source_id IS NULL`) untouched; the reconcile balance query needs
+  `WHERE a.source_id IS NOT NULL` or it hits "Invalid column type Null
+  at index 0, name: source_id".
+- The fixture is **generated** (`scripts/make_test_db.py`): adding
+  `FI`/`at`/`hfi`/account 4 meant editing the script and regenerating,
+  not touching the sqlite; then every row-count assertion moved
+  (etl EXPECTED_ROWS/checks, persistence, api counts).
+- Trait methods (`accounts()`, `create_account`, …) need
+  `use xmoney_core::OwnedAccess;` in test files (E0599 otherwise).
+
+## Frontend pitfalls (Task 006 — accounts page)
+
+- Typed i18n: `'accounts.kind.' + k` in a template is a **compile
+  error** (TS2345 — concatenation leaves the literal union); route
+  through a `kindLabel(kind)` method with `as TranslationKey`. Same
+  for `String(...)` (TS2339 — not a template global): use
+  `group.count.toString()`.
+- vitest: `fixture.nativeElement` is `any` — cast
+  `as HTMLElement` first or `querySelector<T>()` fails TS2347; after
+  `markAsTouched` from a click, call `fixture.detectChanges()` before
+  asserting the error renders.
+- `MatDialog`/`MatSnackBar` are root-injectable — the accounts spec
+  needs no module imports; the dialog spec provides `MAT_DIALOG_DATA`
+  and a `MatDialogRef` fake instead of opening through the overlay.
+- The e2e accounts test waits the snackbar out (`toBeHidden`,
+  8 s timeout) before clicking row actions — the container intercepts.
+- `takeUntilDestroyed()` with **no argument** needs an injection
+  context: `load()` re-invoked from a subscribe callback (post-create
+  reload) threw NG0203 in the browser only — vitest/e2e happy path
+  passed. Inject `DestroyRef` once and pass it.
+- Migration 0002 on a **populated** volume: with `foreign_keys = ON`
+  the rebuild's implicit `DELETE FROM accounts` failed (live backend
+  crash-looped). `migrate()` now toggles the pragma around each
+  migration; pinned by `migration_rebuild_survives_a_populated_v1_database`.
+
+## Frontend pitfalls (UI preferences — ADR-017)
+
+- A **component-scoped `effect()`** (created in a lazy route
+  component's field initialiser) **never flushed in the browser** under
+  zoneless change detection: the write-back never reached
+  `localStorage` (the e2e reload test caught it; vitest stayed green
+  because `TestBed.flushEffects()` forces the flush).
+  `UiPreferencesService.persistedSignal()` therefore anchors the effect
+  to the **service's own** `EnvironmentInjector` via
+  `runInContext` — copy that pattern, never a bare `effect()` in a
+  component, when persistence matters.
+- The e2e stack serves the **frontend image**: after editing anything
+  under `frontend/` run `docker compose up -d --build xmoney-frontend`
+  — rebuilding only `xmoney-e2e` (which COPYs `tests/e2e/`) silently
+  tests the stale bundle. Same trap twice in one session.
+- Signal → template updates are synchronous with the event, but
+  write-back effects and list re-renders lag a frame: e2e must poll
+  (`expect.poll(...)`) the storage/row count, never read them
+  immediately after a click.
+- `UiStorage` port + `UI_STORAGE` token (default `LocalUiStorage`):
+  desktop-readiness is a provider swap. Legacy keys
+  (`xmoney.language`/`xmoney.theme`/`xmoney.sidebar`) and the sidebar
+  `'1'`/`'0'` encoding are deliberately preserved.
+- **`routerLinkActive` goes stale under zoneless change detection**
+  after a programmatic `router.navigate()` (the accounts→transactions
+  deep link: fresh loads and sidebar clicks highlighted, the deep
+  link left the sidebar with no active item). The shell highlights via
+  a signal instead — `App.activeSegment`, written by the existing
+  `NavigationEnd` subscription, bound as `[class.active]` in the
+  template. Same family as the component-`effect()` trap above.
+- **it-IT does not group 4-digit integers** (`7392,68 €` vs
+  `7.392,68 €` — CLDR pattern; `minimumGroupingDigits` does not help).
+  `AmountComponent`/`DeltaComponent` pass `useGrouping: true` (the
+  `'always'` enum is not in the TS lib target — a TS2769 overload
+  error — but the boolean groups in V8/Node too).
+- **Thousands separator is the apostrophe** (user decision, Swiss
+  style): `ui/format.ts` → `regroup(formatted, locale)` swaps the
+  locale's grouping char (`.` it-IT / `,` en-GB) for `'` **after**
+  formatting. Do not switch to `it-CH` for it: it also flips the
+  decimal to `.`. it-IT separates € with a narrow no-break space: pin
+  grouped digits with `toContain("7'392,68")`, never a literal with
+  the space.
+
+## Frontend pitfalls (confirmation dialog — D11)
+
+- In vitest/happy-dom a **closed `MatDialog` stays in the DOM** (the
+  overlay exit animation never completes): assert its removal with
+  `await vi.waitFor(() => expect(document.querySelector(...)).toBeNull())`
+  and mark the test `async`.
+- Dialog flows through `HttpTestingController`: the confirm-accept
+  click only *schedules* the API call (afterClosed → subscribe), so
+  wrap `http.expectOne(...).flush(...)` in `vi.waitFor` too.
+- The confirm dialog's labels default to `common.confirm`/`common.cancel`
+  (component injects `SettingsService`); per-call overrides go through
+  `ConfirmDialogData.confirmLabel/cancelLabel`. The generic dialog
+  lives in the UI kit (`ui/confirm-dialog.component.ts` +
+  `ui/confirm.service.ts`) — pages never build their own confirm.
+
+## Frontend pitfalls (Task 005 — shell & design system)
+
+- `MatSidenav` has **no width input**: the rail width is the
+  `--mat-sidenav-container-width` custom property on the container
+  (inherits into `.mat-drawer`), swapped by the `.is-collapsed` class;
+  and `updateContentMargins()` only fires on drawer toggle/mode
+  change → the shell nudges it from an effect on the width signals
+  (inside a microtask, once the DOM has the new width).
+- Desktop "collapse" keeps the drawer **open** at 72 px (icons-only
+  rail); binding `opened` to `!collapsed` closed the whole drawer —
+  caught by the first screenshot batch, now pinned by an e2e
+  width assertion.
+- `mat-radio-button` host has a dead zone between circle and label →
+  e2e clicks `.locator('input')`.
+- Material typography tokens name `Roboto` with **no fallback** and
+  the nginx image ships none → serif text. Self-host the faces in
+  `frontend/public/fonts/` (Roboto variable 400–700 + Material
+  Symbols) with `@font-face` + a `preload` in `index.html`.
+- `angular.json` initial budget is **600 kB warn / 1 MB error** (the
+  shell + Material exceed the old 500 kB warn line); the component
+  -style budget measures **compiled CSS**, so moving rules into
+  `styles.scss` fixes it — comment trimming does not.
+- Screenshots for `docs/ui-ux/`: `tests/e2e/capture.mjs`, run via
+  `docker compose --profile e2e run --rm -v
+  "$PWD/docs/ui-ux/screenshots:/out" xmoney-e2e node capture.mjs`
+  (the e2e image COPYs `tests/e2e/` — rebuild it after editing the
+  capture script or the spec).
+- The top bar's global-search provision is **gone** (phone
+  feedback: a dead text box, then its icon toggle — removed
+  outright). The shell keeps only nav, crumbs, theme and settings;
+  `shell.search*` i18n keys were deleted with it.
+
+## Frontend pitfalls (Task 007 — transactions register)
+
+- Angular Material 21 has **no `MatMenuDivider` export**: a menu
+  divider is `MatDivider` from `@angular/material/divider` rendered as
+  `<mat-divider />` **inside** `<mat-menu>` (its styles target
+  `.mat-mdc-menu-panel .mat-divider`).
+- happy-dom does **not** fire implicit form submission on a submit
+  button click: a dialog add-button must be
+  `type="button" (click)="add()"`, never `(ngSubmit)` — vitest stayed
+  green while the browser would not have posted.
+- After a page reload/re-render, captured button element refs go
+  **stale** (pagination test): re-query through closures
+  (`const prev = () => …`), never hold the `MatIcon` element.
+- Typed i18n again: `'transactions.status.' + status` is a compile
+  error — route through `statusLabel(status)` with
+  `as TranslationKey`; same trap as the accounts page.
+- ETL re-run policy (ADR-018): the transaction upsert's conflict
+  clause **never touches `status`** — the DEFAULT `'uncleared'` seeds
+  inserts and user markings survive re-runs.
+- The register's ordering is pinned in SQL:
+  `(t.date IS NULL), t.date DESC, t.id DESC` — the single NULL-date
+  row sorts last; the 2028-dated giroconto rows are **not** TRN_XFER
+  pairs (their `transfer` null is correct, verified against the real
+  DB).
+
+## Frontend pitfalls (register responsiveness — follow-up)
+
+- CDK 21's `cdkDropListOrientation` is an **input alias on
+  `CdkDropList`**, not a separate directive: importing
+  `CdkDropListOrientation` into the component `imports` array is
+  NG1010 ("imports must be an array…") — the template attribute
+  `cdkDropListOrientation="horizontal"` alone is correct.
+- Playwright's `locator.dragTo()` is a **single mouse jump** and CDK
+  never crosses its drag threshold: the e2e column-reorder test
+  drives `page.mouse.move/down/move(steps)/up` manually instead.
+- Narrow viewports: the register table needs a scroll wrapper
+  (`.table-scroll` + table `min-width: 760px`) — without it the
+  columns squash and dates wrap one character per line on a phone.
+- Column order persists via
+  `persistedSignal<RegisterColumn[]>('transactions.columns', …,
+  { validate: isColumnOrder })`; the validator requires **all six**
+  canonical columns (length + membership ⇒ permutation), so a
+  hand-built "permutation" with a duplicate and a missing column
+  fails — build it with `reorderColumns(...)` in tests.
+- The register toolbar has **no «Filtri» label and no search
+  toggle**: the memo search is a plain always-visible filter and
+  the toolbar's buttons (column reset / clear) live in
+  `.toolbar__actions` (`flex-basis: 100%` — their own row, pinned
+  by an e2e bounding-box probe). An earlier hide-while-unused
+  toggle for the memo box was removed on user request.
+- Full-width toolbar filter = `flex: 1 1 100%` on the
+  `mat-form-field` **plus** `width: 100%` on `.mat-mdc-form-field-flex`
+  / `.mat-mdc-text-field-wrapper` — the host alone leaves the MDC
+  wrapper at content width.
+- The memo sub-line's gutter cell needs `td.memo-row__gutter`
+  (two classes) to override `.memo-row td`'s padding: a bare
+  `.memo-row__gutter` loses on specificity.
+
+## Frontend pitfalls (Task 015 — institution icons)
+
+- `[style.--custom-prop]` bindings work, but build the `url('…')`
+  **string in a TS computed** (`maskUrl`): nested quotes inside an
+  inline template are an NG5002 parser error.
+- The mask tint is `[style.background-color]` on the inner `.inst-mask`
+  span; the chip host keeps `--xmoney-surface` + border so both themes
+  stay legible. happy-dom keeps hex colours verbatim (no `rgb()`
+  normalisation) — vitest asserts hex literals.
+- A **bare attribute** on a signal boolean input (`decorative`) is a
+  TS2322 string→boolean error: always `[decorative]="true"`.
+- JSON registry import needs `"resolveJsonModule": true` in
+  `frontend/tsconfig.json`.
+- Playwright: `expect(locator.evaluate(...))` does **not** auto-await
+  the promise for `toContain` ("received is not iterable") — `await`
+  the evaluate result first, then assert.
+- The e2e gallery grid expects **24 cells** (23 registry institutions
+  + 1 fallback): a registry edit shifts that count.
+- Two registry copies on purpose: `docs/reference/xmoney-bank-icons/
+  registry.json` (provenance, frozen) and
+  `frontend/src/app/core/bank-registry.json` (the live one — the
+  PosteClik aliases were added **here**). Extend the package, re-copy.
+
+## Frontend pitfalls (Task 016 — entity icons)
+
+- **`HTMLSelectElement.valueAsNumber` does not exist** in the e2e
+  image's Chromium: a gallery size select driven by it set the
+  signal to `undefined` (the controlled `[value]` binding then
+  emptied the select). Parse `value` through a typed component
+  method (`setEntitySize`) instead.
+- A **backtick inside an HTML comment** of an inline component
+  template ends the template literal (badge comment) — keep
+  commented prose out of `template:` strings.
+- happy-dom **lowercases colour keywords**: `currentColor` comes
+  back as `currentcolor` (hex stays verbatim) — assert
+  `.toLowerCase()` for keyword colours.
+- `$icon-sizes` in `_tokens.scss` is a **unitless** map (16/20/…):
+  the component writes `[attr.data-size]="size()"` (unitless), and
+  the mixin appends `px` — a `16px` map value would never match the
+  attribute.
+- The entity/pictogram vs ligature vs logo split (D13): `xm-icon`
+  = semantic entity ids (`navigation:accounts`, never file paths);
+  Material ligatures stay for UI actions/empty states/brand mark;
+  `xm-institution-icon` = logos. `nav-items.ts` icons are now
+  entity ids; the `.nav-icon` class on `<xm-icon>` keeps the shell
+  e2e assertion alive.
+- Two registry copies again (bank pattern):
+  `docs/reference/xmoney-entity-icons/registry.json` (provenance,
+  frozen) and `core/entity-registry.json` (live). The e2e gallery
+  grid expects **136 cells** — a registry edit shifts that count.
+
+## Frontend/backend pitfalls (per-account icons — Task 016 follow-up)
+
+- The e2e volume keeps **every run's accounts**: a name-filtered row
+  lookup must take `.last()` (or the icon condition), or an older
+  same-named row from a previous run wins.
+- happy-dom normalises `type="color"` input values to **lower case**
+  (`#009EDC` → `#009edc`); assert case-insensitively.
+- A **closed `mat-select` renders its panel lazily**: `mat-optgroup`
+  elements are not in the DOM until the select opens — assert the
+  sections through the component instance and the option through the
+  opened overlay.
+- The backend Docker image must be **rebuilt** after Rust changes
+  (`docker compose build xmoney-backend`): a restart alone serves the
+  stale binary and the new columns silently disappear from the JSON
+  (the e2e then reads `undefined` for `icon_color`).
+- The account icon picker offers **bank logos** (user feedback: the
+  entity catalogue was "generiche tutti"); `icon_id` stores a
+  bank-registry id, and rows render `<xm-institution-icon>` for bank
+  ids while falling back to `<xm-icon>` for the kind default and for
+  entity ids stored before the feedback round.
+- The **white glyph chip** (user feedback «sfondo bianco ai glifi»):
+  the mode-independent token `--xmoney-glyph-chip` (`#ffffff` in both
+  themes) is the badge surface behind the glyphs — `xm-icon`'s `chip`
+  input and the institution `.inst-chip`/`.inst-logo` backgrounds.
+  The chip class lands on the `<xm-icon>` **host**
+  (`xm-icon.xm-icon--chip`) while `.xm-icon` is the inner span:
+  selectors must be tag+class, `.xm-icon.xm-icon--chip` matches
+  nothing (vitest caught it).
+- The accounts table has **no `thead`**: each currency `<tbody>`
+  opens with the subtotal row then `tr.head-row` (user decision:
+  subtotal first). The register's column-drag e2e queries
+  `thead th.draggable-col` on the **transactions** table — don't
+  "fix" it against the accounts page. The 14 px institution chip
+  next to a name renders only while `icon_id === null`.
+- Migration `0004_account_icons` adds `accounts.icon_id`/`icon_color`
+  (both nullable, stored verbatim — the catalogues are frontend-only);
+  the ETL upsert's explicit column list leaves them untouched on
+  re-runs (same policy as `status`, ADR-018). `AccountInput`'s new
+  fields are `#[serde(default)]` so pre-feature clients keep working.
+
+## Frontend/backend pitfalls (Task 008 — categories & payees)
+
+- **The e2e stack serves the real `data/money.sqlite`**, not the
+  integration-test fixture: the owned DB carries 346 categories
+  (roots `REDDITO`/`SPESA`, `Alimentari` two levels down) and 203
+  payees. The fixture's tidy names (`Alimentari` root,
+  `Supermercato`, `Stipendio`, SIC 5411) exist only in
+  `tests/fixtures/money_test.sqlite` (cargo tests). Write e2e
+  assertions against the real tree.
+- **The e2e volume accumulates every run's rows**: the categories
+  e2e creates uniquely-named rows and takes `.last()`; the ETL
+  reconcile row-count checks count `accounts`/`categories`/`payees`
+  with `WHERE source_id IS NOT NULL` (etl.rs) or the user-created
+  rows break the verdict — this was the failing-then-passing e2e run.
+- **HttpTestingController traps** (categories spec): `forkJoin`
+  cancels the pending siblings when one request errors — flush the
+  SIC request **before** the failing payees request; a custom status
+  needs `statusText` too
+  (`flush(null, {status: 204, statusText: 'No Content'})`); a
+  throwing flush **removes** the request, so a later `vi.waitFor`
+  reports "found none" and masks the real error; the 409 error path
+  only notifies (no reload) — do **not** `flushAll` there.
+- **The confirm dialog's content needs a change-detection tick**:
+  `fixture.detectChanges()` after the delete click, before querying
+  the overlay (vitest); in the browser the overlay is fine.
+- **`ng test` has no `-t`**: use `--filter='<regex>'` (and `--include`
+  for file globs).
+- **mat-checkbox hosts have the same dead zone as radio buttons**:
+  e2e clicks `page.locator('[data-testid="X"] input')` and uses
+  `.check()`/`.uncheck()`.
+- **The e2e sidebar nav count is 10** (9 main sections + database
+  explorer + UI gallery; Task 008 added the categories item) — and
+  `app.spec.ts`'s vitest nav count is 11 (the gallery link too).
+- **smoke.sh JSON probes with apostrophes**: a category name with
+  `'` breaks `sh -c "echo '$var' | grep …"` (unterminated quoted
+  string) — pass the payload through `env DATA="$var" sh -c
+  'printf "%s" "$DATA" | grep …'` instead.
+- Migration `0005_categories_payees` rebuilds `categories`/`payees`
+  (nullable `source_id`, `payees.hidden`) and adds `sic_codes`;
+  `schema_version` is 5. The ETL: `hidden = MAX(hidden,
+  excluded.hidden)` monotonic, `sic_codes` wholesale re-sync,
+  user-created rows untouched. Delete-in-use is `Error::Conflict` →
+  code `in_use` → HTTP **409**; the conflict message names the
+  references. `categories.level` is recomputed by a recursive CTE
+  after every create/parent-move; a subtree parent is rejected (400).
+- The `/categories` page patterns: search switches the table to a
+  **flat filtered list** (expand buttons hide while searching);
+  show-hidden is `persistedSignal<boolean>('categories.showHiddenPayees',
+  false)` (localStorage JSON `'true'`/`'false'`); the SIC table is
+  read-only; deletes confirm through D11 and render the 409 as a
+  named snackbar (it/en).
+
+## Frontend/backend pitfalls (Task 009 — reports & dashboard)
+
+- **One SQL, two consumers**: `ANNUAL_AGGREGATES_SQL`
+  (`xmoney-persistence/src/owned.rs`, `pub(crate)`) backs both
+  `GET /owned/reports/annual` and the etl.rs reconcile step 3 —
+  edit the constant once, never inline a copy (the reconcile would
+  drift from the endpoint silently).
+- **Money's sign convention**: `expenses` sums negative amounts and
+  stays ≤ 0; `income` positive; `net` the raw sum. Do not re-sign
+  in the backend — parity with `v_RENDCONTO_ANNUALE` matters.
+- **TestBed + `routerLink` needs `providers: [provideRouter([])]`**
+  (NG0201 "No provider found for `ActivatedRoute`") — hit in the
+  overview spec once the financial card got its deep link.
+- The overview's `forkJoin` now has **four** requests (health, info,
+  annual, accounts): grab **all four** handles before flushing any
+  (the cancelled-sibling trap again), and flush the failing one
+  last.
+- `xm-amount` with `[currency]="null"` renders a plain decimal with
+  the apostrophe regrouping ("46'350,24") — the annual/portfolio
+  figures are unconverted sums, so null currency is correct, not a
+  missing binding.
+- The e2e stack serves the **real** `data/money.sqlite` and the
+  volume accumulates rows: assert annual/balance **shapes**
+  (`/20\d\d/`, digit counts), never the exact figures. The 2027/
+  2028 giroconto rows are not `TRN_XFER` pairs, so they count in
+  the annual aggregation (verified against the real DB).
+- The `placeholder.reports`/`placeholder.reportsNote` i18n keys and
+  the `'reports'` member of `PlaceholderSection` are **kept** after
+  the page shipped (precedent: accounts/transactions keys).
+- `String(...)` is not a template global (TS2339) — the year
+  interpolation goes through `t('overview.financialYear', { year:
+  report.year.toString() })`; template i18n-key concatenation is
+  the TS2345 trap again (kind route through `kindLabel`).
+
+## Backend pitfalls (Task 010 — schedule)
+
+- A migration rebuild must copy **every** column of the rebuilt
+  table: `0006_recurrences` initially dropped `transactions.status`
+  (the 0003 column) from the copy list and broke 9 tests at once.
+  The four 0001 `transactions` indexes die with the table and must
+  be recreated verbatim (0002/0005 rebuilt tables without indexes).
+- **The ETL reconcile is provenance-aware for `transactions`** (like
+  accounts/categories/payees): `rows/transactions` counts
+  `WHERE source_id IS NOT NULL`, the balance check's join carries
+  `AND t.source_id IS NOT NULL`, and the annual parity uses
+  `ANNUAL_AGGREGATES_SQL_MIGRATED` — a recorded occurrence (the
+  first user transaction) otherwise flips `report.ok` false on the
+  next run (the e2e volume accumulates). The shared SQL's head/tail
+  split is **macros**, not consts: `concat!` takes literals only.
+- The occurrence grid: `materialize_occurrences()` is called by the
+  read endpoints **and** the ETL backfill; the per-rule cursor
+  `materialized_until` advances over every considered date, so a
+  moved/skipped due date is never resurrected. Window: −60 d /
+  +365 d (`MATERIALIZE_LOOKBACK`/`HORIZON`), `MAX_GRID_STEPS` 2000.
+- `Option<i64>` query params 400 on an **empty string**
+  (`?account=`) — same as every other filter endpoint; probes and
+  tests must pass a real id or omit the param.
+
+## Frontend pitfalls (Task 010 — schedule page)
+
+- The register's «Rendi ricorrente» deep link passes the row's
+  fields as **query params** (no per-id GET exists); the schedule
+  page reads `route.snapshot.queryParamMap` at field-init and opens
+  the prefilled dialog after its 5-request `forkJoin` load (guarded
+  by a `prefillOpen` flag).
+- vitest: `TestBed.overrideProvider` fails after instantiation —
+  drive query params through a module-level mutable `routeParams`
+  object read by the ActivatedRoute provider's `useValue`. The
+  persisted `schedule.showRecorded` toggle needs
+  `fixture.detectChanges()` + `TestBed.flushEffects()` before the
+  localStorage write-back assertion (the ADR-017 pattern — the
+  categories spec got away without it, this one did not).
+- `MatDialog` overlay content renders into `document.body`: query
+  the dialog through `document.querySelector`, never the fixture
+  root; mat-select panels are lazy in happy-dom (set controls via
+  a component-instance cast).
+- e2e: the volume keeps every run's recorded/skipped occurrences —
+  a `.first()` row lookup must filter for the action button
+  (`filter({ has: page.getByTestId('schedule-record') })`), or an
+  earlier run's `recorded` (hidden) / `skipped` row wins.
+
+## Frontend/backend pitfalls (Task 011 — budgets)
+
+- **Material 21's `<mat-error>` only projects when the control is
+  in its error state**: the form-field switches on
+  `_getSubscriptMessageType()`, which returns `'error'` only when
+  `_control.errorState` — and `errorState` comes from
+  `_ErrorStateTracker` + the default `ErrorStateMatcher`
+  (`invalid && (touched || submitted)`). A **validator-less control
+  never reaches errorState**, so its `mat-error` never renders (the
+  budget dialog's `end` field stayed silent while the item dialog's
+  identical shape worked — Angular 21 converts the **native `min`
+  attribute into a `min` validator**, proving the mechanism). A
+  cross-field rule needs a real `ValidatorFn`, and `save()` must
+  re-run it (`updateValueAndValidity({emitEvent: false})` +
+  `markAsTouched()`) because a control's validators only rerun on
+  *its own* edits — a later `start` edit would leave a stale `end`.
+- `xm-amount` wraps its interpolation in whitespace: assert
+  `textContent?.trim() === '—'`, never the raw text.
+- The dialog save click only *schedules* the API call (afterClosed →
+  subscribe): wrap the POST/PATCH `expectOne(...).flush(...)` in
+  `await vi.waitFor` (the D11 family again).
+- **smoke.sh probes numeric values** with the pattern ending at the
+  colon — `env DATA="$json" sh -c 'printf "%s" "$DATA" | grep -q
+  "\"monthly\":"'"` (the string-value idiom `"key\":\"` never
+  matches a number; a stray extra `"` opens an unterminated quote
+  that swallows following lines → "DATA: unbound variable").
+- The budget page's period note (`budget-period-note`) renders
+  **only inside the rows-exist branch** — the e2e «mesi» assertion
+  belongs after adding a plan line, not after selecting an empty
+  budget.
+- ETL policy (ADR-022): the budget row is **seed-once**
+  (`ON CONFLICT(source_id) DO NOTHING`) while `budget_items`
+  re-sync wholesale; the variance query is per-`category_id` (no
+  roll-up) and `variance = actual + planned` — positive means
+  within budget (Money's sign convention).
+
+## Frontend/backend pitfalls (Task 012 — investments)
+
+- **`HttpTestingController.expectOne` CONSUMES** (Angular 21):
+  `match()` splices each matched request out of `open` — grabbing
+  the same pending request twice throws "found none", and the
+  throwing `afterEach(http.verify())` skips the TestBed reset,
+  cascading "Cannot configure the test module when the test module
+  has already been instantiated" into every later test. Grab each
+  request **once** (a load helper that returns the handle the test
+  asserts on beats a second body-level grab).
+- **`getComponent` is not a named export** of `@angular/core` 21.2
+  (only in the `ng` namespace): drive dialogs through the DOM —
+  click the `mat-select` trigger, click the `mat-option` in the
+  overlay; plain inputs via `.value` + `input` events; protected
+  forms via `fixture.componentInstance` casts.
+- **A Playwright locator's `.locator()` matches descendants, not
+  the element itself**: when `data-id` sits on the row `<tr>`,
+  `rows().locator('[data-id="…"]')` never matches — use
+  `page.locator('[data-testid="observation-row"][data-id="…"]')`.
+- **smoke.sh's probe pattern must END with a bare closing `"`**:
+  `sh -c 'printf "%s" "$DATA" | grep -q "\"key":"'` — an escaped
+  `\"` before the closing `'` leaves the dash double-quote
+  unterminated ("Syntax error: Unterminated quoted string").
+- The real DB's `SOQ` quantities are **all 0.0**: the portfolio's
+  cost column is null on the live stack (proportional allocation
+  needs a non-zero total) — e2e asserts shapes, never figures.
+- Migration `0008_investments` (schema version 8): `securities`
+  gains `watchlist`/`maturity_date`/`coupon_rate` via ALTER; new
+  `positions`/`price_observations`/`investment_details`/`fx_rates`.
+  **Quantities are REAL, prices/commissions ×10000 minor integers**
+  (ADR-023). `GET /owned/portfolio?as_of=` requires the param. The
+  five ETL families re-sync wholesale; the reconcile's `rows/*`
+  checks cover them.
+
+## Frontend/backend pitfalls (Task 013 — auth)
+
+- **Axum `nest` strips the prefix**: the `require_auth` middleware
+  inside `nest("/api/v1", …)` sees `/health` and `/auth/…`, not the
+  full URIs — the open-path check is written against the stripped
+  path (the first 401 of the task).
+- **OnPush + a plain field never dirty the view**: setting
+  `componentInstance.password` in a spec left the `[disabled]`
+  binding stale (the click landed on a disabled button, "found
+  none"). The login password is **signal-backed behind a
+  getter/setter facade** for ngModel — same family as the ADR-017
+  component-effect trap.
+- happy-dom's **no implicit form submission** (Task 007 trap,
+  again): the login button is `type="button"` + `(click)`, never a
+  submit button with `(ngSubmit)`.
+- `persistedSignal` write-back needs `TestBed.flushEffects()`
+  before storage assertions (ADR-017 family); seeding a fake
+  `UiStorage` must happen **inside** the spec's `setup()` (a seed
+  parameter), before the first injection — seeding an already-
+  assigned storage writes the previous test's instance.
+- `provideRouter([])` + `router.navigate(['/login'])` rejects
+  (NG04002 unhandled): register a login stub route in the spec's
+  router (and stub `navigate` itself in the login spec).
+- ngModel's **model→view sync lands a tick later**: the
+  "field cleared" assertion needs `vi.waitFor`.
+- e2e: the auth test registers a **second** `addInitScript` (after
+  the session seed — scripts run in registration order) guarded by
+  a sessionStorage flag, so the post-login navigation does not wipe
+  the session the login persisted; the 24 raw `page.request` calls
+  carry the bearer via an `authHeaders()` helper.
+- `smoke.sh`: the token is fetched once and `curl` is overridden as
+  a **shell function** attaching the bearer (`command curl` inside
+  stays the real binary) — every existing probe works unchanged in
+  both auth modes.
+- Material 21: the flat button is `<button mat-flat-button>` (the
+  `MatButton` directive) — a `<mat-flat-button>` element is
+  NG8001/NG8113. utoipa 6: `__path_auth_*` imports **and** the bare
+  names in `paths()` (known pattern).
+
+## Backend/frontend pitfalls (Task 014 — backup & restore)
+
+- **`split_once` yields the part AFTER the delimiter**: the first
+  `is_backup_name` matched `(stamp, ".sqlite")` against
+  `rest.split_once(".sqlite")` — the second element is the empty
+  tail, never the suffix, so every name was rejected (the list
+  stayed empty while the file existed). Use `strip_suffix`. The
+  unit tests in `backup.rs` caught it; keep them when touching the
+  name pattern.
+- **The backup stamp comes from SQLite's clock**
+  (`strftime('now')`, UTC): two backups inside the same second
+  share one name (the second overwrites). The prune test writes
+  its "existing" files directly instead of racing the clock.
+- **smoke probes that must reach the handler carry the bearer**:
+  with the Task 013 gate on, `command curl` (no token) 401s at the
+  auth guard before the backup name validation runs — the bad-name
+  probe uses the overridden `curl` function.
+- **Two snackbars in flight (e2e)**: the «Backup creato.» container
+  is still exiting when «Database ripristinato.» appears — a bare
+  `locator('mat-snack-bar-container')` is a strict mode violation;
+  `.filter({ hasText: … })` instead (the accounts e2e waits the
+  snackbar out; here the filter is cheaper).
+- **`takeUntilDestroyed(this.destroyRef)` everywhere in the
+  settings component**: `loadBackups()` is re-invoked from
+  subscribe callbacks (post-backup reload) — the no-argument form
+  throws NG0203 there (Task 006 lesson, again).
+- The `/backups` volume follows the `/owned` pattern exactly:
+  pre-created + `chown 10001:10001` in `docker/backend/Dockerfile`,
+  named volume `xmoney-backups` in compose, `XMONEY_BACKUP_DIR` /
+  `XMONEY_BACKUP_KEEP` passthrough. A fresh named volume inherits
+  the image's directory ownership — no sudo on the Jetson.
+
+## Git
+
+- Repo root was `git init`-ed during Task 001 (branch `main`); commits
+  exist for every completed task (001–011, 015, 016) and the
+  functional coverage matrix. **No remote** — do not push without asking.
+- Commit trailer: `Co-Authored-By: Claude Code <noreply@anthropic.com>`.
+
+## Task status
+
+Task 001 (bootstrap & SQLite discovery) is **complete** — see
+`docs/reports/task-001-bootstrap.md`. Task 002 (XMoney domain model) is
+**complete** — see `docs/reports/task-002-domain-model.md` and
+`docs/architecture/domain-model.md`. Task 003 (definitive SQLite schema,
+the XMoney-owned writable database) is **complete** — see
+`docs/reports/task-003-owned-schema.md` and
+`docs/database/xmoney-schema.md`. Task 004 (data migration / ETL) is
+**complete** — see `docs/reports/task-004-etl.md` and ADR-014; the ETL
+is `POST /api/v1/owned/etl` (idempotent, reconciled against
+`v_SALDI_CONTO`/`v_RENDCONTO_ANNUALE`). Task 005 (UI design system &
+application shell) is **complete** — see `docs/ui-ux/README.md`,
+`docs/reports/task-005-ui.md` and ADR-015. Task 006 (account
+management) is **complete** — see `docs/reports/task-006-accounts.md`
+and ADR-016: migration `0002_accounts_write`, `/owned/accounts` write
+endpoints, the `/accounts` page. The persisted-UI-preferences feature
+(ADR-017: `UiStorage` port + `UiPreferencesService.persistedSignal`,
+`accounts.hideClosed` wired through it) and the confirmation-dialog
+rule (D11: `ConfirmService` / `xm-confirm-dialog` on close/reopen) are
+**complete**. Task 007 (transaction register & transfers) is
+**complete** — see `docs/reports/task-007-transactions.md` and
+ADR-018: migration `0003_transaction_status` (`transactions.status`,
+`transaction_splits`), `GET /owned/transactions` (filters +
+pagination + transfer counterpart links), status/splits endpoints,
+`GET /owned/categories|payees`, the `/transactions` page. Post-task
+follow-ups are **complete**: the accounts→register deep link and the
+responsive register (scroll wrapper, drag-reorderable persisted
+columns, memo sub-lines). Reconciliation
+*sessions* (REC-001) are deferred. Task 015 (financial institution
+icons) is **complete** — see `docs/reports/task-015-bank-icons.md`
+and D12: `xm-institution-icon` + `FinancialInstitutionsService` over
+`core/bank-registry.json`, assets in `frontend/public/banks/`, wired
+into the accounts page, the register's account filter and the UI
+Gallery. Task 016 (financial entity icons) is **complete** — see
+`docs/reports/task-016-entity-icons.md` and D13: `xm-icon` +
+`EntityIconsService` over `core/entity-registry.json` (136 ids, 8
+groups), the typed semantic mapping in
+`core/entity-icon-mapping.ts` (account kinds, transaction statuses,
+health checks; unknown → `navigation:generic`), theme/semantic/custom
+colouring, the 16/20/24/32/48 size tokens, wired into the shell nav,
+the accounts page + dialog, the register and the dashboard health
+chips, plus the gallery's «Pittogrammi delle entità» section. The
+per-account icon follow-up is **complete**: migration
+`0004_account_icons` (`accounts.icon_id`/`icon_color`), the dialog's
+icon picker (**bank logos** from the institution catalogue + a null
+"default" entry — user feedback replaced the entity-catalogue
+version) and suggested/custom colour row, 32 px row and kind-header
+icons — see the task-016 report §6. The white glyph chip follow-up
+(«sfondo bianco ai glifi») is **complete**: the
+`--xmoney-glyph-chip` token, `xm-icon`'s `chip` input and white
+institution chips. The size/order follow-up (24 px icons; the
+subtotal row **before** the column-header row — `tr.head-row` inside
+each currency block, no `thead`; the 14 px institution chip follows
+the row icon) is **complete** — report §6 follow-up 3. Task 008
+(categories & payees) is **complete** — see
+`docs/reports/task-008-categories-payees.md` and ADR-019: migration
+`0005_categories_payees` (nullable `source_id`, `payees.hidden`,
+`sic_codes`), the `/owned/categories|payees` write path (level
+recompute, cycle guard, delete-in-use 409) + `GET
+/owned/sic-mappings`, the `/categories` page (lazy tree with search,
+payee directory with the persisted show-hidden toggle, read-only SIC
+table). Task 009 (reports & financial dashboard) is **complete** —
+see `docs/reports/task-009-reports.md` and ADR-020:
+`GET /owned/reports/annual` over the shared `ANNUAL_AGGREGATES_SQL`
+(one SQL constant used by the endpoint **and** the ETL reconcile —
+`v_RENDCONTO_ANNUALE`-parity exclusions, Money's sign convention,
+unconverted sums), the `/reports` page (annual table, per-account
+balances, best-effort portfolio total) and the overview's financial
+summary card (latest year + portfolio + deep link; the overview
+imports the reports' pure `latestReport`/`portfolioValue`). No
+migration — schema stays at 5. Task 010 (scheduled & recurring
+transactions) is **complete** — see `docs/reports/task-010-schedule.md`
+and ADR-021: migration `0006_recurrences` (`recurrences`,
+`recurrence_occurrences`, nullable `transactions.source_id`, schema
+version 6), the lazy materialisation grid (per-rule cursor,
+−60 d/+365 d window), the ETL backfill of the 24 TRN families +
+the provenance-aware reconcile, 10 `/owned/recurrences|occurrences|
+projection` endpoints, the `/schedule` page (Scadenzario) and the
+register's «Rendi ricorrente» deep link. Task 011 (budgets) is
+**complete** — see `docs/reports/task-011-budgets.md` and ADR-022:
+migration `0007_budgets_write` (rebuild of `budgets`/`budget_items`:
+nullable `source_id`, `CHECK … >= 0`, schema version 7), the owned
+write path + `GET /owned/budgets/{id}/variance` (planned = monthly ×
+months + occasional; actual = the category ledger sum inside the
+period; **no category roll-up**; `variance = actual + planned` —
+positive = within budget), the seed-once ETL for the source budget
+with wholesale line re-sync, and the `/budget` page (selector,
+plan-vs-actual table with totals and period note, create/edit
+dialogs). Task 012 (investments & portfolios) is **complete** — see
+`docs/reports/task-012-investments.md` and ADR-023: migration
+`0008_investments` (schema version 8: `securities` gains
+watchlist/maturity/coupon; new `positions`/`price_observations`/
+`investment_details`/`fx_rates` — quantities REAL, prices minor),
+10 `/owned/securities|positions|portfolio|price-observations|
+investment-transactions` endpoints (the as-of valuation:
+last-valid quote ≤ `as_of`, proportional cost allocation, best-
+effort FX, `complete` flag), the five wholesale-re-sync ETL
+families + reconcile `rows/*` checks, and the `/investments` page
+(portfolio groups + as-of, price history with manual entries,
+watchlist, registry search, ledger). Lots/FIFO, XIRR/TWR, the
+MarketDataProvider port and the benchmark are deferred (ADR-023).
+Task 013 (authentication & security) is **complete** — see
+`docs/reports/task-013-auth.md` and ADR-024: the single-user
+password gate (`XMONEY_AUTH_PASSWORD`, trimmed — blank = the open
+pre-013 behaviour), stateless session tokens
+(`<expiry>.<hex HMAC-SHA256(password, expiry)>`, 7-day TTL) with
+`GET /auth/status` + `POST /auth/login` open and the `require_auth`
+middleware guarding the rest, the frontend session through the
+ADR-017 port (`xmoney.session`) + interceptor + route guard + the
+bare `/login` page + the shell logout, and the e2e/smoke token
+plumbing. No migration, no users table. Task 014 (backup &
+restore) is **complete** — see `docs/reports/task-014-backup.md`
+and ADR-025: rusqlite online backups of the owned database
+(`OwnedDatabase::backup_to`/`restore_from`), timestamped files
+`xmoney-YYYYMMDD-HHMMSS.sqlite` in `XMONEY_BACKUP_DIR` (default
+`/backups`, the `xmoney-backups` named volume), prune-on-backup
+retention (`XMONEY_BACKUP_KEEP`, default 10), the three
+`/owned/backups*` endpoints (validated name: 400/404) and the
+Settings «Backup» card (list, «Esegui backup», per-row «Ripristina»
+through D11). No migration. **The roadmap (Tasks 001–016) is
+complete.**

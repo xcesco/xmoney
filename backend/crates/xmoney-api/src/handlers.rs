@@ -1,0 +1,1914 @@
+//! HTTP handlers: thin adapters from Axum to [`xmoney_core::DatabaseService`].
+//!
+//! Every database call runs inside `spawn_blocking`; handlers contain no
+//! business rules.
+
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::Json;
+use serde::Deserialize;
+use utoipa::IntoParams;
+use xmoney_core::domain::{
+    Account, Budget, Category, Currency, Payee, Security, TransferPage, TransactionPage,
+};
+use xmoney_core::owned::{
+    AccountInput, AnnualReport, BudgetInput, BudgetItemInput, BudgetVariance, CashFlowProjection,
+    CategoryInput, OccurrenceInput, OccurrenceQuery, OwnedAccess, OwnedAccount, OwnedBudget,
+    OwnedBudgetItem, OwnedCategory, OwnedInfo, OwnedInvestmentTransaction, OwnedOccurrence,
+    OwnedPayee, OwnedPosition, OwnedPriceObservation, OwnedRecurrence, OwnedSecurity,
+    OwnedTransaction, OwnedTransactionPage, OwnedTransactionQuery, PayeeInput, PositionInput,
+    PortfolioQuery, PortfolioValuation, PriceObservationInput, PriceObservationQuery,
+    ProjectionQuery, RecurrenceInput, SicMapping, SplitInput, TransactionSplit, TransactionStatus,
+};
+use xmoney_core::EtlReport;
+use xmoney_core::models::{
+    DatabaseInfo, HealthResponse, RecordPage, Relationship, SchemaDump, TableSchema, TableSummary,
+};
+use xmoney_core::Error;
+
+use crate::backup::BackupInfo;
+use crate::errors::ErrorResponse;
+use crate::state::AppState;
+
+/// Converts a core error into the structured HTTP error envelope.
+fn api_error(e: Error) -> ErrorResponse {
+    ErrorResponse::from_core(e)
+}
+
+/// Runs a blocking core call on the blocking pool and unwraps the join.
+async fn blocking<T: Send + 'static, F: FnOnce() -> xmoney_core::Result<T> + Send + 'static>(
+    f: F,
+) -> xmoney_core::Result<T> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| Error::Database(format!("blocking task failed: {e}")))?
+}
+
+/// Query parameters of `GET /database/tables/{table}/records`.
+#[derive(Deserialize, IntoParams)]
+pub struct RecordsParams {
+    /// Maximum number of records returned (1..=500, default 50).
+    #[param(minimum = 1, maximum = 500)]
+    pub limit: Option<u32>,
+    /// Number of records to skip (default 0).
+    #[param(minimum = 0)]
+    pub offset: Option<u64>,
+    /// Column to sort by; validated against the table schema.
+    pub order_by: Option<String>,
+    /// Sort direction: `asc` or `desc` (requires `order_by`).
+    pub order: Option<String>,
+}
+
+/// `GET /api/v1/health`
+#[utoipa::path(
+    get,
+    path = "/api/v1/health",
+    tag = "health",
+    responses(
+        (status = 200, description = "Health report", body = HealthResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn health(State(state): State<AppState>) -> Result<Json<HealthResponse>, ErrorResponse> {
+    let svc = state.service.clone();
+    Ok(Json(blocking(move || svc.health()).await.map_err(api_error)?))
+}
+
+/// `GET /api/v1/database/info`
+#[utoipa::path(
+    get,
+    path = "/api/v1/database/info",
+    tag = "database",
+    responses(
+        (status = 200, description = "Database information", body = DatabaseInfo),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+        (status = 503, description = "Database not found", body = ErrorResponse),
+    )
+)]
+pub async fn database_info(State(state): State<AppState>) -> Result<Json<DatabaseInfo>, ErrorResponse> {
+    let svc = state.service.clone();
+    Ok(Json(blocking(move || svc.database_info()).await.map_err(api_error)?))
+}
+
+/// `GET /api/v1/database/schema`
+#[utoipa::path(
+    get,
+    path = "/api/v1/database/schema",
+    tag = "database",
+    responses(
+        (status = 200, description = "Full schema dump", body = SchemaDump),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn database_schema(State(state): State<AppState>) -> Result<Json<SchemaDump>, ErrorResponse> {
+    let svc = state.service.clone();
+    Ok(Json(blocking(move || svc.schema()).await.map_err(api_error)?))
+}
+
+/// `GET /api/v1/database/tables`
+#[utoipa::path(
+    get,
+    path = "/api/v1/database/tables",
+    tag = "database",
+    responses(
+        (status = 200, description = "Tables and views with row counts", body = Vec<TableSummary>),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn database_tables(State(state): State<AppState>) -> Result<Json<Vec<TableSummary>>, ErrorResponse> {
+    let svc = state.service.clone();
+    Ok(Json(blocking(move || svc.tables()).await.map_err(api_error)?))
+}
+
+/// `GET /api/v1/database/tables/{table}/schema`
+#[utoipa::path(
+    get,
+    path = "/api/v1/database/tables/{table}/schema",
+    tag = "database",
+    params(("table" = String, Path, description = "Table or view name (case-insensitive)")),
+    responses(
+        (status = 200, description = "Table schema", body = TableSchema),
+        (status = 400, description = "Invalid table name", body = ErrorResponse),
+        (status = 404, description = "Table not found", body = ErrorResponse),
+    )
+)]
+pub async fn table_schema(
+    State(state): State<AppState>,
+    Path(table): Path<String>,
+) -> Result<Json<TableSchema>, ErrorResponse> {
+    let svc = state.service.clone();
+    Ok(Json(blocking(move || svc.table_schema(&table)).await.map_err(api_error)?))
+}
+
+/// `GET /api/v1/database/tables/{table}/records`
+#[utoipa::path(
+    get,
+    path = "/api/v1/database/tables/{table}/records",
+    tag = "database",
+    params(("table" = String, Path, description = "Table or view name (case-insensitive)"), RecordsParams),
+    responses(
+        (status = 200, description = "One page of records", body = RecordPage),
+        (status = 400, description = "Invalid parameter (limit, order, order_by)", body = ErrorResponse),
+        (status = 404, description = "Table not found", body = ErrorResponse),
+    )
+)]
+pub async fn table_records(
+    State(state): State<AppState>,
+    Path(table): Path<String>,
+    Query(params): Query<RecordsParams>,
+) -> Result<Json<RecordPage>, ErrorResponse> {
+    let descending = match params.order.as_deref().map(str::to_ascii_lowercase) {
+        Some(d) if d == "desc" => true,
+        Some(d) if d == "asc" => false,
+        Some(other) => {
+            return Err(api_error(Error::InvalidParameter(format!(
+                "order must be 'asc' or 'desc' (got '{other}')"
+            ))));
+        }
+        None => false,
+    };
+    let svc = state.service.clone();
+    Ok(Json(
+        blocking(move || {
+            svc.records(
+                &table,
+                params.order_by.clone(),
+                descending,
+                params.limit,
+                params.offset,
+            )
+        })
+        .await
+        .map_err(api_error)?,
+    ))
+}
+
+/// `GET /api/v1/database/relationships`
+#[utoipa::path(
+    get,
+    path = "/api/v1/database/relationships",
+    tag = "database",
+    responses(
+        (status = 200, description = "Table relationships (verified and hypothesized)", body = Vec<Relationship>),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn database_relationships(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<Relationship>>, ErrorResponse> {
+    let svc = state.service.clone();
+    Ok(Json(blocking(move || svc.relationships()).await.map_err(api_error)?))
+}
+
+/// `GET /api/v1/openapi.json`
+#[utoipa::path(
+    get,
+    path = "/api/v1/openapi.json",
+    tag = "meta",
+    responses((status = 200, description = "OpenAPI 3 document"))
+)]
+pub async fn openapi_spec() -> Json<serde_json::Value> {
+    let spec = <crate::openapi::ApiDoc as utoipa::OpenApi>::openapi();
+    let text = spec.to_json().unwrap_or_else(|_| "{}".to_string());
+    Json(serde_json::from_str(&text).unwrap_or_else(|_| serde_json::json!({})))
+}
+
+// ---------------------------------------------------------------------------
+// Domain endpoints (Task 002): typed Money entities under `/api/v1/domain`.
+// ---------------------------------------------------------------------------
+
+/// Query parameters of `GET /domain/transactions`.
+#[derive(Deserialize, IntoParams)]
+pub struct TransactionsParams {
+    /// Restrict to one account (`ACCT.hacct`).
+    pub account: Option<i64>,
+    /// Restrict to one category (`CAT.hcat`).
+    pub category: Option<i64>,
+    /// Restrict to one payee (`PAY.hpay`).
+    pub payee: Option<i64>,
+    /// Inclusive start date, ISO `YYYY-MM-DD` (`TRN.dt >= from`).
+    pub from: Option<String>,
+    /// Inclusive end date, ISO `YYYY-MM-DD` (`TRN.dt <= to`).
+    pub to: Option<String>,
+    /// Maximum number of transactions returned (1..=500, default 50).
+    #[param(minimum = 1, maximum = 500)]
+    pub limit: Option<u32>,
+    /// Number of transactions to skip (default 0).
+    #[param(minimum = 0)]
+    pub offset: Option<u64>,
+}
+
+/// Query parameters of `GET /domain/transfers`.
+#[derive(Deserialize, IntoParams)]
+pub struct TransfersParams {
+    /// Maximum number of transfer pairs returned (1..=500, default 50).
+    #[param(minimum = 1, maximum = 500)]
+    pub limit: Option<u32>,
+    /// Number of pairs to skip (default 0).
+    #[param(minimum = 0)]
+    pub offset: Option<u64>,
+}
+
+/// `GET /api/v1/domain/accounts`
+#[utoipa::path(
+    get,
+    path = "/api/v1/domain/accounts",
+    tag = "domain",
+    responses(
+        (status = 200, description = "Accounts with balances computed from TRN", body = Vec<Account>),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn domain_accounts(State(state): State<AppState>) -> Result<Json<Vec<Account>>, ErrorResponse> {
+    let svc = state.domain.clone();
+    Ok(Json(blocking(move || svc.accounts()).await.map_err(api_error)?))
+}
+
+/// `GET /api/v1/domain/transactions`
+#[utoipa::path(
+    get,
+    path = "/api/v1/domain/transactions",
+    tag = "domain",
+    params(TransactionsParams),
+    responses(
+        (status = 200, description = "One page of transactions, newest first", body = TransactionPage),
+        (status = 400, description = "Invalid filter (account, category, payee, from, to, limit)", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn domain_transactions(
+    State(state): State<AppState>,
+    Query(params): Query<TransactionsParams>,
+) -> Result<Json<TransactionPage>, ErrorResponse> {
+    let svc = state.domain.clone();
+    Ok(Json(
+        blocking(move || {
+            svc.query_transactions(
+                params.account,
+                params.category,
+                params.payee,
+                params.from,
+                params.to,
+                params.limit,
+                params.offset,
+            )
+        })
+        .await
+        .map_err(api_error)?,
+    ))
+}
+
+/// `GET /api/v1/domain/transfers`
+#[utoipa::path(
+    get,
+    path = "/api/v1/domain/transfers",
+    tag = "domain",
+    params(TransfersParams),
+    responses(
+        (status = 200, description = "One page of transfer pairs (TRN_XFER), newest first", body = TransferPage),
+        (status = 400, description = "Invalid limit/offset", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn domain_transfers(
+    State(state): State<AppState>,
+    Query(params): Query<TransfersParams>,
+) -> Result<Json<TransferPage>, ErrorResponse> {
+    let svc = state.domain.clone();
+    Ok(Json(
+        blocking(move || svc.query_transfers(params.limit, params.offset))
+            .await
+            .map_err(api_error)?,
+    ))
+}
+
+/// `GET /api/v1/domain/categories`
+#[utoipa::path(
+    get,
+    path = "/api/v1/domain/categories",
+    tag = "domain",
+    responses(
+        (status = 200, description = "Categories (hierarchical)", body = Vec<Category>),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn domain_categories(State(state): State<AppState>) -> Result<Json<Vec<Category>>, ErrorResponse> {
+    let svc = state.domain.clone();
+    Ok(Json(blocking(move || svc.categories()).await.map_err(api_error)?))
+}
+
+/// `GET /api/v1/domain/payees`
+#[utoipa::path(
+    get,
+    path = "/api/v1/domain/payees",
+    tag = "domain",
+    responses(
+        (status = 200, description = "Payees/counters", body = Vec<Payee>),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn domain_payees(State(state): State<AppState>) -> Result<Json<Vec<Payee>>, ErrorResponse> {
+    let svc = state.domain.clone();
+    Ok(Json(blocking(move || svc.payees()).await.map_err(api_error)?))
+}
+
+/// `GET /api/v1/domain/currencies`
+#[utoipa::path(
+    get,
+    path = "/api/v1/domain/currencies",
+    tag = "domain",
+    responses(
+        (status = 200, description = "Currencies", body = Vec<Currency>),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn domain_currencies(State(state): State<AppState>) -> Result<Json<Vec<Currency>>, ErrorResponse> {
+    let svc = state.domain.clone();
+    Ok(Json(blocking(move || svc.currencies()).await.map_err(api_error)?))
+}
+
+/// `GET /api/v1/domain/securities`
+#[utoipa::path(
+    get,
+    path = "/api/v1/domain/securities",
+    tag = "domain",
+    responses(
+        (status = 200, description = "Securities", body = Vec<Security>),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn domain_securities(State(state): State<AppState>) -> Result<Json<Vec<Security>>, ErrorResponse> {
+    let svc = state.domain.clone();
+    Ok(Json(blocking(move || svc.securities()).await.map_err(api_error)?))
+}
+
+/// `GET /api/v1/domain/budgets`
+#[utoipa::path(
+    get,
+    path = "/api/v1/domain/budgets",
+    tag = "domain",
+    responses(
+        (status = 200, description = "Budgets with their items", body = Vec<Budget>),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn domain_budgets(State(state): State<AppState>) -> Result<Json<Vec<Budget>>, ErrorResponse> {
+    let svc = state.domain.clone();
+    Ok(Json(blocking(move || svc.budgets()).await.map_err(api_error)?))
+}
+/// `GET /api/v1/owned/info` — snapshot of the XMoney-owned database (Task 003).
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/info",
+    tag = "owned",
+    responses(
+        (status = 200, description = "Schema version, migration history and per-table row counts (no financial data)", body = OwnedInfo),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_info(State(state): State<AppState>) -> Result<Json<OwnedInfo>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(blocking(move || owned.info()).await.map_err(api_error)?))
+}
+
+// ---------------------------------------------------------------------------
+// ETL (Task 004): one-way source → owned migration, triggered explicitly.
+// ---------------------------------------------------------------------------
+
+/// `POST /api/v1/owned/etl` — runs the idempotent one-way ETL and returns
+/// the reconciliation report.
+#[utoipa::path(
+    post,
+    path = "/api/v1/owned/etl",
+    tag = "owned",
+    responses(
+        (status = 200, description = "ETL report: rows upserted per table and reconciliation checks (counts/aggregates only)", body = EtlReport),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_etl(State(state): State<AppState>) -> Result<Json<EtlReport>, ErrorResponse> {
+    // The ETL orchestration lives in `xmoney-persistence` (the only crate
+    // that sees both adapters); the handler only triggers it. Both
+    // adapters are cloneable path-holders, so this is cheap.
+    let source = state.domain.domain().clone();
+    let owned = state.owned.clone();
+    let report = blocking(move || xmoney_persistence::run_etl(&source, &owned))
+        .await
+        .map_err(api_error)?;
+    // Log-safe: counts and the overall verdict, never financial data.
+    tracing::info!(
+        tables = report.migrated.len(),
+        checks = report.checks.len(),
+        ok = report.ok,
+        "owned database ETL completed"
+    );
+    Ok(Json(report))
+}
+
+// ---------------------------------------------------------------------------
+// Account management (Task 006): CRUD-ish views over the owned database.
+// Balances are computed from transactions, never stored; closing is
+// non-destructive (the row and its transactions stay).
+// ---------------------------------------------------------------------------
+
+/// `GET /api/v1/owned/accounts` — every account with its computed
+/// balance, ordered by name.
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/accounts",
+    tag = "owned",
+    responses(
+        (status = 200, description = "Accounts ordered by name, balances computed from the ledger", body = Vec<OwnedAccount>),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_accounts(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<OwnedAccount>>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(blocking(move || owned.accounts()).await.map_err(api_error)?))
+}
+
+/// `POST /api/v1/owned/accounts` — creates an account inside XMoney
+/// (`source_id` stays `NULL`; the ETL never touches it).
+#[utoipa::path(
+    post,
+    path = "/api/v1/owned/accounts",
+    tag = "owned",
+    request_body = AccountInput,
+    responses(
+        (status = 201, description = "The created account", body = OwnedAccount),
+        (status = 400, description = "Invalid input (empty name or unknown currency)", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_account_create(
+    State(state): State<AppState>,
+    Json(input): Json<AccountInput>,
+) -> Result<(StatusCode, Json<OwnedAccount>), ErrorResponse> {
+    let owned = state.owned.clone();
+    let account = blocking(move || owned.create_account(&input))
+        .await
+        .map_err(api_error)?;
+    // Log-safe: the handle only, never the name or the money.
+    tracing::info!(account_id = account.id, "account created");
+    Ok((StatusCode::CREATED, Json(account)))
+}
+
+/// `PATCH /api/v1/owned/accounts/{id}` — replaces the managed fields
+/// (name, currency, kind, institution); a full replace, not a merge.
+#[utoipa::path(
+    patch,
+    path = "/api/v1/owned/accounts/{id}",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned account handle")),
+    request_body = AccountInput,
+    responses(
+        (status = 200, description = "The updated account", body = OwnedAccount),
+        (status = 400, description = "Invalid input", body = ErrorResponse),
+        (status = 404, description = "Unknown account", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_account_update(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<AccountInput>,
+) -> Result<Json<OwnedAccount>, ErrorResponse> {
+    let owned = state.owned.clone();
+    let account = blocking(move || owned.update_account(id, &input))
+        .await
+        .map_err(api_error)?;
+    tracing::info!(account_id = account.id, "account updated");
+    Ok(Json(account))
+}
+
+/// `POST /api/v1/owned/accounts/{id}/close` — non-destructive close: the
+/// row and its transactions stay; `closed_on` is stamped once.
+#[utoipa::path(
+    post,
+    path = "/api/v1/owned/accounts/{id}/close",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned account handle")),
+    responses(
+        (status = 200, description = "The closed account", body = OwnedAccount),
+        (status = 404, description = "Unknown account", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_account_close(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<OwnedAccount>, ErrorResponse> {
+    let owned = state.owned.clone();
+    let account = blocking(move || owned.set_account_closed(id, true))
+        .await
+        .map_err(api_error)?;
+    tracing::info!(account_id = account.id, closed = true, "account closed");
+    Ok(Json(account))
+}
+
+/// `POST /api/v1/owned/accounts/{id}/reopen` — clears the close stamp;
+/// no transaction is ever removed by a close/reopen cycle.
+#[utoipa::path(
+    post,
+    path = "/api/v1/owned/accounts/{id}/reopen",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned account handle")),
+    responses(
+        (status = 200, description = "The reopened account", body = OwnedAccount),
+        (status = 404, description = "Unknown account", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_account_reopen(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<OwnedAccount>, ErrorResponse> {
+    let owned = state.owned.clone();
+    let account = blocking(move || owned.set_account_closed(id, false))
+        .await
+        .map_err(api_error)?;
+    tracing::info!(account_id = account.id, closed = false, "account reopened");
+    Ok(Json(account))
+}
+
+// ---------------------------------------------------------------------------
+// Transaction register (Task 007): the owned ledger with filters,
+// pagination, transfer counterparts and the clearing status. Splits are
+// XMoney's own feature (the source TRN_SPLIT is empty).
+// ---------------------------------------------------------------------------
+
+/// Query parameters of `GET /owned/transactions`.
+#[derive(Deserialize, IntoParams)]
+pub struct OwnedTransactionsParams {
+    /// Restrict to one account (owned handle).
+    pub account: Option<i64>,
+    /// Restrict to one category (owned handle).
+    pub category: Option<i64>,
+    /// Restrict to one payee (owned handle).
+    pub payee: Option<i64>,
+    /// Restrict to one clearing status: `uncleared`, `cleared` or
+    /// `reconciled`.
+    pub status: Option<String>,
+    /// Case-insensitive substring of the memo.
+    pub q: Option<String>,
+    /// Inclusive start date, ISO `YYYY-MM-DD`.
+    pub from: Option<String>,
+    /// Inclusive end date, ISO `YYYY-MM-DD`.
+    pub to: Option<String>,
+    /// Maximum number of transactions returned (1..=500, default 50).
+    #[param(minimum = 1, maximum = 500)]
+    pub limit: Option<u32>,
+    /// Number of transactions to skip (default 0).
+    #[param(minimum = 0)]
+    pub offset: Option<u64>,
+}
+
+/// `GET /api/v1/owned/transactions` — one page of the owned register,
+/// newest first (NULL dates last), transfer counterparts resolved.
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/transactions",
+    tag = "owned",
+    params(OwnedTransactionsParams),
+    responses(
+        (status = 200, description = "One page of owned transactions, newest first", body = OwnedTransactionPage),
+        (status = 400, description = "Invalid filter (account, category, payee, status, q, from, to, limit)", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_transactions(
+    State(state): State<AppState>,
+    Query(params): Query<OwnedTransactionsParams>,
+) -> Result<Json<OwnedTransactionPage>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(
+        blocking(move || {
+            OwnedTransactionQuery::new(
+                params.account,
+                params.category,
+                params.payee,
+                params.status,
+                params.q,
+                params.from,
+                params.to,
+                params.limit,
+                params.offset,
+            )
+            .and_then(|query| owned.owned_transactions(&query))
+        })
+        .await
+        .map_err(api_error)?,
+    ))
+}
+
+/// Body of `PATCH /owned/transactions/{id}/status`.
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct TransactionStatusInput {
+    /// The new clearing status.
+    pub status: TransactionStatus,
+}
+
+/// `PATCH /api/v1/owned/transactions/{id}/status` — sets the clearing
+/// status (XMoney's own: the ETL seeds every transaction `uncleared`).
+#[utoipa::path(
+    patch,
+    path = "/api/v1/owned/transactions/{id}/status",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned transaction handle")),
+    request_body = TransactionStatusInput,
+    responses(
+        (status = 200, description = "The updated transaction", body = OwnedTransaction),
+        (status = 400, description = "Invalid status", body = ErrorResponse),
+        (status = 404, description = "Unknown transaction", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_transaction_status(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<TransactionStatusInput>,
+) -> Result<Json<OwnedTransaction>, ErrorResponse> {
+    let owned = state.owned.clone();
+    let transaction = blocking(move || owned.set_transaction_status(id, input.status))
+        .await
+        .map_err(api_error)?;
+    // Log-safe: the handle and the status only, never the money.
+    tracing::info!(
+        transaction_id = transaction.id,
+        status = transaction.status.as_str(),
+        "transaction status changed"
+    );
+    Ok(Json(transaction))
+}
+
+/// `GET /api/v1/owned/categories` — every category with its owned handle
+/// (the register's filter dropdowns; ordered by name).
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/categories",
+    tag = "owned",
+    responses(
+        (status = 200, description = "Categories ordered by name", body = Vec<OwnedCategory>),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_categories(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<OwnedCategory>>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(blocking(move || owned.owned_categories()).await.map_err(api_error)?))
+}
+
+/// `GET /api/v1/owned/payees` — every payee with its owned handle, the
+/// hidden flag and the referencing-transaction count (the register's
+/// filter dropdowns and the categories page; ordered by name).
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/payees",
+    tag = "owned",
+    responses(
+        (status = 200, description = "Payees ordered by name", body = Vec<OwnedPayee>),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_payees(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<OwnedPayee>>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(blocking(move || owned.owned_payees()).await.map_err(api_error)?))
+}
+
+/// `POST /api/v1/owned/categories` — creates a category inside XMoney
+/// (`source_id` stays `NULL`; the ETL never touches it).
+#[utoipa::path(
+    post,
+    path = "/api/v1/owned/categories",
+    tag = "owned",
+    request_body = CategoryInput,
+    responses(
+        (status = 201, description = "The created category", body = OwnedCategory),
+        (status = 400, description = "Invalid input (empty name or unknown parent)", body = ErrorResponse),
+        (status = 404, description = "Unknown parent category", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_category_create(
+    State(state): State<AppState>,
+    Json(input): Json<CategoryInput>,
+) -> Result<(StatusCode, Json<OwnedCategory>), ErrorResponse> {
+    let owned = state.owned.clone();
+    let category = blocking(move || owned.create_category(&input))
+        .await
+        .map_err(api_error)?;
+    // Log-safe: the handle only, never the name.
+    tracing::info!(category_id = category.id, "category created");
+    Ok((StatusCode::CREATED, Json(category)))
+}
+
+/// `PATCH /api/v1/owned/categories/{id}` — replaces the managed fields
+/// (name, parent, tax); a parent move into the category's own subtree
+/// is rejected (`invalid_parameter`).
+#[utoipa::path(
+    patch,
+    path = "/api/v1/owned/categories/{id}",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned category handle")),
+    request_body = CategoryInput,
+    responses(
+        (status = 200, description = "The updated category", body = OwnedCategory),
+        (status = 400, description = "Invalid input (empty name, unknown parent or cycle)", body = ErrorResponse),
+        (status = 404, description = "Unknown category or parent", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_category_update(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<CategoryInput>,
+) -> Result<Json<OwnedCategory>, ErrorResponse> {
+    let owned = state.owned.clone();
+    let category = blocking(move || owned.update_category(id, &input))
+        .await
+        .map_err(api_error)?;
+    tracing::info!(category_id = category.id, "category updated");
+    Ok(Json(category))
+}
+
+/// `DELETE /api/v1/owned/categories/{id}` — removes an unused category;
+/// a category still referenced (transactions, splits, budget items,
+/// children, SIC mappings) is a conflict (409).
+#[utoipa::path(
+    delete,
+    path = "/api/v1/owned/categories/{id}",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned category handle")),
+    responses(
+        (status = 204, description = "The category was removed"),
+        (status = 404, description = "Unknown category", body = ErrorResponse),
+        (status = 409, description = "Category still in use", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_category_remove(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ErrorResponse> {
+    let owned = state.owned.clone();
+    blocking(move || owned.delete_category(id))
+        .await
+        .map_err(api_error)?;
+    tracing::info!(category_id = id, "category deleted");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /api/v1/owned/payees` — creates a payee inside XMoney
+/// (`source_id` stays `NULL`).
+#[utoipa::path(
+    post,
+    path = "/api/v1/owned/payees",
+    tag = "owned",
+    request_body = PayeeInput,
+    responses(
+        (status = 201, description = "The created payee", body = OwnedPayee),
+        (status = 400, description = "Invalid input (empty name)", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_payee_create(
+    State(state): State<AppState>,
+    Json(input): Json<PayeeInput>,
+) -> Result<(StatusCode, Json<OwnedPayee>), ErrorResponse> {
+    let owned = state.owned.clone();
+    let payee = blocking(move || owned.create_payee(&input))
+        .await
+        .map_err(api_error)?;
+    tracing::info!(payee_id = payee.id, "payee created");
+    Ok((StatusCode::CREATED, Json(payee)))
+}
+
+/// `PATCH /api/v1/owned/payees/{id}` — replaces the managed fields
+/// (name, hidden); a full replace, not a merge.
+#[utoipa::path(
+    patch,
+    path = "/api/v1/owned/payees/{id}",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned payee handle")),
+    request_body = PayeeInput,
+    responses(
+        (status = 200, description = "The updated payee", body = OwnedPayee),
+        (status = 400, description = "Invalid input", body = ErrorResponse),
+        (status = 404, description = "Unknown payee", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_payee_update(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<PayeeInput>,
+) -> Result<Json<OwnedPayee>, ErrorResponse> {
+    let owned = state.owned.clone();
+    let payee = blocking(move || owned.update_payee(id, &input))
+        .await
+        .map_err(api_error)?;
+    tracing::info!(payee_id = payee.id, "payee updated");
+    Ok(Json(payee))
+}
+
+/// `DELETE /api/v1/owned/payees/{id}` — removes an unused payee; a
+/// payee referenced by transactions is a conflict (409).
+#[utoipa::path(
+    delete,
+    path = "/api/v1/owned/payees/{id}",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned payee handle")),
+    responses(
+        (status = 204, description = "The payee was removed"),
+        (status = 404, description = "Unknown payee", body = ErrorResponse),
+        (status = 409, description = "Payee still in use", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_payee_remove(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ErrorResponse> {
+    let owned = state.owned.clone();
+    blocking(move || owned.delete_payee(id))
+        .await
+        .map_err(api_error)?;
+    tracing::info!(payee_id = id, "payee deleted");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /api/v1/owned/sic-mappings` — every SIC → category mapping,
+/// ordered by code (read-only: the ETL re-syncs it from the source).
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/sic-mappings",
+    tag = "owned",
+    responses(
+        (status = 200, description = "SIC mappings ordered by code", body = Vec<SicMapping>),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_sic_mappings(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<SicMapping>>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(blocking(move || owned.sic_mappings()).await.map_err(api_error)?))
+}
+
+/// `GET /api/v1/owned/reports/annual` — the per-year
+/// income/expense/net aggregates of the owned ledger (Task 009),
+/// newest year first: the same exclusions the source's
+/// `v_RENDCONTO_ANNUALE` applies (NULL dates, transfer legs, `Trasf.%`
+/// categories). The figures are unconverted sums across currencies.
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/reports/annual",
+    tag = "owned",
+    responses(
+        (status = 200, description = "Annual aggregates, newest year first", body = Vec<AnnualReport>),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_annual_reports(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<AnnualReport>>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(
+        blocking(move || owned.annual_reports())
+            .await
+            .map_err(api_error)?,
+    ))
+}
+
+/// `GET /api/v1/owned/transactions/{id}/splits` — the splits of a
+/// transaction, oldest first.
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/transactions/{id}/splits",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned transaction handle")),
+    responses(
+        (status = 200, description = "The transaction's splits", body = Vec<TransactionSplit>),
+        (status = 404, description = "Unknown transaction", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_transaction_splits(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<Vec<TransactionSplit>>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(
+        blocking(move || owned.transaction_splits(id)).await.map_err(api_error)?,
+    ))
+}
+
+/// `POST /api/v1/owned/transactions/{id}/splits` — adds a split.
+#[utoipa::path(
+    post,
+    path = "/api/v1/owned/transactions/{id}/splits",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned transaction handle")),
+    request_body = SplitInput,
+    responses(
+        (status = 201, description = "The created split", body = TransactionSplit),
+        (status = 400, description = "Invalid input (unknown category)", body = ErrorResponse),
+        (status = 404, description = "Unknown transaction", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_split_create(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<SplitInput>,
+) -> Result<(StatusCode, Json<TransactionSplit>), ErrorResponse> {
+    let owned = state.owned.clone();
+    let split = blocking(move || owned.add_split(id, &input))
+        .await
+        .map_err(api_error)?;
+    // Log-safe: the handles only, never the amount.
+    tracing::info!(transaction_id = id, split_id = split.id, "split added");
+    Ok((StatusCode::CREATED, Json(split)))
+}
+
+/// `DELETE /api/v1/owned/splits/{id}` — removes a split (the transaction
+/// itself is never removed).
+#[utoipa::path(
+    delete,
+    path = "/api/v1/owned/splits/{id}",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned split handle")),
+    responses(
+        (status = 204, description = "The split was removed"),
+        (status = 404, description = "Unknown split", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_split_remove(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ErrorResponse> {
+    let owned = state.owned.clone();
+    blocking(move || owned.remove_split(id)).await.map_err(api_error)?;
+    tracing::info!(split_id = id, "split removed");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------------------------------------------------------------------------
+// Recurrences & schedule (Task 010): the recurrence rules, their
+// lazily materialised occurrences (record/skip/move), pause/resume and
+// the per-account cash-flow projection.
+// ---------------------------------------------------------------------------
+
+/// Query parameters of `GET /owned/occurrences`.
+#[derive(Deserialize, IntoParams)]
+pub struct OccurrencesParams {
+    /// Restrict to one account (owned handle).
+    pub account: Option<i64>,
+    /// Inclusive start date, ISO `YYYY-MM-DD`.
+    pub from: Option<String>,
+    /// Inclusive end date, ISO `YYYY-MM-DD`.
+    pub to: Option<String>,
+}
+
+/// Query parameters of `GET /owned/projection`.
+#[derive(Deserialize, IntoParams)]
+pub struct ProjectionParams {
+    /// The account to project (owned handle; required).
+    pub account: Option<i64>,
+    /// Inclusive window start, ISO `YYYY-MM-DD` (required).
+    pub from: Option<String>,
+    /// Inclusive window end, ISO `YYYY-MM-DD` (required).
+    pub to: Option<String>,
+}
+
+/// `GET /api/v1/owned/recurrences` — every recurrence rule, ordered by
+/// account name then start date.
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/recurrences",
+    tag = "owned",
+    responses(
+        (status = 200, description = "Recurrence rules with resolved names", body = Vec<OwnedRecurrence>),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_recurrences(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<OwnedRecurrence>>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(blocking(move || owned.recurrences()).await.map_err(api_error)?))
+}
+
+/// `POST /api/v1/owned/recurrences` — creates a rule inside XMoney
+/// (`source_id` stays `NULL`) and materialises its occurrence grid.
+#[utoipa::path(
+    post,
+    path = "/api/v1/owned/recurrences",
+    tag = "owned",
+    request_body = RecurrenceInput,
+    responses(
+        (status = 201, description = "The created rule", body = OwnedRecurrence),
+        (status = 400, description = "Invalid input (unknown handle, bad dates)", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_recurrence_create(
+    State(state): State<AppState>,
+    Json(input): Json<RecurrenceInput>,
+) -> Result<(StatusCode, Json<OwnedRecurrence>), ErrorResponse> {
+    let owned = state.owned.clone();
+    let recurrence = blocking(move || owned.create_recurrence(&input))
+        .await
+        .map_err(api_error)?;
+    // Log-safe: the handle only, never the name or the money.
+    tracing::info!(recurrence_id = recurrence.id, "recurrence created");
+    Ok((StatusCode::CREATED, Json(recurrence)))
+}
+
+/// `PATCH /api/v1/owned/recurrences/{id}` — replaces the managed fields
+/// (full replace; `paused` is its own endpoint). The rule's pending
+/// occurrences are dropped and the grid re-materialised (ADR-021).
+#[utoipa::path(
+    patch,
+    path = "/api/v1/owned/recurrences/{id}",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned recurrence handle")),
+    request_body = RecurrenceInput,
+    responses(
+        (status = 200, description = "The updated rule", body = OwnedRecurrence),
+        (status = 400, description = "Invalid input", body = ErrorResponse),
+        (status = 404, description = "Unknown recurrence", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_recurrence_update(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<RecurrenceInput>,
+) -> Result<Json<OwnedRecurrence>, ErrorResponse> {
+    let owned = state.owned.clone();
+    let recurrence = blocking(move || owned.update_recurrence(id, &input))
+        .await
+        .map_err(api_error)?;
+    tracing::info!(recurrence_id = recurrence.id, "recurrence updated");
+    Ok(Json(recurrence))
+}
+
+/// `POST /api/v1/owned/recurrences/{id}/pause` — hides the rule's
+/// occurrences from the schedule; the row and its recorded
+/// transactions never move.
+#[utoipa::path(
+    post,
+    path = "/api/v1/owned/recurrences/{id}/pause",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned recurrence handle")),
+    responses(
+        (status = 200, description = "The paused rule", body = OwnedRecurrence),
+        (status = 404, description = "Unknown recurrence", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_recurrence_pause(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<OwnedRecurrence>, ErrorResponse> {
+    let owned = state.owned.clone();
+    let recurrence = blocking(move || owned.set_recurrence_paused(id, true))
+        .await
+        .map_err(api_error)?;
+    tracing::info!(recurrence_id = recurrence.id, paused = true, "recurrence paused");
+    Ok(Json(recurrence))
+}
+
+/// `POST /api/v1/owned/recurrences/{id}/resume` — re-anchors the grid
+/// (due dates missed while paused are re-materialised).
+#[utoipa::path(
+    post,
+    path = "/api/v1/owned/recurrences/{id}/resume",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned recurrence handle")),
+    responses(
+        (status = 200, description = "The resumed rule", body = OwnedRecurrence),
+        (status = 404, description = "Unknown recurrence", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_recurrence_resume(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<OwnedRecurrence>, ErrorResponse> {
+    let owned = state.owned.clone();
+    let recurrence = blocking(move || owned.set_recurrence_paused(id, false))
+        .await
+        .map_err(api_error)?;
+    tracing::info!(recurrence_id = recurrence.id, paused = false, "recurrence resumed");
+    Ok(Json(recurrence))
+}
+
+/// `DELETE /api/v1/owned/recurrences/{id}` — removes the rule; its
+/// occurrences go with it (cascade), recorded transactions stay.
+#[utoipa::path(
+    delete,
+    path = "/api/v1/owned/recurrences/{id}",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned recurrence handle")),
+    responses(
+        (status = 204, description = "The rule was removed"),
+        (status = 404, description = "Unknown recurrence", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_recurrence_remove(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ErrorResponse> {
+    let owned = state.owned.clone();
+    blocking(move || owned.delete_recurrence(id)).await.map_err(api_error)?;
+    tracing::info!(recurrence_id = id, "recurrence removed");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /api/v1/owned/occurrences` — the schedule: every occurrence
+/// (materialising the grid first), oldest first, paused rules excluded.
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/occurrences",
+    tag = "owned",
+    params(OccurrencesParams),
+    responses(
+        (status = 200, description = "Occurrences with resolved rule fields, oldest first", body = Vec<OwnedOccurrence>),
+        (status = 400, description = "Invalid filter (account, from, to)", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_occurrences(
+    State(state): State<AppState>,
+    Query(params): Query<OccurrencesParams>,
+) -> Result<Json<Vec<OwnedOccurrence>>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(
+        blocking(move || {
+            OccurrenceQuery::new(params.account, params.from, params.to)
+                .and_then(|query| owned.occurrences(&query))
+        })
+        .await
+        .map_err(api_error)?,
+    ))
+}
+
+/// `PATCH /api/v1/owned/occurrences/{id}` — moves a pending occurrence
+/// or flips it between pending and skipped (recorded is terminal).
+#[utoipa::path(
+    patch,
+    path = "/api/v1/owned/occurrences/{id}",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned occurrence handle")),
+    request_body = OccurrenceInput,
+    responses(
+        (status = 200, description = "The updated occurrence", body = OwnedOccurrence),
+        (status = 400, description = "Invalid input", body = ErrorResponse),
+        (status = 404, description = "Unknown occurrence", body = ErrorResponse),
+        (status = 409, description = "The occurrence is recorded (or the date is taken)", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_occurrence_update(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<OccurrenceInput>,
+) -> Result<Json<OwnedOccurrence>, ErrorResponse> {
+    let owned = state.owned.clone();
+    let occurrence = blocking(move || owned.update_occurrence(id, &input))
+        .await
+        .map_err(api_error)?;
+    tracing::info!(occurrence_id = occurrence.id, "occurrence updated");
+    Ok(Json(occurrence))
+}
+
+/// `POST /api/v1/owned/occurrences/{id}/record` — BIL-001's "record
+/// once": creates the transaction (the first user-created one —
+/// `source_id` stays `NULL`, status defaults to `uncleared`) and marks
+/// the occurrence recorded.
+#[utoipa::path(
+    post,
+    path = "/api/v1/owned/occurrences/{id}/record",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned occurrence handle")),
+    responses(
+        (status = 201, description = "The created transaction", body = OwnedTransaction),
+        (status = 404, description = "Unknown occurrence", body = ErrorResponse),
+        (status = 409, description = "The occurrence is already recorded or skipped", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_occurrence_record(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<(StatusCode, Json<OwnedTransaction>), ErrorResponse> {
+    let owned = state.owned.clone();
+    let transaction = blocking(move || owned.record_occurrence(id))
+        .await
+        .map_err(api_error)?;
+    // Log-safe: the handles only, never the money.
+    tracing::info!(
+        occurrence_id = id,
+        transaction_id = transaction.id,
+        "occurrence recorded"
+    );
+    Ok((StatusCode::CREATED, Json(transaction)))
+}
+
+/// `GET /api/v1/owned/projection` — the cash-flow projection (BIL-002):
+/// the account's balance at `from`, its scheduled flows inside
+/// `[from, to]` and the closing balance.
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/projection",
+    tag = "owned",
+    params(ProjectionParams),
+    responses(
+        (status = 200, description = "Opening balance, scheduled flows and closing balance", body = CashFlowProjection),
+        (status = 400, description = "Invalid input (account, from and to are required)", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_projection(
+    State(state): State<AppState>,
+    Query(params): Query<ProjectionParams>,
+) -> Result<Json<CashFlowProjection>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(
+        blocking(move || {
+            ProjectionQuery::new(params.account, params.from, params.to)
+                .and_then(|query| owned.cash_flow_projection(&query))
+        })
+        .await
+        .map_err(api_error)?,
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// Budgets (Task 011): the plan-vs-actual budgets — nested read model,
+// the write path for budgets and their lines, and the variance report.
+// ---------------------------------------------------------------------------
+
+/// `GET /api/v1/owned/budgets` — every budget with its lines, ordered
+/// by id.
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/budgets",
+    tag = "owned",
+    responses(
+        (status = 200, description = "Budgets with their lines and resolved category names", body = Vec<OwnedBudget>),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_budgets(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<OwnedBudget>>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(blocking(move || owned.budgets()).await.map_err(api_error)?))
+}
+
+/// `POST /api/v1/owned/budgets` — creates a budget inside XMoney
+/// (`source_id` stays `NULL`).
+#[utoipa::path(
+    post,
+    path = "/api/v1/owned/budgets",
+    tag = "owned",
+    request_body = BudgetInput,
+    responses(
+        (status = 201, description = "The created budget", body = OwnedBudget),
+        (status = 400, description = "Invalid input (bad dates or reversed period)", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_budget_create(
+    State(state): State<AppState>,
+    Json(input): Json<BudgetInput>,
+) -> Result<(StatusCode, Json<OwnedBudget>), ErrorResponse> {
+    let owned = state.owned.clone();
+    let budget = blocking(move || owned.create_budget(&input))
+        .await
+        .map_err(api_error)?;
+    // Log-safe: the handle only, never the name or the money.
+    tracing::info!(budget_id = budget.id, "budget created");
+    Ok((StatusCode::CREATED, Json(budget)))
+}
+
+/// `PATCH /api/v1/owned/budgets/{id}` — replaces the managed fields
+/// (name and period; the lines are their own endpoints).
+#[utoipa::path(
+    patch,
+    path = "/api/v1/owned/budgets/{id}",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned budget handle")),
+    request_body = BudgetInput,
+    responses(
+        (status = 200, description = "The updated budget", body = OwnedBudget),
+        (status = 400, description = "Invalid input", body = ErrorResponse),
+        (status = 404, description = "Unknown budget", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_budget_update(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<BudgetInput>,
+) -> Result<Json<OwnedBudget>, ErrorResponse> {
+    let owned = state.owned.clone();
+    let budget = blocking(move || owned.update_budget(id, &input))
+        .await
+        .map_err(api_error)?;
+    tracing::info!(budget_id = budget.id, "budget updated");
+    Ok(Json(budget))
+}
+
+/// `DELETE /api/v1/owned/budgets/{id}` — removes the budget; its lines
+/// go with it (cascade, 0001).
+#[utoipa::path(
+    delete,
+    path = "/api/v1/owned/budgets/{id}",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned budget handle")),
+    responses(
+        (status = 204, description = "The budget was removed"),
+        (status = 404, description = "Unknown budget", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_budget_remove(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ErrorResponse> {
+    let owned = state.owned.clone();
+    blocking(move || owned.delete_budget(id)).await.map_err(api_error)?;
+    tracing::info!(budget_id = id, "budget removed");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /api/v1/owned/budgets/{id}/variance` — the plan-vs-actual
+/// report (BUD-001): every line's plan for the period, the category's
+/// ledger sum and the variance (positive = within budget). A budget
+/// without a closed period reports the plan alone.
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/budgets/{id}/variance",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned budget handle")),
+    responses(
+        (status = 200, description = "The variance report", body = BudgetVariance),
+        (status = 404, description = "Unknown budget", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_budget_variance(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<BudgetVariance>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(blocking(move || owned.budget_variance(id)).await.map_err(api_error)?))
+}
+
+/// `POST /api/v1/owned/budget-items` — adds a plan line to a budget
+/// (`source_id` stays `NULL`); amounts are non-negative.
+#[utoipa::path(
+    post,
+    path = "/api/v1/owned/budget-items",
+    tag = "owned",
+    request_body = BudgetItemInput,
+    responses(
+        (status = 201, description = "The created line", body = OwnedBudgetItem),
+        (status = 400, description = "Invalid input (unknown handle, negative amount)", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_budget_item_create(
+    State(state): State<AppState>,
+    Json(input): Json<BudgetItemInput>,
+) -> Result<(StatusCode, Json<OwnedBudgetItem>), ErrorResponse> {
+    let owned = state.owned.clone();
+    let item = blocking(move || owned.create_budget_item(&input))
+        .await
+        .map_err(api_error)?;
+    tracing::info!(budget_item_id = item.id, budget_id = item.budget_id, "budget item created");
+    Ok((StatusCode::CREATED, Json(item)))
+}
+
+/// `PATCH /api/v1/owned/budget-items/{id}` — replaces the line's
+/// managed fields (owning budget, category, amounts).
+#[utoipa::path(
+    patch,
+    path = "/api/v1/owned/budget-items/{id}",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned budget-item handle")),
+    request_body = BudgetItemInput,
+    responses(
+        (status = 200, description = "The updated line", body = OwnedBudgetItem),
+        (status = 400, description = "Invalid input", body = ErrorResponse),
+        (status = 404, description = "Unknown budget item", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_budget_item_update(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<BudgetItemInput>,
+) -> Result<Json<OwnedBudgetItem>, ErrorResponse> {
+    let owned = state.owned.clone();
+    let item = blocking(move || owned.update_budget_item(id, &input))
+        .await
+        .map_err(api_error)?;
+    tracing::info!(budget_item_id = item.id, "budget item updated");
+    Ok(Json(item))
+}
+
+/// `DELETE /api/v1/owned/budget-items/{id}` — removes the line; the
+/// budget stays.
+#[utoipa::path(
+    delete,
+    path = "/api/v1/owned/budget-items/{id}",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned budget-item handle")),
+    responses(
+        (status = 204, description = "The line was removed"),
+        (status = 404, description = "Unknown budget item", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_budget_item_remove(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ErrorResponse> {
+    let owned = state.owned.clone();
+    blocking(move || owned.delete_budget_item(id)).await.map_err(api_error)?;
+    tracing::info!(budget_item_id = id, "budget item removed");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------------------------------------------------------------------------
+// Investments & portfolios (Task 012): the securities registry, the
+// position write path, the as-of portfolio valuation, the manual price
+// observations and the investment-transaction expansion.
+// ---------------------------------------------------------------------------
+
+/// `GET /api/v1/owned/securities` — the securities registry, ordered
+/// by name: the currency ISO resolved, Money's watchlist flag and the
+/// bond fields (maturity/coupon) carried from the ETL.
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/securities",
+    tag = "owned",
+    responses(
+        (status = 200, description = "Securities with resolved currency ISO codes", body = Vec<OwnedSecurity>),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_securities(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<OwnedSecurity>>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(blocking(move || owned.securities()).await.map_err(api_error)?))
+}
+
+/// `GET /api/v1/owned/positions` — every position with its security
+/// and account names and currency ISOs resolved (an account-less
+/// position keeps `NULL`, exactly like the source's rows 2/4).
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/positions",
+    tag = "owned",
+    responses(
+        (status = 200, description = "Positions ordered by security name", body = Vec<OwnedPosition>),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_positions(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<OwnedPosition>>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(blocking(move || owned.positions()).await.map_err(api_error)?))
+}
+
+/// `POST /api/v1/owned/positions` — creates a position inside XMoney
+/// (`source_id` stays `NULL`); the quantity is non-negative, the
+/// account optional.
+#[utoipa::path(
+    post,
+    path = "/api/v1/owned/positions",
+    tag = "owned",
+    request_body = PositionInput,
+    responses(
+        (status = 201, description = "The created position", body = OwnedPosition),
+        (status = 400, description = "Invalid input (unknown handle, negative quantity)", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_position_create(
+    State(state): State<AppState>,
+    Json(input): Json<PositionInput>,
+) -> Result<(StatusCode, Json<OwnedPosition>), ErrorResponse> {
+    let owned = state.owned.clone();
+    let position = blocking(move || owned.create_position(&input))
+        .await
+        .map_err(api_error)?;
+    // Log-safe: the handles only, never the name or the quantity.
+    tracing::info!(position_id = position.id, "position created");
+    Ok((StatusCode::CREATED, Json(position)))
+}
+
+/// `PATCH /api/v1/owned/positions/{id}` — replaces the position's
+/// managed fields (security, account, quantity).
+#[utoipa::path(
+    patch,
+    path = "/api/v1/owned/positions/{id}",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned position handle")),
+    request_body = PositionInput,
+    responses(
+        (status = 200, description = "The updated position", body = OwnedPosition),
+        (status = 400, description = "Invalid input", body = ErrorResponse),
+        (status = 404, description = "Unknown position", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_position_update(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<PositionInput>,
+) -> Result<Json<OwnedPosition>, ErrorResponse> {
+    let owned = state.owned.clone();
+    let position = blocking(move || owned.update_position(id, &input))
+        .await
+        .map_err(api_error)?;
+    tracing::info!(position_id = position.id, "position updated");
+    Ok(Json(position))
+}
+
+/// `DELETE /api/v1/owned/positions/{id}` — removes the position; the
+/// security and the price history stay.
+#[utoipa::path(
+    delete,
+    path = "/api/v1/owned/positions/{id}",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned position handle")),
+    responses(
+        (status = 204, description = "The position was removed"),
+        (status = 404, description = "Unknown position", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_position_remove(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ErrorResponse> {
+    let owned = state.owned.clone();
+    blocking(move || owned.delete_position(id)).await.map_err(api_error)?;
+    tracing::info!(position_id = id, "position removed");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Query parameters of `GET /owned/portfolio`.
+#[derive(Deserialize, IntoParams)]
+pub struct PortfolioParams {
+    /// The valuation date, ISO `YYYY-MM-DD` (required): quotes and FX
+    /// rates dated after it never appear (T05).
+    pub as_of: Option<String>,
+}
+
+/// `GET /api/v1/owned/portfolio?as_of=` — the portfolio valuation
+/// (VAL-001): positions grouped per account, each valued from its
+/// last-valid quote (fresh/stale/missing, T06/T10), with the
+/// allocated acquisition cost, the unrealised gain and the FX
+/// conversion. `complete` is false while any position lacks a value.
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/portfolio",
+    tag = "owned",
+    params(PortfolioParams),
+    responses(
+        (status = 200, description = "The portfolio valuation, grouped per account", body = PortfolioValuation),
+        (status = 400, description = "Invalid input (missing or malformed as_of)", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_portfolio(
+    State(state): State<AppState>,
+    Query(params): Query<PortfolioParams>,
+) -> Result<Json<PortfolioValuation>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(
+        blocking(move || {
+            PortfolioQuery::new(params.as_of).and_then(|query| owned.portfolio(&query))
+        })
+        .await
+        .map_err(api_error)?,
+    ))
+}
+
+/// Query parameters of `GET /owned/price-observations`.
+#[derive(Deserialize, IntoParams)]
+pub struct PriceObservationsParams {
+    /// Restrict to one security (owned handle).
+    pub security: Option<i64>,
+    /// Inclusive start date, ISO `YYYY-MM-DD`.
+    pub from: Option<String>,
+    /// Inclusive end date, ISO `YYYY-MM-DD`.
+    pub to: Option<String>,
+}
+
+/// `GET /api/v1/owned/price-observations` — the price history, ordered
+/// by date: source quotes and manual entries together.
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/price-observations",
+    tag = "owned",
+    params(PriceObservationsParams),
+    responses(
+        (status = 200, description = "Price observations ordered by date", body = Vec<OwnedPriceObservation>),
+        (status = 400, description = "Invalid input (reversed date range)", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_price_observations(
+    State(state): State<AppState>,
+    Query(params): Query<PriceObservationsParams>,
+) -> Result<Json<Vec<OwnedPriceObservation>>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(
+        blocking(move || {
+            PriceObservationQuery::new(params.security, params.from, params.to)
+                .and_then(|query| owned.price_observations(&query))
+        })
+        .await
+        .map_err(api_error)?,
+    ))
+}
+
+/// `POST /api/v1/owned/price-observations` — records a manual price
+/// entry (PRC-001): `source_id` stays `NULL` (manual), the price is
+/// non-negative. Append-only history: the ETL never touches it.
+#[utoipa::path(
+    post,
+    path = "/api/v1/owned/price-observations",
+    tag = "owned",
+    request_body = PriceObservationInput,
+    responses(
+        (status = 201, description = "The created observation", body = OwnedPriceObservation),
+        (status = 400, description = "Invalid input (unknown handle, negative price)", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_price_observation_create(
+    State(state): State<AppState>,
+    Json(input): Json<PriceObservationInput>,
+) -> Result<(StatusCode, Json<OwnedPriceObservation>), ErrorResponse> {
+    let owned = state.owned.clone();
+    let observation = blocking(move || owned.create_price_observation(&input))
+        .await
+        .map_err(api_error)?;
+    tracing::info!(observation_id = observation.id, "price observation created");
+    Ok((StatusCode::CREATED, Json(observation)))
+}
+
+/// `DELETE /api/v1/owned/price-observations/{id}` — removes one
+/// observation (a manual correction; the rest of the history stays).
+#[utoipa::path(
+    delete,
+    path = "/api/v1/owned/price-observations/{id}",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned price-observation handle")),
+    responses(
+        (status = 204, description = "The observation was removed"),
+        (status = 404, description = "Unknown price observation", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_price_observation_remove(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ErrorResponse> {
+    let owned = state.owned.clone();
+    blocking(move || owned.delete_price_observation(id)).await.map_err(api_error)?;
+    tracing::info!(observation_id = id, "price observation removed");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Query parameters of `GET /owned/investment-transactions`.
+#[derive(Deserialize, IntoParams)]
+pub struct InvestmentTransactionsParams {
+    /// Restrict to one security (owned handle).
+    pub security: Option<i64>,
+}
+
+/// `GET /api/v1/owned/investment-transactions` — the ledger
+/// transactions that moved a security, with their `TRN_INV` details
+/// (INV-001): amount/currency are the account ledger's, price/
+/// quantity/commission/lot are the investment details.
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/investment-transactions",
+    tag = "owned",
+    params(InvestmentTransactionsParams),
+    responses(
+        (status = 200, description = "Investment transactions, newest first", body = Vec<OwnedInvestmentTransaction>),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_investment_transactions(
+    State(state): State<AppState>,
+    Query(params): Query<InvestmentTransactionsParams>,
+) -> Result<Json<Vec<OwnedInvestmentTransaction>>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(
+        blocking(move || owned.investment_transactions(params.security))
+            .await
+            .map_err(api_error)?,
+    ))
+}
+
+/// Body of `POST /auth/login` (Task 013).
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct LoginInput {
+    /// The single-user password.
+    pub password: String,
+}
+
+/// Body of a successful `POST /auth/login` (Task 013).
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub struct LoginOutput {
+    /// The stateless session token (`Authorization: Bearer <token>`).
+    pub token: String,
+    /// Expiry, Unix epoch seconds.
+    pub expires_at: i64,
+}
+
+/// Body of `GET /auth/status` (Task 013).
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub struct AuthStatus {
+    /// Whether the password gate is enabled on this deployment.
+    pub enabled: bool,
+}
+
+/// `GET /api/v1/auth/status` — lets the SPA decide whether to show
+/// the login page. Always open (it reveals nothing but the mode).
+#[utoipa::path(
+    get,
+    path = "/api/v1/auth/status",
+    tag = "auth",
+    responses(
+        (status = 200, description = "Authentication mode", body = AuthStatus),
+    )
+)]
+pub async fn auth_status(State(state): State<AppState>) -> Json<AuthStatus> {
+    Json(AuthStatus {
+        enabled: state.auth.is_some(),
+    })
+}
+
+/// `POST /api/v1/auth/login` — verifies the password and issues a
+/// stateless session token ([`crate::auth`]). When the gate is
+/// disabled the endpoint answers `409 invalid_parameter`: the SPA
+/// checks [`auth_status`] first and never calls it.
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/login",
+    tag = "auth",
+    request_body = LoginInput,
+    responses(
+        (status = 200, description = "Session token issued", body = LoginOutput),
+        (status = 401, description = "Wrong password", body = ErrorResponse),
+        (status = 409, description = "Authentication disabled", body = ErrorResponse),
+    )
+)]
+pub async fn auth_login(
+    State(state): State<AppState>,
+    Json(input): Json<LoginInput>,
+) -> Result<(StatusCode, Json<LoginOutput>), ErrorResponse> {
+    let config = state.auth.clone().ok_or_else(|| {
+        ErrorResponse::auth("auth_disabled", "authentication is disabled on this deployment")
+    })?;
+    if !crate::auth::constant_time_eq(&config.password, &input.password) {
+        return Err(ErrorResponse::auth("unauthenticated", "wrong password"));
+    }
+    let (token, expires_at) = config.issue();
+    tracing::info!(expires_at, "session issued");
+    Ok((StatusCode::OK, Json(LoginOutput { token, expires_at })))
+}
+
+// ---------------------------------------------------------------------------
+// Backup & restore (Task 014 — ADR-025): timestamped snapshots of the
+// XMoney-owned database in the backup directory, with retention pruning.
+// ---------------------------------------------------------------------------
+
+/// `GET /api/v1/owned/backups` — every backup file, newest first. An
+/// empty list (not an error) before the first backup.
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/backups",
+    tag = "owned",
+    responses(
+        (status = 200, description = "Backup files ordered newest first (name, size, UTC timestamp)", body = Vec<BackupInfo>),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_backups(State(state): State<AppState>) -> Result<Json<Vec<BackupInfo>>, ErrorResponse> {
+    let config = state.backup.clone();
+    Ok(Json(blocking(move || crate::backup::list_backups(&config)).await.map_err(api_error)?))
+}
+
+/// `POST /api/v1/owned/backups` — runs an online backup of the owned
+/// database into `xmoney-<UTC stamp>.sqlite` and prunes everything
+/// beyond the retention count.
+#[utoipa::path(
+    post,
+    path = "/api/v1/owned/backups",
+    tag = "owned",
+    responses(
+        (status = 200, description = "The freshly created backup", body = BackupInfo),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_backup_create(State(state): State<AppState>) -> Result<Json<BackupInfo>, ErrorResponse> {
+    let owned = state.owned.clone();
+    let config = state.backup.clone();
+    let info = blocking(move || crate::backup::create_backup(&owned, &config))
+        .await
+        .map_err(api_error)?;
+    // Log-safe: the file name and the size only.
+    tracing::info!(name = %info.name, bytes = info.size_bytes, "owned database backed up");
+    Ok(Json(info))
+}
+
+/// `POST /api/v1/owned/backups/{name}/restore` — replaces the owned
+/// database's contents with the named backup, in place.
+#[utoipa::path(
+    post,
+    path = "/api/v1/owned/backups/{name}/restore",
+    tag = "owned",
+    params(("name" = String, Path, description = "Backup file name (`xmoney-YYYYMMDD-HHMMSS.sqlite`)")),
+    responses(
+        (status = 200, description = "The restored backup", body = BackupInfo),
+        (status = 400, description = "Name outside the backup pattern", body = ErrorResponse),
+        (status = 404, description = "Unknown backup", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_backup_restore(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+) -> Result<Json<BackupInfo>, ErrorResponse> {
+    let owned = state.owned.clone();
+    let config = state.backup.clone();
+    let info = blocking(move || crate::backup::restore_backup(&owned, &config, &name))
+        .await
+        .map_err(api_error)?;
+    tracing::info!(name = %info.name, "owned database restored from backup");
+    Ok(Json(info))
+}

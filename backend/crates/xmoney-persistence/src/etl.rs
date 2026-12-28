@@ -1,0 +1,978 @@
+//! One-way ETL from the immutable source into the owned database (Task 004).
+//!
+//! This is the only module that sees **both** adapters, which is why the
+//! orchestration lives here rather than in core (core holds the report
+//! shapes only) or in the API (which merely triggers it).
+//!
+//! Design:
+//! - **One-way**: source → owned, never back. The source stays
+//!   immutable; the owned database is the writable half.
+//! - **Idempotent**: every family upserts on `source_id`
+//!   (`ON CONFLICT(source_id) DO UPDATE`), so re-runs converge and a
+//!   wiped volume (`docker compose down -v`) is refilled by running the
+//!   ETL again.
+//! - **One transaction**: all ten families migrate inside a single
+//!   owned-database transaction, in foreign-key order
+//!   (currencies → categories → payees → sic_codes → accounts →
+//!   securities → transactions → transfers → budgets → budget_items),
+//!   followed by the Task 010 recurrence backfill (grouped, not a
+//!   row-per-row family — see [`upsert_recurrences`]). A failure
+//!   rolls the whole run back.
+//! - **Quirk mapping is shared, not duplicated**: names/amounts/dates go
+//!   through the same [`crate::domain`] helpers the read-only domain
+//!   queries use (control-char names → `NULL`, single rounding step via
+//!   [`Amount::from_currency_units`], memos verbatim).
+//! - **Reconciliation**: after the commit, every table's row count is
+//!   compared with the source, per-account balances with Money's own
+//!   `v_SALDI_CONTO`, and per-year income/expense/net with
+//!   `v_RENDCONTO_ANNUALE` (recomputed from the owned tables with the
+//!   same exclusion rules: NULL dates, transfer legs, `Trasf.%`
+//!   categories). The report carries counts and aggregates only.
+
+use std::collections::BTreeMap;
+
+use rusqlite::{params, Connection, Transaction};
+use xmoney_core::domain::Amount;
+use xmoney_core::etl::{EtlCheck, EtlReport, EtlTableMigration};
+use xmoney_core::owned::{AccountKind, RecurrenceFrequency};
+use xmoney_core::Result;
+
+use crate::domain::{amt, amt_opt, name, name_opt, opt_i64, text_opt};
+use crate::map_err;
+use crate::owned::{drop_pending_for, ANNUAL_AGGREGATES_SQL_MIGRATED, OwnedDatabase};
+use crate::SqliteDatabase;
+
+/// Tolerance for source-vs-owned aggregate comparisons, in currency
+/// units: Money's views round to 2 decimals while the owned side stores
+/// exact 1/10000 minor units, so half a cent absorbs the rounding plus
+/// any float noise.
+const TOLERANCE: f64 = 0.005;
+
+/// `(owned table, source table)` pairs in foreign-key order — the
+/// migration order and the row-count reconciliation order. The
+/// recurrence family is deliberately **not** here: its owned row count
+/// is the *group* count of the source, not a row-per-row mirror, so
+/// [`reconcile`] checks it separately (`rows/recurrences`).
+const MIGRATION_ORDER: &[(&str, &str)] = &[
+    ("currencies", "CRNC"),
+    ("categories", "CAT"),
+    ("payees", "PAY"),
+    ("sic_codes", "SIC"),
+    ("accounts", "ACCT"),
+    ("securities", "SEC"),
+    ("transactions", "TRN"),
+    ("transfers", "TRN_XFER"),
+    ("positions", "SOQ"),
+    ("price_observations", "SP"),
+    ("investment_details", "TRN_INV"),
+    ("fx_rates", "CRNC_EXCHG"),
+    ("budgets", "BGT"),
+    ("budget_items", "BGT_ITM"),
+];
+
+/// Runs the ETL: migrates the source into the owned database and
+/// reconciles the result. Idempotent — see the module docs.
+pub fn run(source: &SqliteDatabase, owned: &OwnedDatabase) -> Result<EtlReport> {
+    let src = SqliteDatabase::connect(source.path())?;
+    let mut own = owned.connect()?;
+    let ran_at = now_utc(&own)?;
+    let migrated = migrate(&src, &mut own)?;
+    let checks = reconcile(&src, &own)?;
+    let ok = checks.iter().all(|c| c.ok);
+    Ok(EtlReport {
+        ran_at,
+        migrated,
+        checks,
+        ok,
+    })
+}
+
+fn now_utc(conn: &Connection) -> Result<String> {
+    conn.query_row(
+        "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+        [],
+        |r| r.get(0),
+    )
+    .map_err(map_err)
+}
+
+/// Maps a rusqlite result onto the core error.
+fn r<T>(res: rusqlite::Result<T>) -> Result<T> {
+    res.map_err(map_err)
+}
+
+/// Migrates every family inside one transaction, in FK order. Returns
+/// the number of source rows upserted per table.
+fn migrate(src: &Connection, own: &mut Connection) -> Result<Vec<EtlTableMigration>> {
+    let tx = own.transaction().map_err(map_err)?;
+    let mut out = Vec::with_capacity(MIGRATION_ORDER.len());
+    let mut push = |table: &str, rows: Result<i64>| {
+        out.push(EtlTableMigration {
+            table: table.to_string(),
+            rows: rows?,
+        });
+        Ok(())
+    };
+    push("currencies", upsert_currencies(src, &tx))?;
+    push("categories", upsert_categories(src, &tx))?;
+    push("payees", upsert_payees(src, &tx))?;
+    push("sic_codes", upsert_sic_codes(src, &tx))?;
+    push("accounts", upsert_accounts(src, &tx))?;
+    push("securities", upsert_securities(src, &tx))?;
+    push("transactions", upsert_transactions(src, &tx))?;
+    push("transfers", upsert_transfers(src, &tx))?;
+    push("positions", upsert_positions(src, &tx))?;
+    push("price_observations", upsert_price_observations(src, &tx))?;
+    push("investment_details", upsert_investment_details(src, &tx))?;
+    push("fx_rates", upsert_fx_rates(src, &tx))?;
+    push("budgets", upsert_budgets(src, &tx))?;
+    push("budget_items", upsert_budget_items(src, &tx))?;
+    push("recurrences", upsert_recurrences(src, &tx))?;
+    tx.commit().map_err(map_err)?;
+    Ok(out)
+}
+
+fn upsert_currencies(src: &Connection, tx: &Transaction) -> Result<i64> {
+    const SELECT: &str = "SELECT hcrnc, szName, szIsoCode, szSymbol FROM CRNC ORDER BY hcrnc";
+    const UPSERT: &str = "INSERT INTO currencies (source_id, name, iso_code, symbol) \
+         VALUES (?1, ?2, ?3, ?4) \
+         ON CONFLICT(source_id) DO UPDATE SET \
+           name = excluded.name, iso_code = excluded.iso_code, symbol = excluded.symbol";
+    let mut stmt = r(src.prepare(SELECT))?;
+    let rows = r(stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            name(row, 1)?,
+            name_opt(row, 2)?,
+            name_opt(row, 3)?,
+        ))
+    }))?;
+    let mut n = 0;
+    for row in rows {
+        let (source_id, name, iso, symbol) = r(row)?;
+        r(tx.execute(UPSERT, params![source_id, name, iso, symbol]))?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// Categories are upserted in two passes because the parent FK may point
+/// at a row that has not been inserted yet (handle order is not
+/// guaranteed): pass 1 stores name/level/tax with `parent_id = NULL`,
+/// pass 2 resolves `parent_id` through the `source_id` subquery (NULL
+/// when the parent handle is absent).
+fn upsert_categories(src: &Connection, tx: &Transaction) -> Result<i64> {
+    const SELECT: &str =
+        "SELECT hcat, szFull, hcatParent, nLevel, fTax FROM CAT ORDER BY hcat";
+    const UPSERT: &str = "INSERT INTO categories (source_id, name, parent_id, level, tax) \
+         VALUES (?1, ?2, NULL, ?3, ?4) \
+         ON CONFLICT(source_id) DO UPDATE SET \
+           name = excluded.name, level = excluded.level, tax = excluded.tax";
+    const SET_PARENT: &str = "UPDATE categories \
+         SET parent_id = (SELECT id FROM categories WHERE source_id = ?2) \
+         WHERE source_id = ?1";
+    let mut stmt = r(src.prepare(SELECT))?;
+    let rows = r(stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            name(row, 1)?,
+            opt_i64(row, 2)?,
+            opt_i64(row, 3)?,
+            opt_i64(row, 4)?.map(|v| v != 0).unwrap_or(false),
+        ))
+    }))?;
+    let mut n = 0;
+    for row in rows {
+        let (source_id, name, parent, level, tax) = r(row)?;
+        r(tx.execute(
+            UPSERT,
+            params![source_id, name, level, tax as i64],
+        ))?;
+        r(tx.execute(SET_PARENT, params![source_id, parent]))?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// Payees carry the Task 008 `hidden` flag (`PAY.fHidden`). Conflict
+/// policy (ADR-019): the name re-syncs on every run, while `hidden` is
+/// **monotonic** (`MAX(hidden, excluded.hidden)`) — the same policy as
+/// the accounts' `closed` (ADR-016): a later source hide still lands,
+/// and an existing hidden flag is never silently un-set by a re-run.
+/// Payees created inside XMoney (`source_id` NULL) never conflict.
+fn upsert_payees(src: &Connection, tx: &Transaction) -> Result<i64> {
+    const SELECT: &str = "SELECT hpay, szFull, fHidden FROM PAY ORDER BY hpay";
+    const UPSERT: &str = "INSERT INTO payees (source_id, name, hidden) VALUES (?1, ?2, ?3) \
+         ON CONFLICT(source_id) DO UPDATE SET \
+           name = excluded.name, hidden = MAX(hidden, excluded.hidden)";
+    let mut stmt = r(src.prepare(SELECT))?;
+    let rows = r(stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            name(row, 1)?,
+            opt_i64(row, 2)?.map(|v| v != 0).unwrap_or(false),
+        ))
+    }))?;
+    let mut n = 0;
+    for row in rows {
+        let (source_id, name, hidden) = r(row)?;
+        r(tx.execute(UPSERT, params![source_id, name, hidden as i64]))?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// SIC → category mappings (Task 008): the source's `SIC` table maps
+/// every code to a `CAT` handle. The category handle resolves through
+/// the owned `source_id` subquery; a row whose `hcat` is absent from
+/// `CAT` (none in the fixture — all 127 resolve) is skipped, since
+/// `sic_codes.category_id` is `NOT NULL`. The mapping is source-owned:
+/// a re-run re-syncs it unconditionally.
+fn upsert_sic_codes(src: &Connection, tx: &Transaction) -> Result<i64> {
+    const SELECT: &str = "SELECT sic, hcat FROM SIC ORDER BY sic";
+    const UPSERT: &str = "INSERT INTO sic_codes (sic, category_id) VALUES (?1, ?2) \
+         ON CONFLICT(sic) DO UPDATE SET category_id = excluded.category_id";
+    let mut stmt = r(src.prepare(SELECT))?;
+    let rows = r(stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))))?;
+    let mut n = 0;
+    for row in rows {
+        let (sic, hcat) = r(row)?;
+        // Resolve the handle first: a dangling `hcat` skips the row
+        // instead of tripping the `NOT NULL` constraint.
+        let category_id: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM categories WHERE source_id = ?1",
+                params![hcat],
+                |r| r.get(0),
+            )
+            .ok();
+        if let Some(category_id) = category_id {
+            r(tx.execute(UPSERT, params![sic, category_id]))?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// Accounts additionally carry the Task 006 classification: `account_kind`
+/// seeded from the degenerate `ACCT.at` enum (best-effort, evidence-based)
+/// and `institution` from `FI.szFull` via `ACCT.hfi` (a `LEFT JOIN` keeps
+/// accounts whose `hfi` is NULL or dangling).
+///
+/// Conflict policy (ADR-016): source-derived fields re-sync on every run
+/// (name, currency, kind, institution) **except** `closed`, which is
+/// monotonic — `MAX(closed, excluded.closed)` — so a user's reopen is not
+/// undone while the source still says closed, and a later source close
+/// still lands. Accounts created inside XMoney (`source_id` NULL) never
+/// conflict and are never touched.
+fn upsert_accounts(src: &Connection, tx: &Transaction) -> Result<i64> {
+    const SELECT: &str = "SELECT a.hacct, a.szFull, a.hcrnc, a.at, a.fClosed, f.szFull \
+         FROM ACCT a LEFT JOIN FI f ON f.hfi = a.hfi ORDER BY a.hacct";
+    const UPSERT: &str = "INSERT INTO accounts \
+           (source_id, name, currency_id, account_kind, institution, closed) \
+         VALUES (?1, ?2, (SELECT id FROM currencies WHERE source_id = ?3), ?4, ?5, ?6) \
+         ON CONFLICT(source_id) DO UPDATE SET \
+           name = excluded.name, currency_id = excluded.currency_id, \
+           account_kind = excluded.account_kind, institution = excluded.institution, \
+           closed = MAX(closed, excluded.closed)";
+    let mut stmt = r(src.prepare(SELECT))?;
+    let rows = r(stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            name(row, 1)?,
+            opt_i64(row, 2)?,
+            // NULL `at` would mean "unclassified" → Bank (the dominant
+            // real-export value); the fixture and the real DB have none.
+            AccountKind::from_money_at(opt_i64(row, 3)?.unwrap_or(0)),
+            opt_i64(row, 4)?.map(|v| v != 0).unwrap_or(false),
+            name_opt(row, 5)?,
+        ))
+    }))?;
+    let mut n = 0;
+    for row in rows {
+        let (source_id, name, currency, kind, closed, institution) = r(row)?;
+        r(tx.execute(
+            UPSERT,
+            params![
+                source_id,
+                name,
+                currency,
+                kind.as_str(),
+                institution,
+                closed as i64
+            ],
+        ))?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+fn upsert_securities(src: &Connection, tx: &Transaction) -> Result<i64> {
+    // Task 012 extends the mirror with Money's watchlist flag and the
+    // bond fields (`fWatch`, `dtMaturity`, `dIntRate`) — all three are
+    // wholesale re-synced like the names (ADR-023), the icon columns
+    // (0004 pattern) being the exception, not the rule.
+    const SELECT: &str =
+        "SELECT hsec, szFull, szSymbol, hcrnc, hcntry, fWatch, dtMaturity, dIntRate \
+         FROM SEC ORDER BY hsec";
+    const UPSERT: &str = "INSERT INTO securities \
+           (source_id, name, symbol, currency_id, country, watchlist, maturity_date, coupon_rate) \
+         VALUES (?1, ?2, ?3, (SELECT id FROM currencies WHERE source_id = ?4), ?5, ?6, ?7, ?8) \
+         ON CONFLICT(source_id) DO UPDATE SET \
+           name = excluded.name, symbol = excluded.symbol, \
+           currency_id = excluded.currency_id, country = excluded.country, \
+           watchlist = excluded.watchlist, maturity_date = excluded.maturity_date, \
+           coupon_rate = excluded.coupon_rate";
+    let mut stmt = r(src.prepare(SELECT))?;
+    let rows = r(stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            name(row, 1)?,
+            name_opt(row, 2)?,
+            opt_i64(row, 3)?,
+            opt_i64(row, 4)?,
+            row.get::<_, Option<i64>>(5)?.unwrap_or(0) == 1,
+            text_opt(row, 6)?.filter(|s| !s.trim().is_empty()),
+            row.get::<_, Option<f64>>(7)?,
+        ))
+    }))?;
+    let mut n = 0;
+    for row in rows {
+        let (source_id, name, symbol, currency, country, watchlist, maturity, coupon) = r(row)?;
+        r(tx.execute(
+            UPSERT,
+            params![
+                source_id,
+                name,
+                symbol,
+                currency,
+                country,
+                i64::from(watchlist),
+                maturity,
+                coupon,
+            ],
+        ))?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+fn upsert_positions(src: &Connection, tx: &Transaction) -> Result<i64> {
+    const SELECT: &str = "SELECT hsoq, hsec, hacct, dQty FROM SOQ ORDER BY hsoq";
+    // Wholesale re-sync (Task 012): a user-created position (NULL
+    // `source_id`) is never touched; a migrated one follows the
+    // source for every handle. A NULL/dangling `hacct` yields a NULL
+    // account (the real `SOQ` rows 2/4 carry none); a dangling `hsec`
+    // fails the NOT NULL FK loudly (none exists in the source).
+    const UPSERT: &str = "INSERT INTO positions (source_id, security_id, account_id, quantity) \
+         VALUES (?1, \
+           (SELECT id FROM securities WHERE source_id = ?2), \
+           (SELECT id FROM accounts WHERE source_id = ?3), \
+           ?4) \
+         ON CONFLICT(source_id) DO UPDATE SET \
+           security_id = excluded.security_id, account_id = excluded.account_id, \
+           quantity = excluded.quantity";
+    let mut stmt = r(src.prepare(SELECT))?;
+    let rows = r(stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, i64>(1)?,
+            opt_i64(row, 2)?,
+            row.get::<_, Option<f64>>(3)?.unwrap_or(0.0),
+        ))
+    }))?;
+    let mut n = 0;
+    for row in rows {
+        let (source_id, security, account, quantity) = r(row)?;
+        r(tx.execute(UPSERT, params![source_id, security, account, quantity]))?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+fn upsert_price_observations(src: &Connection, tx: &Transaction) -> Result<i64> {
+    const SELECT: &str = "SELECT hsp, hsec, dt, src, dPrice FROM SP ORDER BY hsp";
+    // Wholesale re-sync (Task 012). `price_minor` re-scales through
+    // `Amount` (single rounding step); `source` is Money's provider
+    // id, carried verbatim.
+    const UPSERT: &str = "INSERT INTO price_observations \
+           (source_id, security_id, date, price_minor, source) \
+         VALUES (?1, \
+           (SELECT id FROM securities WHERE source_id = ?2), \
+           ?3, ?4, ?5) \
+         ON CONFLICT(source_id) DO UPDATE SET \
+           security_id = excluded.security_id, date = excluded.date, \
+           price_minor = excluded.price_minor, source = excluded.source";
+    let mut stmt = r(src.prepare(SELECT))?;
+    let rows = r(stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, i64>(1)?,
+            text_opt(row, 2)?,
+            opt_i64(row, 3)?,
+            amt(row, 4)?,
+        ))
+    }))?;
+    let mut n = 0;
+    for row in rows {
+        let (source_id, security, date, source, price) = r(row)?;
+        r(tx.execute(
+            UPSERT,
+            params![source_id, security, date, price.minor_units(), source],
+        ))?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+fn upsert_investment_details(src: &Connection, tx: &Transaction) -> Result<i64> {
+    // The JOIN skips a `TRN_INV` row whose `htrn` dangles in `TRN`
+    // (the transaction is the FK target, so a dangling one could not
+    // be inserted anyway); the real export has none.
+    const SELECT: &str = "SELECT i.htrn, i.dPrice, i.qty, i.amtCmn, i.lott \
+         FROM TRN_INV i JOIN TRN t ON t.htrn = i.htrn \
+        ORDER BY i.htrn";
+    const UPSERT: &str = "INSERT INTO investment_details \
+           (transaction_id, price_minor, quantity, commission_minor, lot) \
+         VALUES ((SELECT id FROM transactions WHERE source_id = ?1), \
+           ?2, ?3, ?4, ?5) \
+         ON CONFLICT(transaction_id) DO UPDATE SET \
+           price_minor = excluded.price_minor, quantity = excluded.quantity, \
+           commission_minor = excluded.commission_minor, lot = excluded.lot";
+    let mut stmt = r(src.prepare(SELECT))?;
+    let rows = r(stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            amt(row, 1)?,
+            row.get::<_, Option<f64>>(2)?.unwrap_or(0.0),
+            amt_opt(row, 3)?,
+            opt_i64(row, 4)?,
+        ))
+    }))?;
+    let mut n = 0;
+    for row in rows {
+        let (transaction, price, quantity, commission, lot) = r(row)?;
+        r(tx.execute(
+            UPSERT,
+            params![
+                transaction,
+                price.minor_units(),
+                quantity,
+                commission.map(|c| c.minor_units()),
+                lot,
+            ],
+        ))?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+fn upsert_fx_rates(src: &Connection, tx: &Transaction) -> Result<i64> {
+    const SELECT: &str = "SELECT hcrncFrom, hcrncTo, rate, dt, fReversed \
+         FROM CRNC_EXCHG ORDER BY hcrncFrom, hcrncTo, dt";
+    // No `source_id`: the (from, to, effective_date) triple is the key
+    // (the unique index is the conflict target). `fReversed` is
+    // carried verbatim — the valuation uses it only if ever needed.
+    const UPSERT: &str = "INSERT INTO fx_rates \
+           (from_currency_id, to_currency_id, rate, effective_date, reversed) \
+         VALUES ((SELECT id FROM currencies WHERE source_id = ?1), \
+           (SELECT id FROM currencies WHERE source_id = ?2), \
+           ?3, ?4, ?5) \
+         ON CONFLICT(from_currency_id, to_currency_id, effective_date) DO UPDATE SET \
+           rate = excluded.rate, reversed = excluded.reversed";
+    let mut stmt = r(src.prepare(SELECT))?;
+    let rows = r(stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, f64>(2)?,
+            text_opt(row, 3)?,
+            row.get::<_, Option<i64>>(4)?.unwrap_or(0) == 1,
+        ))
+    }))?;
+    let mut n = 0;
+    for row in rows {
+        let (from, to, rate, date, reversed) = r(row)?;
+        r(tx.execute(
+            UPSERT,
+            params![from, to, rate, date, i64::from(reversed)],
+        ))?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+fn upsert_transactions(src: &Connection, tx: &Transaction) -> Result<i64> {
+    const SELECT: &str = "SELECT htrn, hacct, dt, hcat, hpay, amt, amtVat, mMemo, hsec, \
+         lHcrncUser, amtUser FROM TRN ORDER BY htrn";
+    // `account_id` is NOT NULL: a dangling/NULL `hacct` fails the FK
+    // loudly instead of inventing an account (none exists in the source).
+    const UPSERT: &str = "INSERT INTO transactions \
+           (source_id, account_id, category_id, payee_id, date, amount_minor, vat_minor, \
+            memo, security_id, original_currency_id, original_amount_minor) \
+         VALUES (?1, \
+           (SELECT id FROM accounts WHERE source_id = ?2), \
+           (SELECT id FROM categories WHERE source_id = ?3), \
+           (SELECT id FROM payees WHERE source_id = ?4), \
+           ?5, ?6, ?7, ?8, \
+           (SELECT id FROM securities WHERE source_id = ?9), \
+           (SELECT id FROM currencies WHERE source_id = ?10), \
+           ?11) \
+         ON CONFLICT(source_id) DO UPDATE SET \
+           account_id = excluded.account_id, category_id = excluded.category_id, \
+           payee_id = excluded.payee_id, date = excluded.date, \
+           amount_minor = excluded.amount_minor, vat_minor = excluded.vat_minor, \
+           memo = excluded.memo, security_id = excluded.security_id, \
+           original_currency_id = excluded.original_currency_id, \
+           original_amount_minor = excluded.original_amount_minor";
+    let mut stmt = r(src.prepare(SELECT))?;
+    let rows = r(stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            opt_i64(row, 1)?,
+            text_opt(row, 2)?,
+            opt_i64(row, 3)?,
+            opt_i64(row, 4)?,
+            amt(row, 5)?,
+            amt_opt(row, 6)?,
+            text_opt(row, 7)?,
+            opt_i64(row, 8)?,
+            opt_i64(row, 9)?,
+            amt_opt(row, 10)?,
+        ))
+    }))?;
+    let mut n = 0;
+    for row in rows {
+        let (source_id, account, date, category, payee, amount, vat, memo, security, oc, oa) =
+            r(row)?;
+        r(tx.execute(
+            UPSERT,
+            params![
+                source_id,
+                account,
+                category,
+                payee,
+                date,
+                amount.minor_units(),
+                vat.map(|v| v.minor_units()),
+                memo,
+                security,
+                oc,
+                oa.map(|v| v.minor_units()),
+            ],
+        ))?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+fn upsert_transfers(src: &Connection, tx: &Transaction) -> Result<i64> {
+    const SELECT: &str = "SELECT htrnFrom, htrnLink FROM TRN_XFER ORDER BY htrnFrom";
+    const UPSERT: &str = "INSERT INTO transfers (source_id, from_transaction_id, to_transaction_id) \
+         VALUES (?1, \
+           (SELECT id FROM transactions WHERE source_id = ?2), \
+           (SELECT id FROM transactions WHERE source_id = ?3)) \
+         ON CONFLICT(source_id) DO UPDATE SET \
+           from_transaction_id = excluded.from_transaction_id, \
+           to_transaction_id = excluded.to_transaction_id";
+    let mut stmt = r(src.prepare(SELECT))?;
+    let rows = r(stmt.query_map([], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+    }))?;
+    let mut n = 0;
+    for row in rows {
+        let (from_handle, to_handle) = r(row)?;
+        // `source_id` = htrnFrom (the PK of the pair table, per 0001).
+        r(tx.execute(
+            UPSERT,
+            params![from_handle, from_handle, to_handle],
+        ))?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// Seed-once policy (Task 011, ADR-022): the source `BGT` row's own
+/// fields are XMoney-**native** after the first run — the real export
+/// holds only junk (names of control characters, NULL dates), and the
+/// user is expected to rename/period the budget inside XMoney. So the
+/// conflict clause does **nothing**: re-runs never clobber a user's
+/// name or period. The items ([`upsert_budget_items`]) are the real
+/// plan data and re-sync wholesale.
+fn upsert_budgets(src: &Connection, tx: &Transaction) -> Result<i64> {
+    const SELECT: &str = "SELECT hbgt, szFull, dtStart, dtEnd FROM BGT ORDER BY hbgt";
+    const UPSERT: &str = "INSERT INTO budgets (source_id, name, start_date, end_date) \
+         VALUES (?1, ?2, ?3, ?4) \
+         ON CONFLICT(source_id) DO NOTHING";
+    let mut stmt = r(src.prepare(SELECT))?;
+    let rows = r(stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            // Control-char-only names (the real BGT.szFull) → NULL, the
+            // same mapping `Budget.name` gets on the read path.
+            name_opt(row, 1)?,
+            text_opt(row, 2)?,
+            text_opt(row, 3)?,
+        ))
+    }))?;
+    let mut n = 0;
+    for row in rows {
+        let (source_id, budget_name, start, end) = r(row)?;
+        r(tx.execute(UPSERT, params![source_id, budget_name, start, end]))?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+fn upsert_budget_items(src: &Connection, tx: &Transaction) -> Result<i64> {
+    const SELECT: &str = "SELECT hbgtitm, hbgt, hcat, amtMonthly, amtOccasional \
+         FROM BGT_ITM ORDER BY hbgtitm";
+    const UPSERT: &str = "INSERT INTO budget_items \
+           (source_id, budget_id, category_id, monthly_minor, occasional_minor) \
+         VALUES (?1, \
+           (SELECT id FROM budgets WHERE source_id = ?2), \
+           (SELECT id FROM categories WHERE source_id = ?3), \
+           ?4, ?5) \
+         ON CONFLICT(source_id) DO UPDATE SET \
+           budget_id = excluded.budget_id, category_id = excluded.category_id, \
+           monthly_minor = excluded.monthly_minor, \
+           occasional_minor = excluded.occasional_minor";
+    let mut stmt = r(src.prepare(SELECT))?;
+    let rows = r(stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            opt_i64(row, 1)?,
+            opt_i64(row, 2)?,
+            amt(row, 3)?,
+            amt(row, 4)?,
+        ))
+    }))?;
+    let mut n = 0;
+    for row in rows {
+        let (source_id, budget, category, monthly, occasional) = r(row)?;
+        r(tx.execute(
+            UPSERT,
+            params![
+                source_id,
+                budget,
+                category,
+                monthly.minor_units(),
+                occasional.minor_units(),
+            ],
+        ))?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// The recurrence backfill (Task 010, ADR-021): one rule per source
+/// TRN **family** — rows with `frq IN (3,4,5)` and a real date,
+/// grouped by (account, category, payee, frequency). Money's own rule
+/// fields (`fDefPmt`, `fDefBillAmt`, `fDefBillDate`,
+/// `cpmtsRemaining`) are all off in the export, so the family's
+/// **last** transaction (max `(dt, htrn)`) is the best-effort anchor:
+/// its date seeds the grid, its amount/VAT/memo seed the rule.
+/// `source_id` is the anchor's `htrn` — stable across re-runs. The
+/// frq heuristic (3 → monthly, 4 → quarterly, 5 → yearly) is the
+/// export's own enum.
+///
+/// Conflict policy: source-derived fields re-sync on every run;
+/// `paused` and `end_date` are XMoney-native and never touched; a
+/// group whose account is dangling (or NULL) skips — the rule's
+/// `account_id` is NOT NULL (same resolve-first idiom as
+/// [`upsert_sic_codes`]). A changed anchor date/frequency drops the
+/// rule's **pending** occurrences (recorded/skipped survive) and
+/// resets the grid cursor; the read endpoints re-materialise.
+fn upsert_recurrences(src: &Connection, tx: &Transaction) -> Result<i64> {
+    const SELECT: &str = "SELECT htrn, hacct, hcat, hpay, frq, dt, amt, amtVat, mMemo \
+         FROM TRN WHERE frq IN (3, 4, 5) AND dt IS NOT NULL ORDER BY dt, htrn";
+    // `paused`/`end_date`/`materialized_until` are absent from the
+    // conflict clause: XMoney-native fields the ETL never touches
+    // (the insert seeds them; the update preserves them).
+    const UPSERT: &str = "INSERT INTO recurrences \
+           (source_id, account_id, category_id, payee_id, amount_minor, vat_minor, \
+            memo, frequency, start_date, end_date, paused, materialized_until) \
+         VALUES (?1, ?2, \
+           (SELECT id FROM categories WHERE source_id = ?3), \
+           (SELECT id FROM payees WHERE source_id = ?4), \
+           ?5, ?6, ?7, ?8, ?9, NULL, 0, NULL) \
+         ON CONFLICT(source_id) DO UPDATE SET \
+           account_id = excluded.account_id, category_id = excluded.category_id, \
+           payee_id = excluded.payee_id, amount_minor = excluded.amount_minor, \
+           vat_minor = excluded.vat_minor, memo = excluded.memo, \
+           frequency = excluded.frequency, start_date = excluded.start_date";
+    // (htrn, hacct, hcat, hpay, frq, dt, amount, vat, memo)
+    let mut stmt = r(src.prepare(SELECT))?;
+    let rows = r(stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            opt_i64(row, 1)?,
+            opt_i64(row, 2)?,
+            opt_i64(row, 3)?,
+            row.get::<_, i64>(4)?,
+            text_opt(row, 5)?,
+            amt(row, 6)?,
+            amt_opt(row, 7)?,
+            text_opt(row, 8)?,
+        ))
+    }))?;
+    // Group in Rust: the ORDER BY (dt, htrn) makes the **last** row of
+    // each group its anchor, and the map keeps one entry per family.
+    let mut groups: BTreeMap<
+        (Option<i64>, Option<i64>, Option<i64>, i64),
+        (i64, String, Amount, Option<Amount>, Option<String>),
+    > = BTreeMap::new();
+    for row in rows {
+        let (htrn, hacct, hcat, hpay, frq, dt, amount, vat, memo) = r(row)?;
+        // Defensive: the WHERE already excludes NULL dates, but the
+        // anchor needs a real date (the grid is anchored at it).
+        let Some(dt) = dt else { continue };
+        groups.insert((hacct, hcat, hpay, frq), (htrn, dt, amount, vat, memo));
+    }
+    let mut n = 0;
+    for ((hacct, hcat, hpay, frq), (htrn, dt, amount, vat, memo)) in groups {
+        let frequency = match frq {
+            3 => RecurrenceFrequency::Monthly,
+            4 => RecurrenceFrequency::Quarterly,
+            5 => RecurrenceFrequency::Yearly,
+            _ => continue, // the WHERE admits only 3/4/5; unreachable
+        };
+        // Resolve the account first: a dangling/NULL `hacct` skips the
+        // group instead of tripping the NOT NULL constraint.
+        let Some(hacct) = hacct else { continue };
+        let account_id: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM accounts WHERE source_id = ?1",
+                params![hacct],
+                |r| r.get(0),
+            )
+            .ok();
+        let Some(account_id) = account_id else { continue };
+        // The previous anchor, when the rule already exists: a changed
+        // grid anchor invalidates the pending occurrences.
+        let previous: Option<(i64, String, String)> = tx
+            .query_row(
+                "SELECT id, start_date, frequency FROM recurrences WHERE source_id = ?1",
+                params![htrn],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .ok();
+        r(tx.execute(
+            UPSERT,
+            params![
+                htrn,
+                account_id,
+                hcat,
+                hpay,
+                amount.minor_units(),
+                vat.map(|v| v.minor_units()),
+                memo,
+                frequency.as_str(),
+                dt,
+            ],
+        ))?;
+        if let Some((id, old_start, old_frequency)) = previous {
+            if old_start != dt || old_frequency != frequency.as_str() {
+                drop_pending_for(tx, id)?;
+                r(tx.execute(
+                    "UPDATE recurrences SET materialized_until = NULL WHERE id = ?",
+                    params![id],
+                ))?;
+            }
+        }
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// Reconciles the owned database against the source: per-table row
+/// counts, per-account balances vs `v_SALDI_CONTO` and per-year
+/// income/expense/net vs `v_RENDCONTO_ANNUALE`.
+fn reconcile(src: &Connection, own: &Connection) -> Result<Vec<EtlCheck>> {
+    let mut checks = Vec::new();
+
+    // 1. Row counts per table (source vs owned). `accounts`,
+    // `categories`, `payees`, `transactions`, `positions`,
+    // `price_observations`, `budgets` and `budget_items` may hold
+    // XMoney-created rows with no source handle (Tasks 006/008/010/
+    // 011/012 — a recorded occurrence inserts a transaction; a user
+    // position/quote has none) — only the migrated ones are counted.
+    for (table, source_table) in MIGRATION_ORDER {
+        let filter = if matches!(
+            *table,
+            "accounts"
+                | "categories"
+                | "payees"
+                | "transactions"
+                | "positions"
+                | "price_observations"
+                | "budgets"
+                | "budget_items"
+        ) {
+            " WHERE source_id IS NOT NULL"
+        } else {
+            ""
+        };
+        let s: i64 = r(src.query_row(
+            &format!("SELECT COUNT(*) FROM {source_table}"),
+            [],
+            |row| row.get(0),
+        ))?;
+        let o: i64 = r(own.query_row(
+            &format!("SELECT COUNT(*) FROM {table}{filter}"),
+            [],
+            |row| row.get(0),
+        ))?;
+        checks.push(check(format!("rows/{table}"), s as f64, o as f64));
+    }
+
+    // 1b. Recurrence families (Task 010): the owned count is the
+    // group count of the source (one rule per account/category/payee/
+    // frequency family), not a row-per-row mirror — hence its own
+    // check. The source side applies the same skip policy as the
+    // backfill: a group whose account is dangling (or NULL) never
+    // becomes a rule.
+    let s: i64 = r(src.query_row(
+        "SELECT COUNT(*) FROM ( \
+           SELECT hacct FROM TRN \
+            WHERE frq IN (3, 4, 5) AND dt IS NOT NULL \
+            GROUP BY hacct, hcat, hpay, frq \
+         ) g \
+         WHERE g.hacct IS NOT NULL \
+           AND g.hacct IN (SELECT hacct FROM ACCT)",
+        [],
+        |row| row.get(0),
+    ))?;
+    let o: i64 = r(own.query_row(
+        "SELECT COUNT(*) FROM recurrences WHERE source_id IS NOT NULL",
+        [],
+        |row| row.get(0),
+    ))?;
+    checks.push(check("rows/recurrences".to_string(), s as f64, o as f64));
+
+    // 2. Per-account balances: Money's view vs the owned ledger.
+    let src_bal = balance_map(
+        src,
+        "SELECT hacct, saldo_calcolato FROM v_SALDI_CONTO",
+    )?;
+    let own_bal = balance_map(
+        own,
+        // XMoney-created accounts (source_id NULL, Task 006) have no
+        // counterpart in `v_SALDI_CONTO` — skipped here, exactly as the
+        // row-count check above skips them.
+        // The `t.source_id IS NOT NULL` join condition drops the
+        // user-created transactions (recorded occurrences, Task 010)
+        // — the source ledger has no counterpart for them.
+        "SELECT a.source_id, COALESCE(SUM(t.amount_minor), 0) / 10000.0 \
+         FROM accounts a LEFT JOIN transactions t ON t.account_id = a.id \
+           AND t.source_id IS NOT NULL \
+         WHERE a.source_id IS NOT NULL \
+         GROUP BY a.source_id",
+    )?;
+    for (account, sv) in src_bal {
+        let ov = *own_bal.get(&account).unwrap_or(&f64::NAN);
+        checks.push(check(format!("balance/{account}"), sv, ov));
+    }
+
+    // 3. Per-year aggregates: Money's view vs the owned recomputation
+    //    (same exclusion rules: NULL dates, transfer legs, `Trasf.%`).
+    let src_ann = annual_map(
+        src,
+        "SELECT anno, n_operazioni, uscite, entrate, netto FROM v_RENDCONTO_ANNUALE",
+    )?;
+    let own_ann = annual_map(own, ANNUAL_AGGREGATES_SQL_MIGRATED)?;
+    for (year, (n, uscite, entrate, netto)) in src_ann {
+        let (on, ou, oe, ot) = *own_ann.get(&year).unwrap_or(&(f64::NAN, f64::NAN, f64::NAN, f64::NAN));
+        checks.push(check(format!("annual/{year}/n_operazioni"), n, on));
+        checks.push(check(format!("annual/{year}/uscite"), uscite, ou));
+        checks.push(check(format!("annual/{year}/entrate"), entrate, oe));
+        checks.push(check(format!("annual/{year}/netto"), netto, ot));
+    }
+
+    Ok(checks)
+}
+
+fn check(name: String, source: f64, owned: f64) -> EtlCheck {
+    EtlCheck {
+        name,
+        source,
+        owned,
+        ok: (source - owned).abs() <= TOLERANCE + 1e-9,
+    }
+}
+
+/// Loads a `(i64 key, f64 value)` map from a two-column query.
+fn balance_map(conn: &Connection, sql: &str) -> Result<BTreeMap<i64, f64>> {
+    let mut stmt = r(conn.prepare(sql))?;
+    let rows = r(stmt.query_map([], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?))
+    }))?;
+    let mut map = BTreeMap::new();
+    for row in rows {
+        let (k, v) = r(row)?;
+        map.insert(k, v);
+    }
+    Ok(map)
+}
+
+/// Loads a `(year, n, uscite, entrate, netto)` map from an annual
+/// aggregation query (the source view or
+/// [`ANNUAL_AGGREGATES_SQL_MIGRATED`]).
+fn annual_map(conn: &Connection, sql: &str) -> Result<BTreeMap<String, (f64, f64, f64, f64)>> {
+    let mut stmt = r(conn.prepare(sql))?;
+    let rows = r(stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            (
+                row.get::<_, f64>(1)?,
+                row.get::<_, f64>(2)?,
+                row.get::<_, f64>(3)?,
+                row.get::<_, f64>(4)?,
+            ),
+        ))
+    }))?;
+    let mut map = BTreeMap::new();
+    for row in rows {
+        let (k, v) = r(row)?;
+        map.insert(k, v);
+    }
+    Ok(map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migration_order_is_fk_ordered() {
+        // The transaction FKs require parents before children.
+        let tables: Vec<&str> = MIGRATION_ORDER.iter().map(|(t, _)| *t).collect();
+        assert_eq!(
+            tables,
+            vec![
+                "currencies",
+                "categories",
+                "payees",
+                "sic_codes",
+                "accounts",
+                "securities",
+                "transactions",
+                "transfers",
+                "positions",
+                "price_observations",
+                "investment_details",
+                "fx_rates",
+                "budgets",
+                "budget_items",
+            ]
+        );
+    }
+
+    #[test]
+    fn check_within_tolerance() {
+        assert!(check("x".into(), 1.00, 1.004).ok);
+        assert!(check("x".into(), 1.00, 1.006).ok == false);
+        // Missing key (NaN) never passes:
+        assert!(!check("x".into(), 1.0, f64::NAN).ok);
+    }
+}

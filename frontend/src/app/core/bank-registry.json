@@ -1,0 +1,461 @@
+{
+  "version": "1.0",
+  "abiPolicy": "null = non verificato; non dedurre automaticamente da IBAN o alias",
+  "institutions": [
+    {
+      "id": "poste-italiane",
+      "name": "Poste Italiane",
+      "aliases": [
+        "Poste Italiane S.p.A.",
+        "Poste",
+        "Posta Clik",
+        "PostaClick"
+      ],
+      "kind": "postal",
+      "abi": null,
+      "suggestedColor": "#0047BB",
+      "original": "original/poste-italiane.svg",
+      "monochrome": "monochrome/poste-italiane.svg",
+      "compact": "compact/poste-italiane.svg",
+      "compactIsOfficial": false,
+      "source": "https://commons.wikimedia.org/wiki/File:Logo_Poste_Italiane_%28senza_sfondo%29.svg",
+      "downloadUrl": "https://upload.wikimedia.org/wikipedia/commons/2/22/Logo_Poste_Italiane_%28senza_sfondo%29.svg",
+      "sourceType": "SVG di terzi, normalizzato",
+      "rightsNote": "Wikimedia Commons: PD-textlogo; marchio protetto ove applicabile",
+      "notes": "Wordmark senza fondo giallo; simbolo PT separato. Frontend copy: aliases \"Posta Clik\"/\"PostaClick\" added (PosteClik e' il prodotto digitale di Poste Italiane; l'account reale \"POSTA CLIK …\" deve mappare su Poste Italiane).",
+      "symbol": "original/poste-symbol.svg",
+      "symbolMonochrome": "monochrome/poste-symbol.svg",
+      "symbolSource": "Wikimedia Commons, riproduzione PT"
+    },
+    {
+      "id": "bancoposta",
+      "name": "BancoPosta",
+      "aliases": [
+        "Conto BancoPosta",
+        "Banco Posta"
+      ],
+      "kind": "postal",
+      "abi": null,
+      "suggestedColor": "#0047BB",
+      "original": "original/bancoposta.svg",
+      "monochrome": "monochrome/bancoposta.svg",
+      "compact": "compact/bancoposta.svg",
+      "compactIsOfficial": false,
+      "source": "https://www.media.poste.it/3945ef3b-5887-47f6-b7ac-c1c68a2cf9dd/file/ais-pis-istruzioni-operative#page=1",
+      "downloadUrl": "https://www.media.poste.it/3945ef3b-5887-47f6-b7ac-c1c68a2cf9dd/file/ais-pis-istruzioni-operative",
+      "sourceType": "Tracciati vettoriali estratti dal PDF ufficiale, senza sfondo",
+      "rightsNote": "Marchio: condizioni di riuso e modifica non verificate; uso di riferimento, non redistribuzione pubblica senza verifica",
+      "notes": ""
+    },
+    {
+      "id": "postepay",
+      "name": "Postepay",
+      "aliases": [
+        "PostePay",
+        "Postepay Evolution"
+      ],
+      "kind": "payment",
+      "abi": null,
+      "suggestedColor": "#0051A0",
+      "original": "original/postepay.svg",
+      "monochrome": "monochrome/postepay.svg",
+      "compact": "compact/postepay.svg",
+      "compactIsOfficial": false,
+      "source": "https://commons.wikimedia.org/wiki/File:Logo_Postepay.svg",
+      "downloadUrl": "https://upload.wikimedia.org/wikipedia/commons/2/22/Logo_Postepay.svg",
+      "sourceType": "SVG di terzi, normalizzato",
+      "rightsNote": "Wikimedia Commons: riproduzione vettoriale attribuita a Poste Italiane S.p.A./Giov.c/ByebyeMissAmericanPie; pagina indica pubblico dominio del testo. Marchio separato.",
+      "notes": ""
+    },
+    {
+      "id": "intesa-sanpaolo",
+      "name": "Intesa Sanpaolo",
+      "aliases": [
+        "Intesa Sanpaolo S.p.A."
+      ],
+      "kind": "bank",
+      "abi": null,
+      "suggestedColor": "#00743D",
+      "original": "original/intesa-sanpaolo.svg",
+      "monochrome": "monochrome/intesa-sanpaolo.svg",
+      "compact": "compact/intesa-sanpaolo.svg",
+      "compactIsOfficial": false,
+      "source": "https://commons.wikimedia.org/wiki/File:Intesa_Sanpaolo_-_logo_%28Italy%2C_2007-%29.svg",
+      "downloadUrl": "https://upload.wikimedia.org/wikipedia/commons/d/d9/Intesa_Sanpaolo_-_logo_%28Italy%2C_2007-%29.svg",
+      "sourceType": "SVG di terzi, normalizzato",
+      "rightsNote": "Wikimedia Commons: PD-textlogo; marchio protetto ove applicabile",
+      "notes": ""
+    },
+    {
+      "id": "unicredit",
+      "name": "UniCredit",
+      "aliases": [
+        "Unicredit",
+        "UniCredit S.p.A."
+      ],
+      "kind": "bank",
+      "abi": null,
+      "suggestedColor": "#E2001A",
+      "original": "original/unicredit.svg",
+      "monochrome": "monochrome/unicredit.svg",
+      "compact": "compact/unicredit.svg",
+      "compactIsOfficial": false,
+      "source": "https://commons.wikimedia.org/wiki/File:Unicredit_logo.svg",
+      "downloadUrl": "https://upload.wikimedia.org/wikipedia/commons/9/9c/Unicredit_logo.svg",
+      "sourceType": "SVG di terzi, normalizzato",
+      "rightsNote": "Wikimedia Commons: PD-textlogo; marchio protetto ove applicabile",
+      "notes": ""
+    },
+    {
+      "id": "fineco",
+      "name": "FinecoBank",
+      "aliases": [
+        "Fineco",
+        "Fineco Bank"
+      ],
+      "kind": "bank",
+      "abi": null,
+      "suggestedColor": "#00549F",
+      "original": "original/fineco.svg",
+      "monochrome": "monochrome/fineco.svg",
+      "compact": "compact/fineco.svg",
+      "compactIsOfficial": false,
+      "source": "https://commons.wikimedia.org/wiki/File:FinecoBank_Logo.svg",
+      "downloadUrl": "https://upload.wikimedia.org/wikipedia/commons/9/99/FinecoBank_Logo.svg",
+      "sourceType": "SVG di terzi, normalizzato",
+      "rightsNote": "Wikimedia Commons: PD-textlogo; marchio protetto ove applicabile",
+      "notes": ""
+    },
+    {
+      "id": "bper",
+      "name": "BPER Banca",
+      "aliases": [
+        "BPER"
+      ],
+      "kind": "bank",
+      "abi": null,
+      "suggestedColor": "#00555D",
+      "original": "original/bper.svg",
+      "monochrome": "monochrome/bper.svg",
+      "compact": "compact/bper.svg",
+      "compactIsOfficial": false,
+      "source": "https://commons.wikimedia.org/wiki/File:BPER_Banca_Logo.svg",
+      "downloadUrl": "https://upload.wikimedia.org/wikipedia/commons/b/b6/BPER_Banca_Logo.svg",
+      "sourceType": "SVG di terzi, normalizzato",
+      "rightsNote": "Wikimedia Commons: PD-textlogo; marchio protetto ove applicabile",
+      "notes": ""
+    },
+    {
+      "id": "banco-bpm",
+      "name": "Banco BPM",
+      "aliases": [
+        "Banco BPM S.p.A."
+      ],
+      "kind": "bank",
+      "abi": null,
+      "suggestedColor": "#008066",
+      "original": "original/banco-bpm.svg",
+      "monochrome": "monochrome/banco-bpm.svg",
+      "compact": "compact/banco-bpm.svg",
+      "compactIsOfficial": false,
+      "source": "https://www.bancobpm.it/",
+      "downloadUrl": "https://www.bancobpm.it/media/2022/05/logoBancoBPM.svg",
+      "sourceType": "SVG dal sito istituzionale",
+      "rightsNote": "Marchio: condizioni di riuso e modifica non verificate; uso di riferimento, non redistribuzione pubblica senza verifica",
+      "notes": ""
+    },
+    {
+      "id": "mps",
+      "name": "Monte dei Paschi di Siena",
+      "aliases": [
+        "MPS",
+        "Banca MPS",
+        "BMPS"
+      ],
+      "kind": "bank",
+      "abi": null,
+      "suggestedColor": "#9D1535",
+      "original": "original/mps.svg",
+      "monochrome": "monochrome/mps.svg",
+      "compact": "compact/mps.svg",
+      "compactIsOfficial": false,
+      "source": "https://companieslogo.com/banca-monte-dei-paschi-di-siena/logo/",
+      "downloadUrl": "https://companieslogo.com/img/orig/BMPS.MI_BIG-3d7d587f.svg?t=1720244491&download=true",
+      "sourceType": "SVG da CompaniesLogo, fonte secondaria",
+      "rightsNote": "Marchio: condizioni di riuso e modifica non verificate; uso di riferimento, non redistribuzione pubblica senza verifica",
+      "notes": ""
+    },
+    {
+      "id": "bnl",
+      "name": "BNL",
+      "aliases": [
+        "Banca Nazionale del Lavoro",
+        "BNL BNP Paribas"
+      ],
+      "kind": "bank",
+      "abi": null,
+      "suggestedColor": "#00A66E",
+      "original": "original/bnl.svg",
+      "monochrome": "monochrome/bnl.svg",
+      "compact": "compact/bnl.svg",
+      "compactIsOfficial": false,
+      "source": "https://commons.wikimedia.org/wiki/File:BNL_Gruppo_BNP_Paribas_logo.svg",
+      "downloadUrl": "https://upload.wikimedia.org/wikipedia/commons/6/63/BNL_Gruppo_BNP_Paribas_logo.svg",
+      "sourceType": "SVG di terzi, normalizzato",
+      "rightsNote": "Fonte Wikimedia Commons: verificare licenza della pagina e condizioni del marchio",
+      "notes": ""
+    },
+    {
+      "id": "credit-agricole",
+      "name": "Crédit Agricole",
+      "aliases": [
+        "Credit Agricole",
+        "Crédit Agricole Italia"
+      ],
+      "kind": "bank",
+      "abi": null,
+      "suggestedColor": "#007B72",
+      "original": "original/credit-agricole.svg",
+      "monochrome": "monochrome/credit-agricole.svg",
+      "compact": "compact/credit-agricole.svg",
+      "compactIsOfficial": false,
+      "source": "https://commons.wikimedia.org/wiki/File:Cr%C3%A9dit_Agricole_2020_logo.svg",
+      "downloadUrl": "https://upload.wikimedia.org/wikipedia/commons/8/8f/Cr%C3%A9dit_Agricole_2020_logo.svg",
+      "sourceType": "SVG di terzi, normalizzato",
+      "rightsNote": "Fonte Wikimedia Commons: verificare licenza della pagina e condizioni del marchio",
+      "notes": ""
+    },
+    {
+      "id": "mediolanum",
+      "name": "Banca Mediolanum",
+      "aliases": [
+        "Mediolanum"
+      ],
+      "kind": "bank",
+      "abi": null,
+      "suggestedColor": "#008ACD",
+      "original": "original/mediolanum.svg",
+      "monochrome": "monochrome/mediolanum.svg",
+      "compact": "compact/mediolanum.svg",
+      "compactIsOfficial": false,
+      "source": "https://commons.wikimedia.org/wiki/File:Banca_Mediolanum_logo.svg",
+      "downloadUrl": "https://upload.wikimedia.org/wikipedia/commons/6/68/Banca_Mediolanum_logo.svg",
+      "sourceType": "SVG di terzi, normalizzato",
+      "rightsNote": "Wikimedia Commons: PD-textlogo; marchio protetto ove applicabile",
+      "notes": ""
+    },
+    {
+      "id": "ing",
+      "name": "ING",
+      "aliases": [
+        "ING Direct"
+      ],
+      "kind": "bank",
+      "abi": null,
+      "suggestedColor": "#FF6200",
+      "original": "original/ing.svg",
+      "monochrome": "monochrome/ing.svg",
+      "compact": "compact/ing.svg",
+      "compactIsOfficial": false,
+      "source": "https://commons.wikimedia.org/wiki/File:ING_Group_%28wordmark%29.svg",
+      "downloadUrl": "https://upload.wikimedia.org/wikipedia/commons/4/4e/ING_Group_%28wordmark%29.svg",
+      "sourceType": "SVG di terzi, normalizzato",
+      "rightsNote": "Wikimedia Commons: PD-textlogo; marchio protetto ove applicabile",
+      "notes": "Wordmark senza leone, fonte Wikimedia."
+    },
+    {
+      "id": "credem",
+      "name": "Credem",
+      "aliases": [
+        "Credito Emiliano",
+        "Credem Banca"
+      ],
+      "kind": "bank",
+      "abi": null,
+      "suggestedColor": "#00421E",
+      "original": "original/credem.svg",
+      "monochrome": "monochrome/credem.svg",
+      "compact": "compact/credem.svg",
+      "compactIsOfficial": false,
+      "source": "https://www.credem.it/",
+      "downloadUrl": "https://www.credem.it/content/dam/credem/immagini/loghi/Credem%20Banca_CMYK.svg",
+      "sourceType": "SVG dal sito istituzionale",
+      "rightsNote": "Marchio: condizioni di riuso e modifica non verificate; uso di riferimento, non redistribuzione pubblica senza verifica",
+      "notes": ""
+    },
+    {
+      "id": "widiba",
+      "name": "Banca Widiba",
+      "aliases": [
+        "Widiba"
+      ],
+      "kind": "bank",
+      "abi": null,
+      "suggestedColor": "#E94B68",
+      "original": "original/widiba.svg",
+      "monochrome": "monochrome/widiba.svg",
+      "compact": "compact/widiba.svg",
+      "compactIsOfficial": false,
+      "source": "https://www.widiba.it/",
+      "downloadUrl": "https://www.widiba.it/sf-images/default-source/theme/logo.svg",
+      "sourceType": "SVG dal sito istituzionale",
+      "rightsNote": "Marchio: condizioni di riuso e modifica non verificate; uso di riferimento, non redistribuzione pubblica senza verifica",
+      "notes": "Corregge dichiarazione XML UTF-16 incongruente con i byte sorgente."
+    },
+    {
+      "id": "illimity",
+      "name": "illimity",
+      "aliases": [
+        "illimity Bank",
+        "illimity Banca Ifis"
+      ],
+      "kind": "bank",
+      "abi": null,
+      "suggestedColor": "#EE526E",
+      "original": "original/illimity.svg",
+      "monochrome": "monochrome/illimity.svg",
+      "compact": "compact/illimity.svg",
+      "compactIsOfficial": false,
+      "source": "https://commons.wikimedia.org/wiki/File:Illimity_Banca_Ifis.svg",
+      "downloadUrl": "https://upload.wikimedia.org/wikipedia/commons/b/b8/Illimity_Banca_Ifis.svg",
+      "sourceType": "SVG di terzi, normalizzato",
+      "rightsNote": "Wikimedia Commons: PD-textlogo; marchio protetto ove applicabile",
+      "notes": "Versione del marchio illimity Banca Ifis presente nella fonte; non identifica automaticamente rapporti storici."
+    },
+    {
+      "id": "banca-sella",
+      "name": "Banca Sella",
+      "aliases": [
+        "Sella"
+      ],
+      "kind": "bank",
+      "abi": null,
+      "suggestedColor": "#0033CC",
+      "original": "original/banca-sella.svg",
+      "monochrome": "monochrome/banca-sella.svg",
+      "compact": "compact/banca-sella.svg",
+      "compactIsOfficial": false,
+      "source": "https://commons.wikimedia.org/wiki/File:Banca_Sella_Logo.svg",
+      "downloadUrl": "https://upload.wikimedia.org/wikipedia/commons/a/a4/Banca_Sella_Logo.svg",
+      "sourceType": "SVG di terzi, normalizzato",
+      "rightsNote": "Wikimedia Commons: PD-textlogo; marchio protetto ove applicabile",
+      "notes": ""
+    },
+    {
+      "id": "banca-generali",
+      "name": "Banca Generali",
+      "aliases": [
+        "Generali Private"
+      ],
+      "kind": "bank",
+      "abi": null,
+      "suggestedColor": "#C21614",
+      "original": "original/banca-generali.svg",
+      "monochrome": "monochrome/banca-generali.svg",
+      "compact": "compact/banca-generali.svg",
+      "compactIsOfficial": false,
+      "source": "https://companieslogo.com/banca-generali/logo/",
+      "downloadUrl": "https://companieslogo.com/img/orig/BGN.MI_BIG-73cc1157.svg?t=1720244491&download=true",
+      "sourceType": "SVG da CompaniesLogo, fonte secondaria",
+      "rightsNote": "Marchio: condizioni di riuso e modifica non verificate; uso di riferimento, non redistribuzione pubblica senza verifica",
+      "notes": "Versione nera recuperata, non colore istituzionale."
+    },
+    {
+      "id": "revolut",
+      "name": "Revolut",
+      "aliases": [
+        "Revolut Bank"
+      ],
+      "kind": "digital",
+      "abi": null,
+      "suggestedColor": "#191C1F",
+      "original": "original/revolut.svg",
+      "monochrome": "monochrome/revolut.svg",
+      "compact": "compact/revolut.svg",
+      "compactIsOfficial": false,
+      "source": "https://commons.wikimedia.org/wiki/File:Revolut_logo.svg",
+      "downloadUrl": "https://upload.wikimedia.org/wikipedia/commons/7/73/Revolut_logo.svg",
+      "sourceType": "SVG di terzi, normalizzato",
+      "rightsNote": "Wikimedia Commons: PD-textlogo; marchio protetto ove applicabile",
+      "notes": ""
+    },
+    {
+      "id": "n26",
+      "name": "N26",
+      "aliases": [
+        "N26 Bank"
+      ],
+      "kind": "digital",
+      "abi": null,
+      "suggestedColor": "#202020",
+      "original": "original/n26.svg",
+      "monochrome": "monochrome/n26.svg",
+      "compact": "compact/n26.svg",
+      "compactIsOfficial": false,
+      "source": "https://commons.wikimedia.org/wiki/File:N26_%28Direktbank%29_2018_logo.svg",
+      "downloadUrl": "https://upload.wikimedia.org/wikipedia/commons/5/5a/N26_%28Direktbank%29_2018_logo.svg",
+      "sourceType": "SVG di terzi, normalizzato",
+      "rightsNote": "Wikimedia Commons: PD-textlogo; marchio protetto ove applicabile",
+      "notes": ""
+    },
+    {
+      "id": "trade-republic",
+      "name": "Trade Republic",
+      "aliases": [
+        "Trade Republic Bank"
+      ],
+      "kind": "broker",
+      "abi": null,
+      "suggestedColor": "#202020",
+      "original": "original/trade-republic.svg",
+      "monochrome": "monochrome/trade-republic.svg",
+      "compact": "compact/trade-republic.svg",
+      "compactIsOfficial": false,
+      "source": "https://commons.wikimedia.org/wiki/File:Trade_Republic_Bank_Logo.svg",
+      "downloadUrl": "https://upload.wikimedia.org/wikipedia/commons/e/ef/Trade_Republic_Bank_Logo.svg",
+      "sourceType": "SVG di terzi, normalizzato",
+      "rightsNote": "CC BY-SA 4.0, autore Secbot at Trade Republic; originale normalizzato e variante monocromatica modificata, stessa licenza. Marchio separato. https://creativecommons.org/licenses/by-sa/4.0/",
+      "notes": ""
+    },
+    {
+      "id": "directa",
+      "name": "Directa SIM",
+      "aliases": [
+        "Directa"
+      ],
+      "kind": "broker",
+      "abi": null,
+      "suggestedColor": "#161B33",
+      "original": "original/directa.svg",
+      "monochrome": "monochrome/directa.svg",
+      "compact": "compact/directa.svg",
+      "compactIsOfficial": false,
+      "source": "https://www.directa.it/",
+      "downloadUrl": "https://www.directa.it/api/media/file/Logo-Blu.svg",
+      "sourceType": "SVG dal sito istituzionale",
+      "rightsNote": "Marchio: condizioni di riuso e modifica non verificate; uso di riferimento, non redistribuzione pubblica senza verifica",
+      "notes": ""
+    },
+    {
+      "id": "bpm-storica",
+      "name": "Banca Popolare di Milano",
+      "aliases": [
+        "BPM (storica)",
+        "Banca Popolare Milano"
+      ],
+      "kind": "historical",
+      "abi": null,
+      "suggestedColor": "#008066",
+      "original": "original/bpm-storica.svg",
+      "monochrome": "monochrome/bpm-storica.svg",
+      "compact": "compact/bpm-storica.svg",
+      "compactIsOfficial": false,
+      "source": "https://commons.wikimedia.org/wiki/File:Banca_Popolare_di_Milano_logo.svg",
+      "downloadUrl": "https://upload.wikimedia.org/wikipedia/commons/4/4d/Banca_Popolare_di_Milano_logo.svg",
+      "sourceType": "SVG di terzi, normalizzato",
+      "rightsNote": "Wikimedia Commons: PD-textlogo; marchio protetto ove applicabile",
+      "notes": "Marchio storico, non equiparare automaticamente alla banca Banco BPM."
+    }
+  ],
+  "fallback": "compact/generic-bank.svg"
+}

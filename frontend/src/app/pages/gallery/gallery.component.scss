@@ -1,0 +1,257 @@
+.gallery {
+  display: flex;
+  flex-direction: column;
+  gap: var(--xmoney-space-5);
+}
+
+.gallery-section {
+  background: var(--xmoney-surface);
+  border: 1px solid var(--xmoney-border);
+  border-radius: var(--xmoney-radius-lg);
+  padding: var(--xmoney-space-4);
+
+  h2 {
+    margin: 0 0 var(--xmoney-space-3);
+    font-size: var(--xmoney-text-xl-size);
+    line-height: var(--xmoney-text-xl-line);
+    font-weight: var(--xmoney-weight-semibold);
+  }
+}
+
+.swatches,
+.token-row,
+.button-row,
+.card-row,
+.amount-row,
+.badge-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--xmoney-space-3);
+}
+
+.swatch {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: var(--xmoney-text-xs-size);
+  color: var(--xmoney-text-muted);
+
+  code {
+    font-size: inherit;
+  }
+}
+
+.swatch-color {
+  width: 5rem;
+  height: 2.5rem;
+  border-radius: var(--xmoney-radius-sm);
+  border: 1px solid var(--xmoney-border);
+}
+
+.type-3xl {
+  margin: 0 0 var(--xmoney-space-2);
+  font-size: var(--xmoney-text-3xl-size);
+  line-height: var(--xmoney-text-3xl-line);
+  font-weight: var(--xmoney-weight-semibold);
+}
+
+.type-xl {
+  margin: 0 0 var(--xmoney-space-2);
+  font-size: var(--xmoney-text-xl-size);
+  line-height: var(--xmoney-text-xl-line);
+  font-weight: var(--xmoney-weight-medium);
+}
+
+.type-lg {
+  margin: 0 0 var(--xmoney-space-2);
+  font-size: var(--xmoney-text-lg-size);
+}
+
+.type-sm {
+  margin: 0 0 var(--xmoney-space-2);
+  font-size: var(--xmoney-text-sm-size);
+  color: var(--xmoney-text-muted);
+}
+
+.type-xs {
+  margin: 0;
+  font-size: var(--xmoney-text-xs-size);
+  color: var(--xmoney-text-muted);
+}
+
+.token-chip {
+  padding: 0.25rem 0.5rem;
+  border: 1px dashed var(--xmoney-border-strong);
+  border-radius: var(--xmoney-radius-sm);
+  font-size: var(--xmoney-text-xs-size);
+  color: var(--xmoney-text-muted);
+
+  &.radius-sm { border-radius: var(--xmoney-radius-sm); }
+  &.radius-md { border-radius: var(--xmoney-radius-md); }
+  &.radius-lg { border-radius: var(--xmoney-radius-lg); }
+  &.radius-xl { border-radius: var(--xmoney-radius-xl); }
+  &.radius-full { border-radius: var(--xmoney-radius-full); }
+}
+
+.demo-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--xmoney-text-sm-size);
+
+  th,
+  td {
+    text-align: start;
+    padding: var(--xmoney-space-2) var(--xmoney-space-3);
+    border-bottom: 1px solid var(--xmoney-border);
+  }
+
+  th {
+    color: var(--xmoney-text-muted);
+    font-weight: var(--xmoney-weight-medium);
+  }
+}
+
+.demo-card {
+  flex: 1 1 240px;
+}
+
+.form-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--xmoney-space-5);
+}
+
+.icon-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(7rem, 1fr));
+  gap: var(--xmoney-space-2);
+}
+
+.icon-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+  padding: var(--xmoney-space-2);
+  border: 1px solid var(--xmoney-border);
+  border-radius: var(--xmoney-radius-sm);
+  font-size: var(--xmoney-text-xs-size);
+  color: var(--xmoney-text-muted);
+
+  .material-symbols-outlined {
+    color: var(--xmoney-text);
+  }
+}
+// Task 015 — financial institution icons section.
+.banks-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--xmoney-space-4);
+  margin-block-end: var(--xmoney-space-3);
+
+  .banks-size,
+  .banks-color {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--xmoney-space-2);
+    font-size: var(--xmoney-text-sm-size);
+  }
+
+  input[type='range'] {
+    accent-color: var(--xmoney-primary);
+  }
+
+  input[type='color'] {
+    inline-size: 2.5rem;
+    block-size: 1.75rem;
+    padding: 0;
+    border: 1px solid var(--xmoney-border);
+    border-radius: var(--xmoney-radius-sm);
+    background: transparent;
+  }
+}
+
+.banks-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: var(--xmoney-space-3);
+}
+
+.bank-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--xmoney-space-1);
+  padding: var(--xmoney-space-2);
+  border: 1px solid var(--xmoney-border);
+  border-radius: var(--xmoney-radius-md);
+  background: var(--xmoney-surface);
+  text-align: center;
+
+  &__name {
+    font-size: var(--xmoney-text-xs-size);
+    font-weight: var(--xmoney-weight-medium);
+  }
+
+  &__id {
+    font-size: var(--xmoney-text-xs-size);
+    color: var(--xmoney-text-muted);
+  }
+
+  &--fallback {
+    border-style: dashed;
+  }
+}
+
+.banks-note {
+  margin-block-start: var(--xmoney-space-3);
+  font-size: var(--xmoney-text-xs-size);
+  color: var(--xmoney-text-muted);
+}
+
+// --- Entity pictograms (Task 016) -------------------------------------------
+
+.entity-control {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--xmoney-space-2);
+  font-size: var(--xmoney-text-sm-size);
+
+  select,
+  input[type='search'] {
+    padding: 0.25rem 0.5rem;
+    border: 1px solid var(--xmoney-border);
+    border-radius: var(--xmoney-radius-sm);
+    background: var(--xmoney-surface);
+    color: inherit;
+    font: inherit;
+  }
+}
+
+.entity-combos {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--xmoney-space-4);
+  margin-block-start: var(--xmoney-space-4);
+
+  h3 {
+    inline-size: 100%;
+    margin: 0;
+    font-size: var(--xmoney-text-sm-size);
+  }
+}
+
+.entity-combo {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--xmoney-space-2);
+  padding: var(--xmoney-space-2);
+  border: 1px solid var(--xmoney-border);
+  border-radius: var(--xmoney-radius-md);
+  background: var(--xmoney-surface);
+  font-size: var(--xmoney-text-xs-size);
+}

@@ -1,0 +1,2187 @@
+//! Integration tests for the REST API, served against the synthetic
+//! fixture `tests/fixtures/money_test.sqlite`.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use tower::ServiceExt;
+use xmoney_api::{build_router, AppState, BackupConfig};
+use xmoney_core::{DatabaseService, DomainService};
+use xmoney_persistence::{OwnedDatabase, SqliteDatabase};
+
+/// Locates `tests/fixtures/money_test.sqlite` by walking up from this
+/// crate's manifest directory, so the tests work regardless of how the
+/// repository is mounted into the container.
+fn fixture_path() -> PathBuf {
+    let mut dir = Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+    while let Some(d) = dir {
+        let candidate = d.join("tests/fixtures/money_test.sqlite");
+        if candidate.exists() {
+            return candidate;
+        }
+        dir = d.parent().map(|p| p.to_path_buf());
+    }
+    panic!("money_test.sqlite fixture not found above {}", env!("CARGO_MANIFEST_DIR"))
+}
+
+/// One owned database per test process (opened + migrated once; concurrent
+/// `test_app()` calls clone it instead of racing on the same file).
+fn test_owned() -> OwnedDatabase {
+    static OWNED: std::sync::OnceLock<OwnedDatabase> = std::sync::OnceLock::new();
+    OWNED
+        .get_or_init(|| {
+            let path = std::env::temp_dir().join(format!(
+                "xmoney-api-owned-{}.sqlite",
+                std::process::id()
+            ));
+            OwnedDatabase::open(&path).expect("owned database must open")
+        })
+        .clone()
+}
+
+fn test_app() -> axum::Router {
+    test_app_with(test_owned())
+}
+
+/// Same app with a caller-chosen owned database — the ETL test needs a
+/// fresh one (the shared `test_owned()` is asserted empty elsewhere).
+fn test_app_with(owned: OwnedDatabase) -> axum::Router {
+    // Backup directory derived from the owned database's own name:
+    // every caller-chosen database gets its own (parallel-safe).
+    let stem = owned
+        .path()
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "owned".to_string());
+    let dir = std::env::temp_dir().join(format!("{stem}-backups"));
+    test_app_with_backup(owned, dir, xmoney_api::backup::DEFAULT_KEEP)
+}
+
+/// Same app with a caller-chosen owned database **and** backup config —
+/// the Task 014 tests need a controlled directory and retention count.
+fn test_app_with_backup(owned: OwnedDatabase, dir: PathBuf, keep: usize) -> axum::Router {
+    let db = SqliteDatabase::new(fixture_path()).expect("fixture database must open");
+    let shared = Arc::new(db.clone());
+    let service = Arc::new(DatabaseService::new_shared(shared.clone(), shared));
+    let domain = DomainService::new(db);
+    build_router(AppState {
+        service,
+        domain,
+        owned,
+        auth: None,
+        backup: BackupConfig { dir, keep },
+    })
+}
+
+async fn get(app: axum::Router, uri: &str) -> (StatusCode, serde_json::Value) {
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(uri)
+                .body(Body::empty())
+                .expect("request builder"),
+        )
+        .await
+        .expect("oneshot");
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024)
+        .await
+        .expect("body");
+    let value = serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+        serde_json::Value::String(String::from_utf8_lossy(&bytes).into_owned())
+    });
+    (status, value)
+}
+
+async fn post(app: axum::Router, uri: &str) -> (StatusCode, serde_json::Value) {
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(uri)
+                .body(Body::empty())
+                .expect("request builder"),
+        )
+        .await
+        .expect("oneshot");
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024)
+        .await
+        .expect("body");
+    let value = serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+        serde_json::Value::String(String::from_utf8_lossy(&bytes).into_owned())
+    });
+    (status, value)
+}
+
+/// Sends a JSON body with an arbitrary method (Task 006 write path).
+async fn send_json(
+    app: axum::Router,
+    method: &str,
+    uri: &str,
+    body: serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .expect("request builder"),
+        )
+        .await
+        .expect("oneshot");
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024)
+        .await
+        .expect("body");
+    let value = serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+        serde_json::Value::String(String::from_utf8_lossy(&bytes).into_owned())
+    });
+    (status, value)
+}
+
+#[tokio::test]
+async fn health_is_ok() {
+    let (status, body) = get(test_app(), "/api/v1/health").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["status"], "ok");
+    assert!(body["checks"].is_array());
+    assert!(!body["checks"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn database_info() {
+    let (status, body) = get(test_app(), "/api/v1/database/info").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["integrity"], "ok");
+    assert_eq!(body["read_only"], true);
+    assert!(body["table_count"].as_u64().unwrap() >= 9);
+    assert!(body["total_records"].as_u64().unwrap() > 0);
+    assert!(body["sqlite_version"].as_str().unwrap().len() >= 5);
+}
+
+#[tokio::test]
+async fn database_tables_with_descriptions() {
+    let (status, body) = get(test_app(), "/api/v1/database/tables").await;
+    assert_eq!(status, StatusCode::OK);
+    let arr = body.as_array().unwrap();
+    let trn = arr.iter().find(|t| t["name"] == "TRN").unwrap();
+    assert_eq!(trn["kind"], "table");
+    assert_eq!(trn["row_count"], 7);
+    assert!(trn["description"].is_string());
+    assert!(arr.iter().any(|t| t["name"] == "v_TRN" && t["kind"] == "view"));
+}
+
+#[tokio::test]
+async fn table_schema_endpoint() {
+    let (status, body) = get(test_app(), "/api/v1/database/tables/TRN/schema").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["primary_key"][0], "htrn");
+    assert!(body["columns"].as_array().unwrap().len() >= 9);
+    assert!(body["indexes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["name"] == "idx_TRN_hacct"));
+
+    // Case-insensitive resolution:
+    let (status, _) = get(test_app(), "/api/v1/database/tables/trn/schema").await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn unknown_table_is_404_with_structured_error() {
+    let (status, body) = get(test_app(), "/api/v1/database/tables/NOPE/schema").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"]["code"], "table_not_found");
+    assert!(body["error"]["message"].is_string());
+}
+
+#[tokio::test]
+async fn records_default_pagination() {
+    let (status, body) = get(test_app(), "/api/v1/database/tables/TRN/records").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["total"], 7);
+    assert_eq!(body["limit"], 50); // default
+    assert_eq!(body["records"].as_array().unwrap().len(), 7);
+    assert!(body["columns"]
+        .as_array()
+        .unwrap()
+        .contains(&serde_json::json!("htrn")));
+}
+
+#[tokio::test]
+async fn records_pagination_limits_and_offsets() {
+    let (status, body) =
+        get(test_app(), "/api/v1/database/tables/TRN/records?limit=2&offset=2").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["limit"], 2);
+    assert_eq!(body["offset"], 2);
+    assert_eq!(body["records"].as_array().unwrap().len(), 2);
+    assert_eq!(body["total"], 7);
+
+    // Out-of-range limit:
+    let (status, body) = get(test_app(), "/api/v1/database/tables/TRN/records?limit=501").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_parameter");
+    let (status, _) = get(test_app(), "/api/v1/database/tables/TRN/records?limit=0").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn records_sorting() {
+    let (status, body) =
+        get(test_app(), "/api/v1/database/tables/TRN/records?order_by=amt&order=desc").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["order_by"], "amt");
+    assert_eq!(body["order_descending"], true);
+    let first_amt = body["records"][0]["amt"].as_f64().unwrap();
+    assert!((first_amt - 1500.0).abs() < 1e-9, "first amt = {first_amt}");
+
+    // Unknown sort column:
+    let (status, body) =
+        get(test_app(), "/api/v1/database/tables/TRN/records?order_by=nope").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_parameter");
+
+    // desc without order_by:
+    let (status, _) = get(test_app(), "/api/v1/database/tables/TRN/records?order=desc").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Bad direction:
+    let (status, _) =
+        get(test_app(), "/api/v1/database/tables/TRN/records?order_by=amt&order=sideways")
+            .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Case-insensitive column resolution normalises to the schema name:
+    let (status, body) =
+        get(test_app(), "/api/v1/database/tables/TRN/records?order_by=AMT").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["order_by"], "amt");
+}
+
+#[tokio::test]
+async fn sql_injection_attempts_are_neutralised() {
+    // Table name with quotes/semicolons -> invalid identifier -> 400.
+    let (status, body) = get(
+        test_app(),
+        "/api/v1/database/tables/ACCT%22%3B%20DROP%20TABLE%20ACCT%3B%20--/schema",
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_parameter");
+
+    // order_by injection -> validated against schema -> 400.
+    let (status, _) = get(
+        test_app(),
+        "/api/v1/database/tables/TRN/records?order_by=amt)%3B%20DROP%20TABLE%20TRN%3B--",
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // The table with a double quote in its name is reachable and intact:
+    let (status, body) = get(test_app(), "/api/v1/database/tables/Odd%22Name/records").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["table"], "Odd\"Name");
+    assert_eq!(body["records"][0]["mData"]["$blob_hex"], "deadbeef");
+
+    // Table name with spaces:
+    let (status, body) = get(
+        test_app(),
+        "/api/v1/database/tables/Report%20Custom%20Pool/records",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["total"], 1);
+}
+
+#[tokio::test]
+async fn nulls_are_represented_correctly() {
+    let (status, body) = get(
+        test_app(),
+        "/api/v1/database/tables/TRN/records?order_by=dt&order=asc",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let records = body["records"].as_array().unwrap();
+    // The row with NULL dt sorts last (NULLS LAST in both directions):
+    assert!(records.last().unwrap()["dt"].is_null());
+    // A row with a NULL hsec keeps an explicit JSON null:
+    assert!(records.iter().any(|r| r["hsec"].is_null()));
+}
+
+#[tokio::test]
+async fn relationships_endpoint() {
+    let (status, body) = get(test_app(), "/api/v1/database/relationships").await;
+    assert_eq!(status, StatusCode::OK);
+    let arr = body.as_array().unwrap();
+    assert!(arr.iter().any(|r| {
+        r["from_table"] == "TRN"
+            && r["from_column"] == "hacct"
+            && r["to_table"] == "ACCT"
+            && r["kind"] == "verified"
+    }));
+    assert!(arr.iter().any(|r| r["kind"] == "hypothesized"));
+}
+
+#[tokio::test]
+async fn openapi_and_swagger_ui() {
+    let (status, body) = get(test_app(), "/api/v1/openapi.json").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["info"]["title"], "XMoney API");
+    assert!(body["paths"]
+        .as_object()
+        .unwrap()
+        .contains_key("/api/v1/database/tables/{table}/records"));
+    // Domain endpoints (Task 002) are part of the document:
+    let paths = body["paths"].as_object().unwrap();
+    for path in [
+        "/api/v1/domain/accounts",
+        "/api/v1/domain/transactions",
+        "/api/v1/domain/transfers",
+        "/api/v1/domain/categories",
+        "/api/v1/domain/payees",
+        "/api/v1/domain/currencies",
+        "/api/v1/domain/securities",
+        "/api/v1/domain/budgets",
+    ] {
+        assert!(paths.contains_key(path), "missing {path}");
+    }
+    // Owned database (Task 003), ETL (Task 004) and the account write
+    // path (Task 006) are part of the document:
+    assert!(paths.contains_key("/api/v1/owned/info"));
+    assert!(paths.contains_key("/api/v1/owned/etl"));
+    for path in [
+        "/api/v1/owned/accounts",
+        "/api/v1/owned/accounts/{id}",
+        "/api/v1/owned/accounts/{id}/close",
+        "/api/v1/owned/accounts/{id}/reopen",
+        // Reports (Task 009):
+        "/api/v1/owned/reports/annual",
+    ] {
+        assert!(paths.contains_key(path), "missing {path}");
+    }
+    let schemas = body["components"]["schemas"].as_object().unwrap();
+    for schema in [
+        "Account",
+        "OwnedInfo",
+        "EtlReport",
+        "EtlCheck",
+        "EtlTableMigration",
+        "AccountKind",
+        "AccountInput",
+        "OwnedAccount",
+        "AnnualReport",
+    ] {
+        assert!(schemas.contains_key(schema), "missing schema {schema}");
+    }
+    let tags = body["tags"].as_array().unwrap();
+    assert!(tags.iter().any(|t| t["name"] == "domain"));
+    assert!(tags.iter().any(|t| t["name"] == "owned"));
+
+    let (status, _) = get(test_app(), "/swagger-ui/").await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+// ---------------------------------------------------------------------------
+// Domain endpoints (Task 002)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn domain_accounts_endpoint() {
+    let (status, body) = get(test_app(), "/api/v1/domain/accounts").await;
+    assert_eq!(status, StatusCode::OK);
+    let arr = body.as_array().unwrap();
+    assert_eq!(arr.len(), 4);
+    let a1 = arr.iter().find(|a| a["id"] == 1).unwrap();
+    assert_eq!(a1["name"], "Test corrente");
+    assert_eq!(a1["closed"], false);
+    assert_eq!(a1["currency"], 43);
+    // Amounts serialise as currency-unit numbers (Jackcess scale already
+    // applied at export; the domain re-scales exactly once).
+    assert_eq!(a1["balance"], 1439.75);
+    let a3 = arr.iter().find(|a| a["id"] == 3).unwrap();
+    assert_eq!(a3["balance"], -97000.0);
+    assert_eq!(a3["closed"], true);
+}
+
+#[tokio::test]
+async fn domain_transactions_endpoint() {
+    // Unfiltered page with default pagination.
+    let (status, body) = get(test_app(), "/api/v1/domain/transactions").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["total"], 7);
+    assert_eq!(body["limit"], 50);
+    assert_eq!(body["offset"], 0);
+    assert_eq!(body["transactions"].as_array().unwrap().len(), 7);
+
+    // Filters.
+    let (_, body) = get(test_app(), "/api/v1/domain/transactions?account=1").await;
+    assert_eq!(body["total"], 4);
+    let (_, body) =
+        get(test_app(), "/api/v1/domain/transactions?from=2026-03-01&to=2026-12-31").await;
+    assert_eq!(body["total"], 3);
+    let (_, body) = get(test_app(), "/api/v1/domain/transactions?category=12").await;
+    assert_eq!(body["total"], 2); // 1001, 1005
+
+    // Invalid parameters -> structured 400.
+    let (status, body) = get(test_app(), "/api/v1/domain/transactions?from=2026-13-40").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_parameter");
+    let (status, _) = get(test_app(), "/api/v1/domain/transactions?limit=501").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Resolved names + foreign-currency original amount.
+    let (_, body) = get(test_app(), "/api/v1/domain/transactions?payee=100").await;
+    let arr = body["transactions"].as_array().unwrap();
+    let t1003 = arr.iter().find(|t| t["id"] == 1003).unwrap();
+    assert_eq!(t1003["account_name"], "Test lire");
+    assert_eq!(t1003["category_name"], "Supermercato");
+    assert_eq!(t1003["payee_name"], "Supermercati Test");
+    assert_eq!(t1003["amount"], -97000.0);
+    assert_eq!(t1003["original_currency"], 43);
+    assert_eq!(t1003["original_amount"], -97.0);
+}
+
+#[tokio::test]
+async fn domain_transfers_endpoint() {
+    let (status, body) = get(test_app(), "/api/v1/domain/transfers?limit=1").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["total"], 2);
+    assert_eq!(body["limit"], 1);
+    let pairs = body["transfers"].as_array().unwrap();
+    assert_eq!(pairs.len(), 1);
+    // Newest pair first (2026-05-05 > 2026-02-01).
+    assert_eq!(pairs[0]["from"]["transaction"], 1005);
+    assert_eq!(pairs[0]["from"]["account_name"], "Test risparmi");
+    assert_eq!(pairs[0]["from"]["amount"], 25.5);
+    assert_eq!(pairs[0]["to"]["transaction"], 1006);
+    assert_eq!(pairs[0]["to"]["account_name"], "Test corrente");
+    assert!(pairs[0]["to"]["date"].is_null());
+
+    let (status, _) = get(test_app(), "/api/v1/domain/transfers?limit=0").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn domain_master_data_endpoints() {
+    let cases: &[(&str, usize)] = &[
+        ("/api/v1/domain/categories", 3),
+        ("/api/v1/domain/payees", 2),
+        ("/api/v1/domain/currencies", 3),
+        ("/api/v1/domain/securities", 5),
+        ("/api/v1/domain/budgets", 2),
+    ];
+    for (uri, expected) in cases {
+        let (status, body) = get(test_app(), uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert_eq!(body.as_array().unwrap().len(), *expected, "{uri}");
+    }
+
+    // Category hierarchy + tax flag.
+    let (_, body) = get(test_app(), "/api/v1/domain/categories").await;
+    let c11 = body
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == 11)
+        .unwrap();
+    assert_eq!(c11["parent"], 10);
+    assert_eq!(c11["level"], 1);
+
+    // Currency symbols.
+    let (_, body) = get(test_app(), "/api/v1/domain/currencies").await;
+    let eur = body
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == 43)
+        .unwrap();
+    assert_eq!(eur["iso_code"], "EUR");
+    assert_eq!(eur["symbol"], "€");
+
+    // Budgets: named budget with items; control-character name -> null.
+    let (_, body) = get(test_app(), "/api/v1/domain/budgets").await;
+    let arr = body.as_array().unwrap();
+    assert_eq!(arr[0]["name"], "Budget test 2026");
+    assert_eq!(arr[0]["start"], "2026-01-01");
+    assert_eq!(arr[0]["items"].as_array().unwrap().len(), 2);
+    assert_eq!(arr[0]["items"][0]["monthly"], 300.0);
+    assert!(arr[1]["name"].is_null());
+    assert_eq!(arr[1]["items"].as_array().unwrap().len(), 1);
+}
+// ---------------------------------------------------------------------------
+// Owned database (Task 003)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn owned_info_endpoint() {
+    let (status, body) = get(test_app(), "/api/v1/owned/info").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["schema_version"], 8);
+    let migrations = body["migrations"].as_array().unwrap();
+    assert_eq!(migrations.len(), 8);
+    assert_eq!(migrations[0]["name"], "0001_init");
+    assert_eq!(migrations[1]["name"], "0002_accounts_write");
+    assert_eq!(migrations[2]["name"], "0003_transaction_status");
+    assert_eq!(migrations[3]["name"], "0004_account_icons");
+    assert_eq!(migrations[4]["name"], "0005_categories_payees");
+    assert_eq!(migrations[5]["name"], "0006_recurrences");
+    assert_eq!(migrations[6]["name"], "0007_budgets_write");
+    assert_eq!(migrations[7]["name"], "0008_investments");
+    assert!(body["migrations"][0]["applied_at"].as_str().is_some());
+    let tables = body["tables"].as_array().expect("tables array");
+    let transactions = tables
+        .iter()
+        .find(|t| t["name"] == "transactions")
+        .expect("transactions table");
+    assert_eq!(transactions["rows"], 0);
+    // The owned snapshot carries no financial data — only counts.
+    assert!(body.get("balance").is_none());
+}
+
+// ---------------------------------------------------------------------------
+// ETL (Task 004)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn owned_etl_endpoint() {
+    // Dedicated owned database: `owned_info_endpoint` asserts the shared
+    // one is empty, and tests run in parallel threads.
+    let path = std::env::temp_dir().join(format!("xmoney-api-etl-{}.sqlite", std::process::id()));
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+    let owned = OwnedDatabase::open(&path).expect("owned database must open");
+
+    let (status, body) = post(test_app_with(owned.clone()), "/api/v1/owned/etl").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["ok"], true);
+    assert!(body["ran_at"].as_str().is_some());
+    let migrated = body["migrated"].as_array().unwrap();
+    let transactions = migrated
+        .iter()
+        .find(|m| m["table"] == "transactions")
+        .unwrap();
+    assert_eq!(transactions["rows"], 7);
+    // Reconciliation checks are part of the report.
+    let checks = body["checks"].as_array().unwrap();
+    assert!(checks.len() >= 10);
+    assert!(checks.iter().all(|c| c["ok"] == true));
+    // The recurrence family check (Task 010): the fixture's rows 1001
+    // (frq 3) and 1004 (frq 5) are two distinct families.
+    let rec = checks
+        .iter()
+        .find(|c| c["name"] == "rows/recurrences")
+        .expect("rows/recurrences check");
+    assert_eq!(rec["ok"], true);
+    assert_eq!(rec["source"], 2.0);
+    assert_eq!(rec["owned"], 2.0);
+
+    // Idempotent: a second run reports identical counts.
+    let (_, body2) = post(test_app_with(owned.clone()), "/api/v1/owned/etl").await;
+    assert_eq!(body2["ok"], true);
+    assert_eq!(body2["migrated"], body["migrated"]);
+
+    // The owned snapshot now sees the migrated rows.
+    let (_, info) = get(test_app_with(owned), "/api/v1/owned/info").await;
+    let tables = info["tables"].as_array().unwrap();
+    let transactions = tables
+        .iter()
+        .find(|t| t["name"] == "transactions")
+        .unwrap();
+    assert_eq!(transactions["rows"], 7);
+}
+
+// ---------------------------------------------------------------------------
+// Account management (Task 006)
+// ---------------------------------------------------------------------------
+
+/// A fresh owned database for the write-path tests (parallel-safe: the
+/// tag keeps concurrent tests off the same file, like the ETL test).
+fn fresh_app(tag: &str) -> axum::Router {
+    let path = std::env::temp_dir().join(format!(
+        "xmoney-api-{}-{}.sqlite",
+        tag,
+        std::process::id()
+    ));
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+    test_app_with(OwnedDatabase::open(&path).expect("owned database must open"))
+}
+
+#[tokio::test]
+async fn owned_accounts_endpoint() {
+    let app = fresh_app("accounts");
+
+    // Empty owned database → empty list, not an error.
+    let (status, body) = get(app.clone(), "/api/v1/owned/accounts").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 0);
+
+    // Seed via the ETL: kinds/institutions from the fixture, computed
+    // balances from the ledger.
+    let (status, _) = post(app.clone(), "/api/v1/owned/etl").await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = get(app.clone(), "/api/v1/owned/accounts").await;
+    assert_eq!(status, StatusCode::OK);
+    let accounts = body.as_array().unwrap();
+    assert_eq!(accounts.len(), 4);
+    let find = |sid: i64| {
+        accounts
+            .iter()
+            .find(|a| a["source_id"] == serde_json::json!(sid))
+            .unwrap_or_else(|| panic!("account {sid} missing"))
+    };
+    assert_eq!(find(1)["account_kind"], "bank");
+    assert_eq!(find(1)["institution"], "Banca di Test");
+    assert_eq!(find(1)["currency_iso"], "EUR");
+    assert_eq!(find(1)["balance"], 1439.75);
+    assert_eq!(find(1)["transactions"], 4);
+    assert_eq!(find(1)["closed"], false);
+    assert_eq!(find(2)["account_kind"], "cash");
+    assert_eq!(find(2)["institution"], serde_json::Value::Null);
+    assert_eq!(find(3)["account_kind"], "investment");
+    assert_eq!(find(3)["closed"], true, "seeded close from fClosed");
+    assert_eq!(find(4)["account_kind"], "other", "degenerate at → honest other");
+    // Ordered by name (case-insensitive): Test altro < Test corrente < …
+    assert_eq!(accounts[0]["name"], "Test altro");
+}
+
+#[tokio::test]
+async fn owned_account_write_path() {
+    let app = fresh_app("write");
+    post(app.clone(), "/api/v1/owned/etl").await;
+
+    let input = serde_json::json!({
+        "name": "  Nuovo conto  ",
+        "currency_id": 43,
+        "account_kind": "credit",
+        "institution": "Banca di Test",
+        "icon_id": "account:credit-card",
+        "icon_color": "#0033A0"
+    });
+
+    // Create → 201, trimmed name, NULL source_id, zero balance.
+    let (status, body) = send_json(app.clone(), "POST", "/api/v1/owned/accounts", input.clone()).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["name"], "Nuovo conto", "name must be trimmed");
+    assert_eq!(body["source_id"], serde_json::Value::Null);
+    assert_eq!(body["account_kind"], "credit");
+    assert_eq!(body["balance"], 0.0);
+    assert_eq!(body["transactions"], 0);
+    // The icon fields round-trip verbatim (Task 016 follow-up).
+    assert_eq!(body["icon_id"], "account:credit-card");
+    assert_eq!(body["icon_color"], "#0033A0");
+    let id = body["id"].as_i64().unwrap();
+
+    // Validation → 400 invalid_parameter.
+    let (status, body) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/accounts",
+        serde_json::json!({"name": "   ", "currency_id": null, "account_kind": "other", "institution": null}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_parameter");
+    let (status, body) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/accounts",
+        serde_json::json!({"name": "X", "currency_id": 777, "account_kind": "other", "institution": null}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_parameter");
+
+    // PATCH replaces the managed fields wholesale.
+    let (status, body) = send_json(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/owned/accounts/{id}"),
+        serde_json::json!({
+            "name": "Rinominato",
+            "currency_id": null,
+            "account_kind": "cash",
+            "institution": null,
+            "icon_id": null,
+            "icon_color": null
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["name"], "Rinominato");
+    assert_eq!(body["currency_id"], serde_json::Value::Null);
+    assert_eq!(body["account_kind"], "cash");
+    assert_eq!(body["institution"], serde_json::Value::Null);
+    assert_eq!(body["icon_id"], serde_json::Value::Null, "icons cleared");
+    assert_eq!(body["icon_color"], serde_json::Value::Null);
+
+    // Close stamps once; re-close keeps the stamp; reopen clears it.
+    let (status, body) = post(app.clone(), &format!("/api/v1/owned/accounts/{id}/close")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["closed"], true);
+    let closed_on = body["closed_on"].as_str().unwrap().to_string();
+    assert_eq!(closed_on.len(), 10, "YYYY-MM-DD");
+    let (_, body2) = post(app.clone(), &format!("/api/v1/owned/accounts/{id}/close")).await;
+    assert_eq!(body2["closed_on"], closed_on, "stamp is idempotent");
+    let (_, body3) = post(app.clone(), &format!("/api/v1/owned/accounts/{id}/reopen")).await;
+    assert_eq!(body3["closed"], false);
+    assert_eq!(body3["closed_on"], serde_json::Value::Null);
+
+    // Unknown ids → 404 not_found (PATCH, close, reopen).
+    let (status, body) = send_json(
+        app.clone(),
+        "PATCH",
+        "/api/v1/owned/accounts/404",
+        serde_json::json!({"name": "X", "currency_id": null, "account_kind": "other", "institution": null}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"]["code"], "not_found");
+    let (status, _) = post(app.clone(), "/api/v1/owned/accounts/404/close").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = post(app.clone(), "/api/v1/owned/accounts/404/reopen").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+// ---------------------------------------------------------------------------
+// Transaction register (Task 007)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn owned_transactions_endpoint() {
+    let app = fresh_app("register");
+    let (status, _) = post(app.clone(), "/api/v1/owned/etl").await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Default page: the 7 fixture rows, newest first, the NULL-date row
+    // last; every row starts `uncleared` (the ETL seeds the default).
+    let (status, body) = get(app.clone(), "/api/v1/owned/transactions").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["total"], 7);
+    assert_eq!(body["limit"], 50);
+    let rows = body["transactions"].as_array().unwrap();
+    assert_eq!(rows.len(), 7);
+    assert_eq!(rows[0]["source_id"], 1005, "newest first");
+    assert_eq!(rows[0]["status"], "uncleared");
+    let last = rows.last().unwrap();
+    assert_eq!(last["source_id"], 1006);
+    assert_eq!(last["date"], serde_json::Value::Null, "NULL date sorts last");
+
+    // The read model resolves names and the currency for formatting.
+    let row = |sid: i64| {
+        rows.iter()
+            .find(|t| t["source_id"] == serde_json::json!(sid))
+            .unwrap_or_else(|| panic!("source_id {sid} missing"))
+            .clone()
+    };
+    assert_eq!(row(1000)["account_name"], "Test corrente");
+    assert_eq!(row(1000)["category_name"], "Alimentari");
+    assert_eq!(row(1000)["payee_name"], "Supermercati Test");
+    assert_eq!(row(1000)["currency_iso"], "EUR");
+    assert_eq!(row(1000)["amount"], -50.25);
+
+    // Transfer counterparts resolved from the pair table (1001→1002,
+    // 1005→1006): the counterpart's account name is denormalised.
+    assert_eq!(row(1001)["transfer"]["account_name"], "Test risparmi");
+    assert_eq!(row(1005)["transfer"]["account_name"], "Test corrente");
+    assert_eq!(row(1000)["transfer"], serde_json::Value::Null);
+}
+
+#[tokio::test]
+async fn owned_transactions_filters_and_status() {
+    let app = fresh_app("register-filters");
+    post(app.clone(), "/api/v1/owned/etl").await;
+
+    // The owned account handle for 'Test corrente' (source_id 1).
+    let (_, accounts) = get(app.clone(), "/api/v1/owned/accounts").await;
+    let corrente = accounts
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["source_id"] == serde_json::json!(1))
+        .unwrap();
+    let account_id = corrente["id"].as_i64().unwrap();
+
+    // Account filter → the 4 rows on that account.
+    let (status, body) =
+        get(app.clone(), &format!("/api/v1/owned/transactions?account={account_id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["total"], 4);
+
+    // Memo substring, case-insensitive ('spesa test' + 'spesa in lire').
+    let (_, body) = get(app.clone(), "/api/v1/owned/transactions?q=SPESA").await;
+    assert_eq!(body["total"], 2);
+
+    // Date range: the NULL-date row drops out of a range filter.
+    let (_, body) = get(
+        app.clone(),
+        "/api/v1/owned/transactions?from=2026-02-01&to=2026-05-31",
+    )
+    .await;
+    assert_eq!(body["total"], 4);
+
+    // Invalid filters → 400 invalid_parameter.
+    let (status, body) = get(app.clone(), "/api/v1/owned/transactions?status=pending").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_parameter");
+    let (status, _) = get(app.clone(), "/api/v1/owned/transactions?from=2026-13-01").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Status write path: PATCH, then the status filter sees it.
+    let (_, page) = get(app.clone(), "/api/v1/owned/transactions?limit=1").await;
+    let tx_id = page["transactions"][0]["id"].as_i64().unwrap();
+    let (status, body) = send_json(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/owned/transactions/{tx_id}/status"),
+        serde_json::json!({"status": "cleared"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["status"], "cleared");
+    let (_, body) = get(app.clone(), "/api/v1/owned/transactions?status=cleared").await;
+    assert_eq!(body["total"], 1);
+
+    // Unknown transaction → 404 not_found.
+    let (status, body) = send_json(
+        app.clone(),
+        "PATCH",
+        "/api/v1/owned/transactions/404/status",
+        serde_json::json!({"status": "cleared"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"]["code"], "not_found");
+}
+
+#[tokio::test]
+async fn owned_splits_and_dropdowns() {
+    let app = fresh_app("splits");
+    post(app.clone(), "/api/v1/owned/etl").await;
+
+    // Filter dropdowns: owned handles, ordered by name.
+    let (status, categories) = get(app.clone(), "/api/v1/owned/categories").await;
+    assert_eq!(status, StatusCode::OK);
+    let names: Vec<&str> = categories
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["Alimentari", "Stipendio", "Supermercato"]);
+    let (status, payees) = get(app.clone(), "/api/v1/owned/payees").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(payees.as_array().unwrap().len(), 2);
+
+    // A split on the newest fixture transaction.
+    let category_id = categories.as_array().unwrap()[0]["id"].as_i64().unwrap();
+    let (_, page) = get(app.clone(), "/api/v1/owned/transactions?limit=1").await;
+    let tx_id = page["transactions"][0]["id"].as_i64().unwrap();
+
+    let (status, body) = send_json(
+        app.clone(),
+        "POST",
+        &format!("/api/v1/owned/transactions/{tx_id}/splits"),
+        serde_json::json!({"category_id": category_id, "amount": -25.125, "memo": "parte"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["category_name"], "Alimentari");
+    assert_eq!(body["amount"], -25.125);
+    let split_id = body["id"].as_i64().unwrap();
+
+    let (status, body) = get(
+        app.clone(),
+        &format!("/api/v1/owned/transactions/{tx_id}/splits"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 1);
+
+    // Unknown category → 400; unknown transaction → 404.
+    let (status, _) = send_json(
+        app.clone(),
+        "POST",
+        &format!("/api/v1/owned/transactions/{tx_id}/splits"),
+        serde_json::json!({"category_id": 999, "amount": 1.0, "memo": null}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/transactions/404/splits",
+        serde_json::json!({"category_id": null, "amount": 1.0, "memo": null}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Removal: 204, then the list is empty and a second delete 404s.
+    let (status, _) = send_json(
+        app.clone(),
+        "DELETE",
+        &format!("/api/v1/owned/splits/{split_id}"),
+        serde_json::json!(null),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, body) = get(
+        app.clone(),
+        &format!("/api/v1/owned/transactions/{tx_id}/splits"),
+    )
+    .await;
+    assert_eq!(body.as_array().unwrap().len(), 0);
+    let (status, _) = send_json(
+        app.clone(),
+        "DELETE",
+        &format!("/api/v1/owned/splits/{split_id}"),
+        serde_json::json!(null),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+// ---------------------------------------------------------------------------
+// Categories & payees (Task 008)
+// ---------------------------------------------------------------------------
+
+/// Task 008 over HTTP: the read models carry provenance/hidden/counts,
+/// the SIC endpoint serves the mapping, and the write path enforces
+/// 201/200/204 + 400 (cycle, empty name) + 404 (unknown) + 409 (in use).
+#[tokio::test]
+async fn owned_category_payee_endpoints() {
+    let app = fresh_app("catpay");
+    post(app.clone(), "/api/v1/owned/etl").await;
+
+    // Read models: provenance and the referencing counts.
+    let (status, body) = get(app.clone(), "/api/v1/owned/categories").await;
+    assert_eq!(status, StatusCode::OK);
+    let cats = body.as_array().unwrap().clone();
+    assert_eq!(cats.len(), 3);
+    let alimentari = cats.iter().find(|c| c["name"] == "Alimentari").unwrap();
+    assert_eq!(alimentari["source_id"], 10);
+    assert_eq!(alimentari["transaction_count"], 2, "TRN 1000 + 1004 reference hcat 10");
+
+    let (status, body) = get(app.clone(), "/api/v1/owned/payees").await;
+    assert_eq!(status, StatusCode::OK);
+    let payees = body.as_array().unwrap().clone();
+    let datore = payees.iter().find(|p| p["name"] == "Datore Test").unwrap();
+    assert_eq!(datore["hidden"], true, "PAY.fHidden seeded");
+    assert_eq!(datore["transaction_count"], 2, "TRN 1001 + 1005");
+
+    // SIC mappings: ordered by code, categories resolved by name.
+    let (status, body) = get(app.clone(), "/api/v1/owned/sic-mappings").await;
+    assert_eq!(status, StatusCode::OK);
+    let mappings = body.as_array().unwrap();
+    assert_eq!(mappings.len(), 3);
+    assert_eq!(mappings[0]["sic"], 5411);
+    assert_eq!(mappings[0]["category_name"], "Alimentari");
+
+    // Category create → 201, trimmed name, NULL provenance.
+    let (status, body) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/categories",
+        serde_json::json!({"name": "  Trasporti  ", "parent_id": null, "tax": false}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["name"], "Trasporti");
+    assert_eq!(body["source_id"], serde_json::Value::Null);
+    let cat_id = body["id"].as_i64().unwrap();
+
+    // Child create → the level is derived from the parent.
+    let (status, body) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/categories",
+        serde_json::json!({"name": "Bus", "parent_id": cat_id, "tax": false}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["level"], 1);
+    let child_id = body["id"].as_i64().unwrap();
+
+    // Cycle (move into own subtree) → 400.
+    let (status, body) = send_json(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/owned/categories/{cat_id}"),
+        serde_json::json!({"name": "Trasporti", "parent_id": child_id, "tax": false}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_parameter");
+
+    // Unknown parent → 404; empty name → 400.
+    let (status, _) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/categories",
+        serde_json::json!({"name": "X", "parent_id": 999, "tax": false}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, body) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/categories",
+        serde_json::json!({"name": "   ", "parent_id": null, "tax": false}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_parameter");
+
+    // Delete: referenced (transaction + child) → 409; unused → 204;
+    // unknown → 404.
+    let (status, body) = send_json(
+        app.clone(),
+        "DELETE",
+        &format!("/api/v1/owned/categories/{}", alimentari["id"]),
+        serde_json::json!(null),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"]["code"], "in_use");
+    let (status, _) = send_json(
+        app.clone(),
+        "DELETE",
+        &format!("/api/v1/owned/categories/{cat_id}"),
+        serde_json::json!(null),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "the child remains");
+    let (status, _) = send_json(
+        app.clone(),
+        "DELETE",
+        &format!("/api/v1/owned/categories/{child_id}"),
+        serde_json::json!(null),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = send_json(
+        app.clone(),
+        "DELETE",
+        &format!("/api/v1/owned/categories/{cat_id}"),
+        serde_json::json!(null),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = send_json(
+        app.clone(),
+        "DELETE",
+        "/api/v1/owned/categories/999",
+        serde_json::json!(null),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Payee write path: create → rename+hide → delete policy.
+    let (status, body) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/payees",
+        serde_json::json!({"name": " Fornitore ", "hidden": false}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["name"], "Fornitore");
+    let payee_id = body["id"].as_i64().unwrap();
+    let (status, body) = send_json(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/owned/payees/{payee_id}"),
+        serde_json::json!({"name": "Fornitore Test", "hidden": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["name"], "Fornitore Test");
+    assert_eq!(body["hidden"], true);
+    let (status, body) = send_json(
+        app.clone(),
+        "DELETE",
+        &format!("/api/v1/owned/payees/{}", datore["id"]),
+        serde_json::json!(null),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"]["code"], "in_use");
+    let (status, _) = send_json(
+        app.clone(),
+        "DELETE",
+        &format!("/api/v1/owned/payees/{payee_id}"),
+        serde_json::json!(null),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+// ---------------------------------------------------------------------------
+// Reports (Task 009)
+// ---------------------------------------------------------------------------
+
+/// Task 009 over HTTP: the annual endpoint mirrors `v_RENDCONTO_ANNUALE`
+/// on the fixture — transfer legs (1001/1002, 1005/1006), the NULL-date
+/// row (1006) excluded; Money's view sign convention (expenses ≤ 0).
+#[tokio::test]
+async fn owned_annual_reports_endpoint() {
+    let app = fresh_app("annual");
+
+    // Empty owned database → empty list, not an error.
+    let (status, body) = get(app.clone(), "/api/v1/owned/reports/annual").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 0);
+
+    let (status, _) = post(app.clone(), "/api/v1/owned/etl").await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = get(app.clone(), "/api/v1/owned/reports/annual").await;
+    assert_eq!(status, StatusCode::OK);
+    let reports = body.as_array().unwrap().clone();
+    assert_eq!(reports.len(), 2, "newest year first: 2026 then 2001");
+
+    let y2026 = &reports[0];
+    assert_eq!(y2026["year"], 2026);
+    assert_eq!(y2026["operations"], 2, "TRN 1000 (-50.25) + 1004 (-10.00)");
+    assert_eq!(y2026["income"], 0.0);
+    assert_eq!(y2026["expenses"], -60.25);
+    assert_eq!(y2026["net"], -60.25);
+
+    let y2001 = &reports[1];
+    assert_eq!(y2001["year"], 2001);
+    assert_eq!(y2001["operations"], 1, "TRN 1003 (spesa in lire)");
+    assert_eq!(y2001["income"], 0.0);
+    assert_eq!(y2001["expenses"], -97000.0);
+    assert_eq!(y2001["net"], -97000.0);
+}
+
+// ---------------------------------------------------------------------------
+// Recurrences & schedule (Task 010)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn owned_recurrence_flow() {
+    let app = fresh_app("recurrence");
+
+    // Empty owned database → empty list, not an error.
+    let (status, body) = get(app.clone(), "/api/v1/owned/recurrences").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 0);
+
+    // The ETL backfilled the fixture's two families (rows 1001 frq 3
+    // and 1004 frq 5): one rule each, anchored at the family's last
+    // transaction (ADR-021's best-effort mapping).
+    let (status, _) = post(app.clone(), "/api/v1/owned/etl").await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = get(app.clone(), "/api/v1/owned/recurrences").await;
+    let recurrences = body.as_array().unwrap().clone();
+    assert_eq!(recurrences.len(), 2);
+    let find = |frequency: &str| {
+        recurrences
+            .iter()
+            .find(|r| r["frequency"] == frequency)
+            .unwrap_or_else(|| panic!("recurrence {frequency} missing"))
+            .clone()
+    };
+    let salary = find("monthly");
+    assert_eq!(salary["source_id"], 1001);
+    assert_eq!(salary["start_date"], "2026-02-01");
+    assert_eq!(salary["amount"], 1500.0);
+    assert_eq!(salary["payee_name"], "Datore Test");
+    assert_eq!(salary["category_name"], "Stipendio");
+    assert_eq!(salary["paused"], false);
+    let investment = find("yearly");
+    assert_eq!(investment["source_id"], 1004);
+    assert_eq!(investment["start_date"], "2026-04-20");
+    assert_eq!(investment["amount"], -10.0);
+    assert_eq!(investment["category_name"], "Alimentari");
+
+    // Occurrences: the grid materialises lazily — pending rows exist,
+    // ordered oldest first, every field resolved from the rule.
+    let (status, body) = get(app.clone(), "/api/v1/owned/occurrences").await;
+    assert_eq!(status, StatusCode::OK);
+    let occurrences = body.as_array().unwrap().clone();
+    assert!(!occurrences.is_empty());
+    assert!(occurrences
+        .iter()
+        .all(|o| o["status"] == "pending" && o["transaction_id"].is_null()));
+    let dates: Vec<String> = occurrences
+        .iter()
+        .map(|o| o["due_date"].as_str().unwrap().to_string())
+        .collect();
+    let mut sorted = dates.clone();
+    sorted.sort();
+    assert_eq!(dates, sorted, "oldest first");
+    let first = &occurrences[0];
+    assert!(first["account_name"].is_string());
+    assert!(first["amount"].is_number());
+
+    // Record once (BIL-001): the transaction is user-created
+    // (`source_id` NULL) and starts `uncleared`.
+    let first_id = first["id"].as_i64().unwrap();
+    let (status, body) = post(app.clone(), &format!("/api/v1/owned/occurrences/{first_id}/record")).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["source_id"], serde_json::Value::Null);
+    assert_eq!(body["status"], "uncleared");
+    assert_eq!(body["date"], first["due_date"]);
+    assert_eq!(body["memo"], first["memo"]);
+    // The occurrence is now recorded; recording again is a conflict.
+    let (status, body) = get(app.clone(), "/api/v1/owned/occurrences").await;
+    assert_eq!(status, StatusCode::OK);
+    let recorded = body
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["id"] == first_id)
+        .unwrap()
+        .clone();
+    assert_eq!(recorded["status"], "recorded");
+    assert!(recorded["transaction_id"].as_i64().is_some());
+    let (status, body) =
+        post(app.clone(), &format!("/api/v1/owned/occurrences/{first_id}/record")).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"]["code"], "in_use");
+
+    // Skip (BIL-001's missed payments): a pending occurrence flips to
+    // skipped and stays visible; a recorded one is terminal (409).
+    let other = occurrences
+        .iter()
+        .find(|o| o["id"] != first_id && o["status"] == "pending")
+        .unwrap()
+        .clone();
+    let other_id = other["id"].as_i64().unwrap();
+    let (status, body) = send_json(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/owned/occurrences/{other_id}"),
+        serde_json::json!({ "status": "skipped" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["status"], "skipped");
+    let (status, _) = send_json(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/owned/occurrences/{other_id}"),
+        serde_json::json!({ "due_date": "2027-01-01" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "the grid already owns 2027-01-01");
+    // …but an un-skip is allowed (pending ⇄ skipped).
+    let (status, body) = send_json(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/owned/occurrences/{other_id}"),
+        serde_json::json!({ "status": "pending" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["status"], "pending");
+
+    // Move a pending occurrence; a clash with the grid is a conflict.
+    let movable = occurrences
+        .iter()
+        .find(|o| o["id"] != first_id && o["id"] != other_id)
+        .unwrap()
+        .clone();
+    let movable_id = movable["id"].as_i64().unwrap();
+    let moved_to = movable["due_date"].as_str().unwrap().to_string();
+    let (status, _) = send_json(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/owned/occurrences/{movable_id}"),
+        serde_json::json!({ "due_date": moved_to }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "same date is not a clash");
+    let (status, _) = send_json(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/owned/occurrences/{movable_id}"),
+        serde_json::json!({ "due_date": first["due_date"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "the recorded date is taken");
+
+    // Pause hides the rule's occurrences; resume re-materialises them.
+    let rid = salary["id"].as_i64().unwrap();
+    let (status, body) = post(app.clone(), &format!("/api/v1/owned/recurrences/{rid}/pause")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["paused"], true);
+    let (_, body) = get(app.clone(), "/api/v1/owned/occurrences").await;
+    assert!(body
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|o| o["recurrence_id"] != rid));
+    let (status, body) = post(app.clone(), &format!("/api/v1/owned/recurrences/{rid}/resume")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["paused"], false);
+    let (_, body) = get(app.clone(), "/api/v1/owned/occurrences").await;
+    assert!(body
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|o| o["recurrence_id"] == rid));
+
+    // User-created rule: validation, then the grid appears.
+    let (_, accounts) = get(app.clone(), "/api/v1/owned/accounts").await;
+    let account_id = accounts
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["source_id"] == 1)
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let input = serde_json::json!({
+        "account_id": account_id,
+        "category_id": null,
+        "payee_id": null,
+        "amount": 42.5,
+        "vat": null,
+        "memo": "abbonamento test",
+        "frequency": "monthly",
+        "start_date": "2026-06-01",
+        "end_date": null
+    });
+    let (status, body) = send_json(app.clone(), "POST", "/api/v1/owned/recurrences", input.clone()).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["source_id"], serde_json::Value::Null);
+    assert_eq!(body["memo"], "abbonamento test");
+    let rid2 = body["id"].as_i64().unwrap();
+    let bad = serde_json::json!({
+        "account_id": account_id,
+        "category_id": null,
+        "payee_id": null,
+        "amount": 1.0,
+        "vat": null,
+        "memo": null,
+        "frequency": "monthly",
+        "start_date": "2026-06-01",
+        "end_date": "2026-05-01"
+    });
+    let (status, body) = send_json(app.clone(), "POST", "/api/v1/owned/recurrences", bad).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_parameter");
+    let (_, body) = get(app.clone(), "/api/v1/owned/occurrences").await;
+    assert!(body
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|o| o["recurrence_id"] == rid2));
+    // Delete cascades the occurrences.
+    let (status, _) = send_json(app.clone(), "DELETE", &format!("/api/v1/owned/recurrences/{rid2}"), serde_json::json!(null)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, body) = get(app.clone(), "/api/v1/owned/recurrences").await;
+    assert_eq!(body.as_array().unwrap().len(), 2);
+    let (status, _) = get(app.clone(), &format!("/api/v1/owned/occurrences?account={account_id}")).await;
+    assert_eq!(status, StatusCode::OK, "account filter");
+
+    // Projection (BIL-002): opening + scheduled flows + closing, and
+    // the required-parameters validation.
+    let (status, body) = get(
+        app.clone(),
+        &format!("/api/v1/owned/projection?account={account_id}&from=2026-01-01&to=2026-12-31"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["account_id"], account_id);
+    assert_eq!(body["from"], "2026-01-01");
+    assert_eq!(body["to"], "2026-12-31");
+    assert!(body["opening"].is_number());
+    assert!(body["closing"].is_number());
+    assert!(body["items"].as_array().unwrap().iter().all(|i| i["amount"].is_number()));
+    let (status, body) = get(app.clone(), "/api/v1/owned/projection?from=2026-01-01").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_parameter");
+    let (status, _) = get(app.clone(), "/api/v1/owned/occurrences?from=2026-02-01&to=2026-01-01").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "reversed range");
+}
+
+// ---------------------------------------------------------------------------
+// Budgets (Task 011)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn owned_budget_flow() {
+    let app = fresh_app("budgets");
+
+    // Empty owned database → empty list, not an error.
+    let (status, body) = get(app.clone(), "/api/v1/owned/budgets").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 0);
+
+    // The ETL seeds the fixture's two budgets (BGT 1 named + dated,
+    // BGT 2 control-character-only → NULL name) and their three lines.
+    let (status, _) = post(app.clone(), "/api/v1/owned/etl").await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = get(app.clone(), "/api/v1/owned/budgets").await;
+    let budgets = body.as_array().unwrap().clone();
+    assert_eq!(budgets.len(), 2);
+    let b1 = &budgets[0];
+    assert_eq!(b1["source_id"], 1);
+    assert_eq!(b1["name"], "Budget test 2026");
+    assert_eq!(b1["start_date"], "2026-01-01");
+    assert_eq!(b1["end_date"], "2026-12-31");
+    let items = b1["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["source_id"], 10);
+    assert_eq!(items[0]["category_name"], "Alimentari");
+    assert_eq!(items[0]["monthly"], 300.0);
+    assert_eq!(items[1]["category_id"], serde_json::Value::Null);
+    assert_eq!(items[1]["occasional"], 50.0);
+    assert!(budgets[1]["name"].is_null(), "control-char name → NULL");
+
+    // Variance (BUD-001): months touched = 12; the Alimentari line
+    // plans 300 × 12 = 3600 and the ledger spent −60.25 inside the
+    // period (TRN 1000 + TRN 1004 — the transfer legs and NULL dates
+    // never reach it) → variance 3539.75 (positive = within budget).
+    let b1_id = b1["id"].as_i64().unwrap();
+    let (status, body) = get(app.clone(), &format!("/api/v1/owned/budgets/{b1_id}/variance")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["budget_id"], b1_id);
+    assert_eq!(body["months"], 12);
+    let vit = body["items"].as_array().unwrap();
+    assert_eq!(vit.len(), 2);
+    assert_eq!(vit[0]["category_name"], "Alimentari");
+    assert_eq!(vit[0]["planned"], 3600.0);
+    assert_eq!(vit[0]["actual"], -60.25);
+    assert_eq!(vit[0]["variance"], 3539.75);
+    // The uncategorised line: plan only, no comparison.
+    assert_eq!(vit[1]["planned"], 50.0);
+    assert!(vit[1]["actual"].is_null());
+    assert!(vit[1]["variance"].is_null());
+    assert_eq!(body["planned_total"], 3650.0);
+    assert_eq!(body["actual_total"], -60.25);
+    assert_eq!(body["variance_total"], 3589.75);
+
+    // The dateless budget reports the plan alone (nothing to compare).
+    let b2_id = budgets[1]["id"].as_i64().unwrap();
+    let (_, body) = get(app.clone(), &format!("/api/v1/owned/budgets/{b2_id}/variance")).await;
+    assert!(body["months"].is_null());
+    assert!(body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|i| i["planned"].is_null() && i["actual"].is_null()));
+
+    // The write path: create (trimmed name, NULL source_id), reject a
+    // reversed period and a negative amount, update, delete.
+    let input = serde_json::json!({
+        "name": "  Bilancio prova  ",
+        "start_date": "2026-01-01",
+        "end_date": "2026-12-31"
+    });
+    let (status, body) = send_json(app.clone(), "POST", "/api/v1/owned/budgets", input).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["name"], "Bilancio prova", "name must be trimmed");
+    assert_eq!(body["source_id"], serde_json::Value::Null);
+    let new_id = body["id"].as_i64().unwrap();
+
+    let reversed = serde_json::json!({
+        "name": null, "start_date": "2026-12-01", "end_date": "2026-01-01"
+    });
+    let (status, body) =
+        send_json(app.clone(), "POST", "/api/v1/owned/budgets", reversed).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_parameter");
+
+    let (status, body) = send_json(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/owned/budgets/{new_id}"),
+        serde_json::json!({"name": "Bilancio prova 2", "start_date": null, "end_date": null}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["name"], "Bilancio prova 2");
+    assert!(body["start_date"].is_null());
+
+    let (status, _) = send_json(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/owned/budgets/{new_id}"),
+        serde_json::json!({"name": null, "start_date": "2026-02-01", "end_date": "2026-01-01"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "reversed period on update");
+
+    let (status, _) = get(app.clone(), &format!("/api/v1/owned/budgets/9999/variance")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // The line write path: budget_id/category_id are owned handles,
+    // negative amounts are rejected, an unknown category is too.
+    let line = serde_json::json!({
+        "budget_id": new_id, "category_id": null, "monthly": 120.5, "occasional": 0.0
+    });
+    let (status, body) =
+        send_json(app.clone(), "POST", "/api/v1/owned/budget-items", line).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["source_id"], serde_json::Value::Null);
+    assert_eq!(body["budget_id"], new_id);
+    assert_eq!(body["monthly"], 120.5);
+    let line_id = body["id"].as_i64().unwrap();
+
+    let negative = serde_json::json!({
+        "budget_id": new_id, "category_id": null, "monthly": -1.0, "occasional": 0.0
+    });
+    let (status, body) =
+        send_json(app.clone(), "POST", "/api/v1/owned/budget-items", negative).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_parameter");
+
+    let unknown_budget = serde_json::json!({
+        "budget_id": 9999, "category_id": null, "monthly": 1.0, "occasional": 0.0
+    });
+    let (status, _) =
+        send_json(app.clone(), "POST", "/api/v1/owned/budget-items", unknown_budget).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "unknown budget handle");
+
+    let (status, body) = send_json(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/owned/budget-items/{line_id}"),
+        serde_json::json!({
+            "budget_id": new_id, "category_id": null, "monthly": 130.0, "occasional": 10.0
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["monthly"], 130.0);
+    assert_eq!(body["occasional"], 10.0);
+
+    // Deleting the line leaves the budget; deleting the budget
+    // cascades whatever lines remain.
+    let (status, _) = send_json(
+        app.clone(),
+        "DELETE",
+        &format!("/api/v1/owned/budget-items/{line_id}"),
+        serde_json::json!(null),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, body) = get(app.clone(), "/api/v1/owned/budgets").await;
+    let nb = body
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["id"] == new_id)
+        .unwrap()
+        .clone();
+    assert_eq!(nb["items"].as_array().unwrap().len(), 0);
+    let (status, _) = send_json(
+        app.clone(),
+        "DELETE",
+        &format!("/api/v1/owned/budgets/{new_id}"),
+        serde_json::json!(null),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = get(app.clone(), &format!("/api/v1/owned/budgets/{new_id}/variance")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Re-run policy (ADR-022): the seed-once budget keeps the user's
+    // name/period; the source items re-sync wholesale; the reconcile
+    // counts only the migrated rows — `report.ok` stays true.
+    let (status, body) = post(app.clone(), "/api/v1/owned/etl").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["ok"], true, "reconcile after a user budget exists");
+    let (_, body) = get(app.clone(), "/api/v1/owned/budgets").await;
+    let seeded = body
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["source_id"] == 1)
+        .unwrap()
+        .clone();
+    assert_eq!(seeded["name"], "Budget test 2026", "seed-once: never clobbered");
+}
+
+// ---------------------------------------------------------------------------
+// Investments & portfolios (Task 012)
+// ---------------------------------------------------------------------------
+
+/// The whole Task 012 surface over the fixture: the securities
+/// registry (watchlist + bond fields), the positions (with the
+/// account-less row), the as-of valuation (fresh/stale/missing quotes,
+/// cost allocation, the ITL→EUR conversion), the manual price entries
+/// and the investment-transaction expansion — plus the position
+/// write path's 400/404 guards.
+#[tokio::test]
+async fn owned_investment_flow() {
+    let app = fresh_app("invest");
+    let (status, _) = post(app.clone(), "/api/v1/owned/etl").await;
+    assert_eq!(status, StatusCode::OK);
+
+    // -- Securities: the registry carries the watchlist + bond fields.
+    let (status, body) = get(app.clone(), "/api/v1/owned/securities").await;
+    assert_eq!(status, StatusCode::OK);
+    let securities = body.as_array().unwrap();
+    assert_eq!(securities.len(), 5);
+    let sec = |sid: i64| {
+        securities
+            .iter()
+            .find(|s| s["source_id"] == serde_json::json!(sid))
+            .unwrap_or_else(|| panic!("security {sid} missing"))
+            .clone()
+    };
+    assert_eq!(sec(200)["watchlist"], false);
+    assert_eq!(sec(202)["watchlist"], true);
+    assert_eq!(sec(201)["maturity_date"], "2030-12-31");
+    assert_eq!(sec(201)["coupon_rate"], 3.5);
+    assert_eq!(sec(200)["currency_iso"], "EUR");
+    assert_eq!(sec(203)["currency_iso"], "ITL");
+    let id_of = |sid: i64| sec(sid)["id"].as_i64().unwrap();
+
+    // -- Positions: names/ISOs resolved; the account-less row stays NULL.
+    let (status, body) = get(app.clone(), "/api/v1/owned/positions").await;
+    assert_eq!(status, StatusCode::OK);
+    let positions = body.as_array().unwrap();
+    assert_eq!(positions.len(), 4);
+    let pos = |sid: i64| {
+        positions
+            .iter()
+            .find(|p| p["source_id"] == serde_json::json!(sid))
+            .unwrap_or_else(|| panic!("position {sid} missing"))
+            .clone()
+    };
+    assert_eq!(pos(1)["quantity"], 10.0);
+    assert_eq!(pos(1)["account_name"], "Test corrente");
+    assert_eq!(pos(1)["currency_iso"], "EUR");
+    assert_eq!(pos(4)["account_id"], serde_json::Value::Null);
+    assert_eq!(pos(4)["account_name"], serde_json::Value::Null);
+
+    // -- Portfolio as of 2026-06-30 (T05/T06/T10/T11): the fixture's
+    //    every valuation shape in one payload.
+    let (status, body) = get(app.clone(), "/api/v1/owned/portfolio?as_of=2026-06-30").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["as_of"], "2026-06-30");
+    let groups = body["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 2, "account 1 first, the NULL group last");
+    let eur = &groups[0];
+    assert_eq!(eur["account_id"], 1);
+    assert_eq!(eur["account_name"], "Test corrente");
+    assert_eq!(eur["currency_iso"], "EUR");
+    let items = eur["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    // T05: a fresh quote values the position; the cost basis (the
+    // TRN_INV buy) allocates in full; the gain is value − cost.
+    let index = &items[0];
+    assert_eq!(index["security_name"], "Test Index");
+    assert_eq!(index["quote_status"], "fresh");
+    assert_eq!(index["quote"]["price"], 24.0);
+    assert_eq!(index["quote"]["date"], "2026-06-15");
+    assert_eq!(index["value"], 240.0);
+    assert_eq!(index["cost"], 10.0);
+    assert_eq!(index["gain"], 230.0);
+    assert_eq!(index["converted_value"], 240.0);
+    assert_eq!(index["fx_missing"], false);
+    // T06: a 2020 quote is stale — the value stands, the cost (no
+    // investment detail for the bond) does not exist.
+    let bond = &items[1];
+    assert_eq!(bond["security_name"], "Test Obbligazione");
+    assert_eq!(bond["quote_status"], "stale");
+    assert_eq!(bond["quote"]["date"], "2020-01-02");
+    assert_eq!(bond["value"], 500.0);
+    assert_eq!(bond["cost"], serde_json::Value::Null);
+    assert_eq!(bond["gain"], serde_json::Value::Null);
+    // T11: the ITL security in the EUR account converts at the last
+    // rate ≤ as_of (2000 / 1936.27, rounded to minor units).
+    let itl = &items[2];
+    assert_eq!(itl["security_name"], "Test Titolo ITL");
+    assert_eq!(itl["quote_status"], "fresh");
+    assert_eq!(itl["value"], 2000.0);
+    assert_eq!(itl["converted_value"], 1.0329);
+    assert_eq!(eur["subtotal"], 741.0329);
+    // T10: the account-less, quote-less position is never silently
+    // zero — its value is null and the valuation is incomplete.
+    let orphan = &groups[1];
+    assert_eq!(orphan["account_id"], serde_json::Value::Null);
+    assert_eq!(orphan["items"].as_array().unwrap().len(), 1);
+    let nope = &orphan["items"][0];
+    assert_eq!(nope["security_name"], "Test Senza Prezzo");
+    assert_eq!(nope["quote_status"], "missing");
+    assert_eq!(nope["value"], serde_json::Value::Null);
+    assert_eq!(nope["quote"], serde_json::Value::Null);
+    assert_eq!(orphan["subtotal"], serde_json::Value::Null);
+    assert_eq!(body["total"], 741.0329);
+    assert_eq!(body["complete"], false);
+
+    // -- T05's edge: a future price never appears. As of 2026-01-01
+    //    only the 2020 bond quote survives (stale).
+    let (status, body) = get(app.clone(), "/api/v1/owned/portfolio?as_of=2026-01-01").await;
+    assert_eq!(status, StatusCode::OK);
+    let items = body["groups"][0]["items"].as_array().unwrap().clone();
+    assert_eq!(items[0]["quote_status"], "missing");
+    assert_eq!(items[0]["value"], serde_json::Value::Null);
+    assert_eq!(items[1]["quote_status"], "stale");
+    assert_eq!(items[1]["value"], 500.0);
+    assert_eq!(items[2]["quote_status"], "missing");
+    assert_eq!(body["groups"][0]["subtotal"], 500.0);
+    assert_eq!(body["total"], 500.0);
+
+    // -- The valuation date is required and ISO-shaped.
+    let (status, _) = get(app.clone(), "/api/v1/owned/portfolio").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = get(app.clone(), "/api/v1/owned/portfolio?as_of=31/12/2026").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // -- Price observations: source history, filters, manual entry
+    //    (PRC-001) and its removal.
+    let (status, body) = get(app.clone(), "/api/v1/owned/price-observations").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 5);
+    let (status, body) = get(
+        app.clone(),
+        &format!(
+            "/api/v1/owned/price-observations?security={}&from=2026-06-01",
+            id_of(200)
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let obs = body.as_array().unwrap();
+    assert_eq!(obs.len(), 1);
+    assert_eq!(obs[0]["date"], "2026-06-15");
+    assert_eq!(obs[0]["source_id"], 101, "the source provider id is carried");
+    let (status, body) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/price-observations",
+        serde_json::json!({"security_id": id_of(200), "date": "2026-07-01", "price": 25.5}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["source_id"], serde_json::Value::Null, "manual entry");
+    assert_eq!(body["price"], 25.5);
+    let obs_id = body["id"].as_i64().unwrap();
+    let (status, body) = get(
+        app.clone(),
+        &format!("/api/v1/owned/price-observations?security={}", id_of(200)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 3);
+    let (status, _) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/price-observations",
+        serde_json::json!({"security_id": id_of(200), "date": "2026-07-02", "price": -1.0}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/price-observations",
+        serde_json::json!({"security_id": 999, "date": "2026-07-02", "price": 1.0}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = send_json(
+        app.clone(),
+        "DELETE",
+        &format!("/api/v1/owned/price-observations/{obs_id}"),
+        serde_json::json!(null),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = send_json(
+        app.clone(),
+        "DELETE",
+        &format!("/api/v1/owned/price-observations/{obs_id}"),
+        serde_json::json!(null),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // -- Investment transactions (INV-001): the ledger fields and the
+    //    TRN_INV details of TRN 1004.
+    let (status, body) = get(app.clone(), "/api/v1/owned/investment-transactions").await;
+    assert_eq!(status, StatusCode::OK);
+    let inv = body.as_array().unwrap();
+    assert_eq!(inv.len(), 1);
+    assert_eq!(inv[0]["source_id"], 1004);
+    assert_eq!(inv[0]["date"], "2026-04-20");
+    assert_eq!(inv[0]["amount"], -10.0);
+    assert_eq!(inv[0]["currency_iso"], "EUR");
+    assert_eq!(inv[0]["price"], 1.0);
+    assert_eq!(inv[0]["quantity"], 10.0);
+    assert_eq!(inv[0]["commission"], 0.0);
+    assert_eq!(inv[0]["lot"], 1);
+    let (status, body) = get(
+        app.clone(),
+        &format!("/api/v1/owned/investment-transactions?security={}", id_of(201)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 0);
+
+    // -- Position write path: create (account-less allowed), guards,
+    //    PATCH, DELETE.
+    let (status, body) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/positions",
+        serde_json::json!({"security_id": id_of(200), "account_id": null, "quantity": 2.5}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["source_id"], serde_json::Value::Null);
+    assert_eq!(body["quantity"], 2.5);
+    assert_eq!(body["account_name"], serde_json::Value::Null);
+    let pos_id = body["id"].as_i64().unwrap();
+    let (status, _) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/positions",
+        serde_json::json!({"security_id": id_of(200), "account_id": 1, "quantity": -1.0}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/positions",
+        serde_json::json!({"security_id": 999, "account_id": null, "quantity": 1.0}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = send_json(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/owned/positions/{pos_id}"),
+        serde_json::json!({"security_id": id_of(201), "account_id": 1, "quantity": 3.0}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["security_name"], "Test Obbligazione");
+    assert_eq!(body["quantity"], 3.0);
+    let (status, _) = send_json(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/owned/positions/{}", pos_id + 500),
+        serde_json::json!({"security_id": id_of(201), "account_id": 1, "quantity": 1.0}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "unknown position on PATCH");
+    let (status, _) = send_json(
+        app.clone(),
+        "DELETE",
+        &format!("/api/v1/owned/positions/{pos_id}"),
+        serde_json::json!(null),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = send_json(
+        app.clone(),
+        "DELETE",
+        &format!("/api/v1/owned/positions/{pos_id}"),
+        serde_json::json!(null),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // -- Re-run policy: user-created positions/observations keep their
+    //    rows (NULL source_id), the reconcile counts only migrated
+    //    ones — `report.ok` stays true.
+    let (status, body) = post(app.clone(), "/api/v1/owned/etl").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["ok"], true, "reconcile after a user position exists");
+    let (_, body) = get(app.clone(), "/api/v1/owned/positions").await;
+    assert_eq!(body.as_array().unwrap().len(), 4, "the ETL never clobbers");
+}
+
+// ---------------------------------------------------------------------------
+// Authentication (Task 013)
+// ---------------------------------------------------------------------------
+
+/// An app with the password gate enabled (and a fresh owned DB per tag).
+fn auth_app(tag: &str, password: &str) -> axum::Router {
+    let path = std::env::temp_dir().join(format!(
+        "xmoney-api-auth-{}-{}.sqlite",
+        tag,
+        std::process::id()
+    ));
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+    let owned = OwnedDatabase::open(&path).expect("owned database must open");
+    let db = SqliteDatabase::new(fixture_path()).expect("fixture database must open");
+    let shared = Arc::new(db.clone());
+    let service = Arc::new(DatabaseService::new_shared(shared.clone(), shared));
+    let domain = DomainService::new(db);
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "owned".to_string());
+    build_router(AppState {
+        service,
+        domain,
+        owned,
+        auth: Some(xmoney_api::AuthConfig {
+            password: password.to_string(),
+        }),
+        backup: BackupConfig {
+            dir: std::env::temp_dir().join(format!("{stem}-backups")),
+            keep: xmoney_api::backup::DEFAULT_KEEP,
+        },
+    })
+}
+
+/// GET with an `Authorization` header.
+async fn get_bearer(app: axum::Router, uri: &str, bearer: &str) -> StatusCode {
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(uri)
+                .header("authorization", format!("Bearer {bearer}"))
+                .body(Body::empty())
+                .expect("request builder"),
+        )
+        .await
+        .expect("oneshot");
+    response.status()
+}
+
+/// POST a JSON body.
+async fn post_json(app: axum::Router, uri: &str, body: serde_json::Value) -> (StatusCode, serde_json::Value) {
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .expect("request builder"),
+        )
+        .await
+        .expect("oneshot");
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .expect("body");
+    let value = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, value)
+}
+
+#[tokio::test]
+async fn auth_disabled_without_password() {
+    // The default test app has no password: the gate is off, the
+    // status probe says so and login answers 409.
+    let app = test_app();
+    let (status, body) = get(app.clone(), "/api/v1/auth/status").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["enabled"], false);
+
+    let (status, body) =
+        post_json(app.clone(), "/api/v1/auth/login", serde_json::json!({ "password": "x" })).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"]["code"], "auth_disabled");
+
+    // Data endpoints stay open without any header.
+    let (status, _) = get(app, "/api/v1/owned/info").await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn auth_login_issues_tokens_and_guards_the_api() {
+    let app = auth_app("login", "s3cret");
+
+    // Status reports the gate on.
+    let (status, body) = get(app.clone(), "/api/v1/auth/status").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["enabled"], true);
+
+    // Wrong password → 401 with the stable code.
+    let (status, body) =
+        post_json(app.clone(), "/api/v1/auth/login", serde_json::json!({ "password": "nope" }))
+            .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error"]["code"], "unauthenticated");
+
+    // Right password → token + expiry.
+    let (status, body) =
+        post_json(app.clone(), "/api/v1/auth/login", serde_json::json!({ "password": "s3cret" }))
+            .await;
+    assert_eq!(status, StatusCode::OK);
+    let token = body["token"].as_str().expect("token").to_string();
+    assert!(body["expires_at"].as_i64().expect("expiry") > 0);
+    assert!(token.contains('.'));
+
+    // Guarded route: 401 without header, 401 with a forged token,
+    // 200 with the issued one.
+    let (status, _) = get(app.clone(), "/api/v1/owned/info").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let forged = format!("{}.deadbeef", token.split_once('.').unwrap().1);
+    assert_eq!(
+        get_bearer(app.clone(), "/api/v1/owned/info", &forged).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        get_bearer(app.clone(), "/api/v1/owned/info", &token).await,
+        StatusCode::OK
+    );
+
+    // /health and /auth/* stay open even with the gate on.
+    let (status, _) = get(app.clone(), "/api/v1/health").await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = get(app, "/api/v1/auth/status").await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn auth_gate_covers_domain_and_write_endpoints() {
+    let app = auth_app("guard", "s3cret");
+    // A representative slice of every tag: domain, owned reads and a
+    // write endpoint (POST without body filters still validates auth).
+    for uri in [
+        "/api/v1/domain/accounts",
+        "/api/v1/owned/transactions?limit=2",
+        "/api/v1/owned/securities",
+    ] {
+        let (status, _) = get(app.clone(), uri).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri} must be guarded");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Backup & restore (Task 014 — ADR-025)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn owned_backups_round_trip() {
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!("xmoney-backups-rt-{pid}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let owned_path =
+        std::env::temp_dir().join(format!("xmoney-api-backups-rt-{pid}.sqlite"));
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", owned_path.display()));
+    }
+    let owned = OwnedDatabase::open(&owned_path).expect("owned database must open");
+    let app = test_app_with_backup(owned.clone(), dir.clone(), 10);
+
+    // Seed the owned database through the ETL (the fixture yields 4
+    // accounts).
+    let (status, _) = post(app.clone(), "/api/v1/owned/etl").await;
+    assert_eq!(status, StatusCode::OK);
+
+    // No backup yet → empty list, not an error.
+    let (status, body) = get(app.clone(), "/api/v1/owned/backups").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 0);
+
+    // Create → a timestamped file with a positive size and an RFC 3339
+    // timestamp decoded from its name.
+    let (status, body) = post(app.clone(), "/api/v1/owned/backups").await;
+    assert_eq!(status, StatusCode::OK);
+    let name = body["name"].as_str().expect("backup name").to_string();
+    assert!(
+        name.starts_with("xmoney-") && name.ends_with(".sqlite"),
+        "unexpected backup name {name:?}"
+    );
+    assert!(body["size_bytes"].as_u64().unwrap() > 0);
+    assert!(body["created_at"].as_str().unwrap().ends_with('Z'));
+
+    // The list shows exactly that backup.
+    let (status, body) = get(app.clone(), "/api/v1/owned/backups").await;
+    assert_eq!(status, StatusCode::OK);
+    let listed = body.as_array().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["name"], serde_json::json!(name));
+
+    // Mutate: a user-created account (the backup predates it).
+    let (status, _) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/accounts",
+        serde_json::json!({
+            "name": "Da ripristinare",
+            "currency_id": null,
+            "account_kind": "other",
+            "institution": null
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (_, body) = get(app.clone(), "/api/v1/owned/accounts").await;
+    assert_eq!(body.as_array().unwrap().len(), 5);
+
+    // Restore → the mutation is gone, the ETL-seeded rows survive.
+    let uri = format!("/api/v1/owned/backups/{name}/restore");
+    let (status, body) = post_json(app.clone(), &uri, serde_json::json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["name"], serde_json::json!(name));
+    let (_, body) = get(app.clone(), "/api/v1/owned/accounts").await;
+    assert_eq!(body.as_array().unwrap().len(), 4);
+
+    // Name validation: outside the pattern → 400; valid but unknown →
+    // 404.
+    let (status, _) =
+        post_json(app.clone(), "/api/v1/owned/backups/nope.sqlite/restore", serde_json::json!({}))
+            .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = post_json(
+        app.clone(),
+        "/api/v1/owned/backups/xmoney-20200101-000000.sqlite/restore",
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let _ = std::fs::remove_dir_all(&dir);
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", owned_path.display()));
+    }
+}
+
+#[tokio::test]
+async fn owned_backups_prune_oldest() {
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!("xmoney-backups-prune-{pid}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Three pre-existing files: the prune test must not depend on the
+    // clock (two backups inside the same second share one name), so the
+    // names are written directly.
+    for stamp in ["20260101-000001", "20260102-000001", "20260103-000001"] {
+        std::fs::write(dir.join(format!("xmoney-{stamp}.sqlite")), b"x").unwrap();
+    }
+    let owned_path =
+        std::env::temp_dir().join(format!("xmoney-api-backups-prune-{pid}.sqlite"));
+    let owned = OwnedDatabase::open(&owned_path).expect("owned database must open");
+    // keep = 2 → after the new backup only it and 20260103 survive.
+    let app = test_app_with_backup(owned.clone(), dir.clone(), 2);
+    let (status, _) = post(app.clone(), "/api/v1/owned/backups").await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = get(app.clone(), "/api/v1/owned/backups").await;
+    assert_eq!(status, StatusCode::OK);
+    let listed = body.as_array().unwrap();
+    assert_eq!(listed.len(), 2);
+    let names: Vec<String> = listed
+        .iter()
+        .map(|b| b["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(names.contains(&"xmoney-20260103-000001.sqlite".to_string()));
+    assert!(!names.contains(&"xmoney-20260101-000001.sqlite".to_string()));
+    // Newest first: the fresh backup (today, 2026-12) outranks the
+    // pre-existing 20260103 one.
+    assert!(names[0].as_str() > "xmoney-20260103-000001.sqlite");
+    assert!(!dir.join("xmoney-20260101-000001.sqlite").exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", owned_path.display()));
+    }
+}

@@ -1,0 +1,127 @@
+// Reports page (Task 009) — tokens only, no hard-coded colours.
+
+.reports-page {
+  display: block;
+}
+
+// --- Sections (annual result, balances) ---------------------------------------
+
+.section {
+  margin-top: var(--xmoney-space-6);
+
+  &__header {
+    display: flex;
+    align-items: center;
+    gap: var(--xmoney-space-2);
+    margin-bottom: var(--xmoney-space-2);
+
+    h2 {
+      margin: 0;
+      font-size: var(--xmoney-text-lg-size);
+      line-height: var(--xmoney-text-lg-line);
+      font-weight: var(--xmoney-weight-semibold);
+    }
+  }
+
+  &__subtitle {
+    margin: 0 0 var(--xmoney-space-3);
+    font-size: var(--xmoney-text-xs-size);
+    color: var(--xmoney-text-muted);
+  }
+}
+
+// --- States (loading / error) ---------------------------------------------------
+
+.state-block {
+  display: flex;
+  justify-content: center;
+  padding-block: var(--xmoney-space-7);
+}
+
+.error-card {
+  &__title {
+    margin: 0 0 var(--xmoney-space-1);
+    font-weight: var(--xmoney-weight-semibold);
+    color: var(--xmoney-negative);
+  }
+
+  &__detail {
+    margin: 0 0 var(--xmoney-space-3);
+    font-size: var(--xmoney-text-sm-size);
+    color: var(--xmoney-text-muted);
+  }
+}
+
+// --- Row tables (annual result, balances) ---------------------------------------
+
+.table-scroll {
+  overflow-x: auto;
+}
+
+.row-table {
+  width: 100%;
+  border-collapse: collapse;
+  border: 1px solid var(--xmoney-border);
+  border-radius: var(--xmoney-radius-md);
+  background: var(--xmoney-surface);
+  font-size: var(--xmoney-text-sm-size);
+
+  th,
+  td {
+    padding: var(--xmoney-space-2) var(--xmoney-space-3);
+    text-align: start;
+    border-bottom: 1px solid var(--xmoney-border);
+  }
+
+  tr:last-child td {
+    border-bottom: none;
+  }
+
+  .head-row th {
+    font-size: var(--xmoney-text-xs-size);
+    font-weight: var(--xmoney-weight-medium);
+    color: var(--xmoney-text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    background: var(--xmoney-surface-2);
+  }
+
+  .num {
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .year-cell {
+    font-weight: var(--xmoney-weight-medium);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+// --- Portfolio card ---------------------------------------------------------------
+
+.portfolio-card {
+  margin-bottom: var(--xmoney-space-4);
+
+  h3 {
+    margin: 0 0 var(--xmoney-space-2);
+    font-size: var(--xmoney-text-sm-size);
+    font-weight: var(--xmoney-weight-medium);
+    color: var(--xmoney-text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  &__value {
+    margin: 0 0 var(--xmoney-space-2);
+    font-size: var(--xmoney-text-2xl-size);
+    line-height: var(--xmoney-text-2xl-line);
+    font-weight: var(--xmoney-weight-semibold);
+  }
+
+  &__note {
+    margin: 0;
+    font-size: var(--xmoney-text-xs-size);
+    color: var(--xmoney-text-muted);
+  }
+}

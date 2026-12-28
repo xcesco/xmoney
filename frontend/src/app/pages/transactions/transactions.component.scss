@@ -1,0 +1,221 @@
+// Transactions page (Task 007) — tokens only, no hard-coded colours.
+
+.transactions-page {
+  display: block;
+}
+
+// --- Header row ---------------------------------------------------------------
+
+.page-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--xmoney-space-4);
+}
+
+// --- Toolbar (filter selects, date range, memo search, clear) -----------------
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--xmoney-space-3);
+  flex-wrap: wrap;
+  margin-bottom: var(--xmoney-space-4);
+
+  // The account filter leads the toolbar at the full table width;
+  // the remaining filters (memo search included) follow it as plain
+  // fields, and the toolbar's buttons sit on their own row below.
+  &__account {
+    flex: 1 1 100%;
+
+    .mat-mdc-form-field-flex,
+    .mat-mdc-text-field-wrapper {
+      width: 100%;
+    }
+  }
+
+  &__actions {
+    display: flex;
+    align-items: center;
+    gap: var(--xmoney-space-3);
+    flex-wrap: wrap;
+    flex-basis: 100%;
+    justify-content: flex-end;
+  }
+
+  button .material-symbols-outlined {
+    margin-inline-end: var(--xmoney-space-1);
+    font-size: 1.15em;
+    vertical-align: -0.15em;
+  }
+}
+
+// --- States (loading / error / empty) -----------------------------------------
+
+.state-block {
+  display: flex;
+  justify-content: center;
+  padding-block: var(--xmoney-space-7);
+}
+
+.error-card {
+  &__title {
+    margin: 0 0 var(--xmoney-space-1);
+    font-weight: var(--xmoney-weight-semibold);
+    color: var(--xmoney-negative);
+  }
+
+  &__detail {
+    margin: 0 0 var(--xmoney-space-3);
+    font-size: var(--xmoney-text-sm-size);
+    color: var(--xmoney-text-muted);
+  }
+}
+
+// --- Register table ------------------------------------------------------------
+
+// The register keeps its full width on narrow viewports and scrolls
+// horizontally inside this wrapper instead of squashing the columns
+// (the phone screenshot showed one-character-per-line dates).
+.table-scroll {
+  overflow-x: auto;
+  border-radius: var(--xmoney-radius-md);
+}
+
+.register-table {
+  width: 100%;
+  min-width: 760px;
+  border-collapse: collapse;
+  border: 1px solid var(--xmoney-border);
+  border-radius: var(--xmoney-radius-md);
+  background: var(--xmoney-surface);
+  font-size: var(--xmoney-text-sm-size);
+
+  th,
+  td {
+    padding: var(--xmoney-space-2) var(--xmoney-space-3);
+    text-align: start;
+    border-bottom: 1px solid var(--xmoney-border);
+  }
+
+  thead th {
+    font-size: var(--xmoney-text-xs-size);
+    font-weight: var(--xmoney-weight-medium);
+    color: var(--xmoney-text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    background: var(--xmoney-surface-2);
+  }
+
+  // Draggable headers: grab cursor + a subtle handle hint.
+  thead th.draggable-col {
+    cursor: grab;
+
+    &:active {
+      cursor: grabbing;
+    }
+  }
+
+  tbody tr:last-child td {
+    border-bottom: none;
+  }
+
+  .num {
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .actions-col {
+    width: 1%;
+  }
+
+  .actions {
+    display: flex;
+    justify-content: flex-end;
+    white-space: nowrap;
+  }
+}
+
+.date-cell {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+// The memo renders as a sub-line under its transaction row (full text,
+// never a squashed column); rows without a memo have no sub-line. The
+// separating line sits under the sub-line, never between the row and
+// its own memo (:has removes the parent row's border).
+// Empty cell occupying the first column's track: the memo sub-line
+// starts under the second column (phone feedback).
+.memo-row td.memo-row__gutter {
+  padding-inline: 0;
+}
+
+.memo-row td {
+  padding-block: var(--xmoney-space-1);
+  padding-inline-start: var(--xmoney-space-5);
+  border-bottom: 1px solid var(--xmoney-border);
+  font-size: var(--xmoney-text-sm-size);
+  color: var(--xmoney-text-muted);
+
+  .material-symbols-outlined {
+    font-size: 1em;
+    vertical-align: -0.15em;
+    margin-inline-end: var(--xmoney-space-1);
+  }
+}
+
+.register-table tbody tr:has(+ .memo-row) td {
+  border-bottom: none;
+}
+
+.tx-account {
+  display: flex;
+  align-items: center;
+  gap: var(--xmoney-space-2);
+  flex-wrap: wrap;
+
+  &__name {
+    font-weight: var(--xmoney-weight-medium);
+  }
+
+  &__transfer {
+    display: inline-flex;
+  }
+}
+
+// --- Pager ---------------------------------------------------------------------
+
+.pager {
+  display: flex;
+  align-items: center;
+  gap: var(--xmoney-space-3);
+  flex-wrap: wrap;
+  margin-top: var(--xmoney-space-3);
+
+  &__count {
+    font-size: var(--xmoney-text-xs-size);
+    color: var(--xmoney-text-muted);
+  }
+
+  &__spacer {
+    flex: 1;
+  }
+
+  &__position {
+    font-size: var(--xmoney-text-xs-size);
+    color: var(--xmoney-text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  button .material-symbols-outlined {
+    font-size: 1.15em;
+    vertical-align: -0.15em;
+  }
+}
+// Task 015 — institution icon inside the account filter options.
+.option-institution {
+  flex-shrink: 0;
+  margin-inline-end: var(--xmoney-space-1);
+}

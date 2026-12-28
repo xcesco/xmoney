@@ -1,0 +1,13 @@
+@use '../../styles/tokens' as xm;
+
+.xm-amount {
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--xmoney-weight-medium);
+  color: var(--xmoney-text);
+
+  @each $tone, $token in xm.$tone-tokens {
+    &[data-tone='#{$tone}'] {
+      color: var(--xmoney-#{$token});
+    }
+  }
+}

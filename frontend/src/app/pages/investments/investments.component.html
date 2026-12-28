@@ -1,0 +1,440 @@
+<div class="investments-page" data-testid="investments-page">
+  <header class="page-header">
+    <h1>{{ settings.t('investments.title') }}</h1>
+    <p>{{ settings.t('investments.subtitle') }}</p>
+  </header>
+
+  @if (loading()) {
+    <div class="state-block" data-testid="investments-loading">
+      <mat-progress-spinner mode="indeterminate" diameter="36" />
+    </div>
+  } @else if (errorMessage(); as message) {
+    <mat-card class="error-card" data-testid="investments-error">
+      <mat-card-content>
+        <p class="error-card__title">{{ settings.t('common.error') }}</p>
+        <p class="error-card__detail">{{ message }}</p>
+        <button mat-stroked-button type="button" (click)="load()">
+          {{ settings.t('common.retry') }}
+        </button>
+      </mat-card-content>
+    </mat-card>
+  } @else {
+    <!-- --- Portfolio (VAL-001) ------------------------------------------------- -->
+    <section class="section" data-testid="portfolio-section">
+      <div class="section__header">
+        <h2>{{ settings.t('investments.portfolio.title') }}</h2>
+        <div class="toolbar">
+          <mat-form-field class="asof-field">
+            <mat-label>{{ settings.t('investments.asOf') }}</mat-label>
+            <input
+              matInput
+              type="date"
+              [value]="asOf()"
+              data-testid="investments-asof"
+              (input)="setAsOf($any($event.target).value)"
+            />
+          </mat-form-field>
+          <button
+            mat-flat-button
+            type="button"
+            data-testid="new-position"
+            (click)="openPositionDialog(null)"
+          >
+            <xm-icon icon="navigation:add" [size]="20" [decorative]="true" />
+            {{ settings.t('investments.newPosition') }}
+          </button>
+        </div>
+      </div>
+
+      @if (positions().length === 0) {
+        <xm-empty-state
+          icon="savings"
+          [title]="settings.t('investments.positionEmpty.title')"
+          [message]="settings.t('investments.positionEmpty.message')"
+          data-testid="positions-empty"
+        />
+      } @else if (portfolio(); as valuation) {
+        @for (group of valuation.groups; track group.account_id ?? -1) {
+          <div class="group-block" data-testid="portfolio-group">
+            <div class="group-header">
+              <h3>{{ groupName(group) }}</h3>
+              @if (group.currency_iso) {
+                <xm-badge [label]="group.currency_iso" tone="neutral" />
+              }
+            </div>
+            <div class="table-scroll">
+              <table class="row-table" data-testid="portfolio-table">
+                <tr class="head-row">
+                  <th>{{ settings.t('investments.col.security') }}</th>
+                  <th class="num">{{ settings.t('investments.col.quantity') }}</th>
+                  <th class="num">{{ settings.t('investments.col.quote') }}</th>
+                  <th class="num">{{ settings.t('investments.col.value') }}</th>
+                  <th class="num">{{ settings.t('investments.col.cost') }}</th>
+                  <th class="num">{{ settings.t('investments.col.gain') }}</th>
+                  <th class="num">{{ settings.t('investments.col.converted') }}</th>
+                  <th class="actions-col"></th>
+                </tr>
+                @for (item of group.items; track item.position_id) {
+                  <tr
+                    class="position-row"
+                    data-testid="position-row"
+                    [attr.data-id]="item.position_id"
+                  >
+                    <td class="name-cell">
+                      {{ item.security_name }}
+                      @if (item.symbol) {
+                        <span class="symbol">({{ item.symbol }})</span>
+                      }
+                    </td>
+                    <td class="num qty">{{ item.quantity }}</td>
+                    <td class="num quote-cell">
+                      @if (item.quote; as quote) {
+                        <xm-amount
+                          [value]="quote.price"
+                          [currency]="currencyOf(item.security_id)"
+                        />
+                        <span class="quote-date">{{ quote.date }}</span>
+                      }
+                      <xm-badge
+                        [label]="quoteLabel(item.quote_status)"
+                        [tone]="quoteTone(item.quote_status)"
+                        data-testid="quote-badge"
+                      />
+                    </td>
+                    <td class="num">
+                      <xm-amount
+                        [value]="item.value"
+                        [currency]="currencyOf(item.security_id)"
+                      />
+                    </td>
+                    <td class="num">
+                      <xm-amount
+                        [value]="item.cost"
+                        [currency]="currencyOf(item.security_id)"
+                      />
+                    </td>
+                    <td class="num">
+                      <xm-amount
+                        [value]="item.gain"
+                        [currency]="currencyOf(item.security_id)"
+                      />
+                    </td>
+                    <td class="num">
+                      <xm-amount
+                        [value]="item.converted_value"
+                        [currency]="group.currency_iso"
+                      />
+                      @if (item.fx_missing) {
+                        <span
+                          class="fx-warn"
+                          [matTooltip]="settings.t('investments.fxMissing')"
+                        >
+                          <span class="material-symbols-outlined" aria-hidden="true"
+                            >warning</span
+                          >
+                        </span>
+                      }
+                    </td>
+                    <td class="actions-cell">
+                      <button
+                        mat-icon-button
+                        type="button"
+                        [matTooltip]="settings.t('investments.history.title')"
+                        data-testid="position-history"
+                        (click)="selectSecurity(item.security_id)"
+                      >
+                        <span class="material-symbols-outlined" aria-hidden="true"
+                          >history</span
+                        >
+                      </button>
+                      <button
+                        mat-icon-button
+                        type="button"
+                        [matTooltip]="settings.t('investments.positionEdit')"
+                        data-testid="position-edit"
+                        (click)="openPositionDialog(item)"
+                      >
+                        <span class="material-symbols-outlined" aria-hidden="true"
+                          >edit</span
+                        >
+                      </button>
+                      <button
+                        mat-icon-button
+                        type="button"
+                        [matTooltip]="settings.t('investments.positionDelete')"
+                        data-testid="position-delete"
+                        (click)="deletePosition(item)"
+                      >
+                        <span class="material-symbols-outlined" aria-hidden="true"
+                          >delete</span
+                        >
+                      </button>
+                    </td>
+                  </tr>
+                }
+                <tr class="subtotal-row" data-testid="portfolio-subtotal">
+                  <td colspan="6">{{ settings.t('investments.subtotal') }}</td>
+                  <td class="num">
+                    <xm-amount
+                      [value]="group.subtotal"
+                      [currency]="group.currency_iso"
+                    />
+                  </td>
+                  <td></td>
+                </tr>
+              </table>
+            </div>
+          </div>
+        }
+        <div class="portfolio-total" data-testid="portfolio-total">
+          <span>{{ settings.t('investments.total') }}</span>
+          <!-- Unconverted sum of the converted subtotals: no currency. -->
+          <xm-amount [value]="valuation.total" [currency]="null" />
+        </div>
+        @if (!valuation.complete) {
+          <p class="section__subtitle" data-testid="investments-incomplete">
+            {{ settings.t('investments.incomplete') }}
+          </p>
+        }
+      }
+    </section>
+
+    <!-- --- Price history (PRC-001) ---------------------------------------------- -->
+    <section class="section" data-testid="history-section">
+      <div class="section__header">
+        <h2>{{ settings.t('investments.history.title') }}</h2>
+        <div class="toolbar">
+          <mat-form-field class="security-select">
+            <mat-label>{{ settings.t('investments.dialog.security') }}</mat-label>
+            <mat-select
+              [value]="historySecurityId()"
+              data-testid="history-select"
+              (selectionChange)="selectSecurity($event.value)"
+            >
+              @for (security of securities(); track security.id) {
+                <mat-option [value]="security.id">{{ security.name }}</mat-option>
+              }
+            </mat-select>
+          </mat-form-field>
+          <button
+            mat-flat-button
+            type="button"
+            data-testid="history-new-price"
+            (click)="openPriceDialog()"
+          >
+            <xm-icon icon="navigation:add" [size]="20" [decorative]="true" />
+            {{ settings.t('investments.newPrice') }}
+          </button>
+        </div>
+      </div>
+      <p class="section__subtitle">{{ settings.t('investments.history.subtitle') }}</p>
+
+      @if (historySecurityId() === null) {
+        <xm-empty-state
+          icon="show_chart"
+          [title]="settings.t('investments.history.empty.title')"
+          [message]="settings.t('investments.history.empty.message')"
+          data-testid="history-empty"
+        />
+      } @else if (observations().length === 0) {
+        <xm-empty-state
+          icon="show_chart"
+          [title]="settings.t('investments.history.empty.title')"
+          [message]="settings.t('investments.history.empty.message')"
+          data-testid="history-empty"
+        />
+      } @else {
+        <div class="table-scroll">
+          <table class="row-table" data-testid="history-table">
+            <tr class="head-row">
+              <th>{{ settings.t('investments.col.date') }}</th>
+              <th class="num">{{ settings.t('investments.col.price') }}</th>
+              <th>{{ settings.t('investments.col.source') }}</th>
+              <th class="actions-col"></th>
+            </tr>
+            @for (observation of observations(); track observation.id) {
+              <tr data-testid="observation-row" [attr.data-id]="observation.id">
+                <td>{{ observation.date }}</td>
+                <td class="num">
+                  <xm-amount
+                    [value]="observation.price"
+                    [currency]="currencyOf(observation.security_id)"
+                  />
+                </td>
+                <td>
+                  @if (observation.source_id === null) {
+                    <xm-badge
+                      [label]="settings.t('investments.source.manual')"
+                      tone="info"
+                    />
+                  } @else {
+                    {{ observation.source?.toString() ?? '—' }}
+                  }
+                </td>
+                <td class="actions-cell">
+                  <button
+                    mat-icon-button
+                    type="button"
+                    [matTooltip]="settings.t('investments.priceDelete')"
+                    data-testid="observation-delete"
+                    (click)="deleteObservation(observation)"
+                  >
+                    <span class="material-symbols-outlined" aria-hidden="true"
+                      >delete</span
+                    >
+                  </button>
+                </td>
+              </tr>
+            }
+          </table>
+        </div>
+      }
+    </section>
+
+    <!-- --- Watchlist (read-only) -------------------------------------------------- -->
+    <section class="section" data-testid="watchlist-section">
+      <div class="section__header">
+        <h2>{{ settings.t('investments.watchlist.title') }}</h2>
+      </div>
+      @if (watchlist().length === 0) {
+        <xm-empty-state
+          icon="visibility"
+          [title]="settings.t('investments.watchlist.empty.title')"
+          [message]="settings.t('investments.watchlist.empty.message')"
+          data-testid="watchlist-empty"
+        />
+      } @else {
+        <div class="table-scroll">
+          <table class="row-table" data-testid="watchlist-table">
+            <tr class="head-row">
+              <th>{{ settings.t('investments.col.security') }}</th>
+              <th>{{ settings.t('investments.col.symbol') }}</th>
+              <th>{{ settings.t('investments.col.currency') }}</th>
+              <th>{{ settings.t('investments.col.maturity') }}</th>
+              <th class="num">{{ settings.t('investments.col.coupon') }}</th>
+            </tr>
+            @for (security of watchlist(); track security.id) {
+              <tr data-testid="watchlist-row">
+                <td class="name-cell">{{ security.name }}</td>
+                <td>{{ security.symbol ?? '—' }}</td>
+                <td>{{ security.currency_iso ?? '—' }}</td>
+                <td>{{ security.maturity_date ?? '—' }}</td>
+                <td class="num">
+                  {{ security.coupon_rate !== null ? security.coupon_rate + '%' : '—' }}
+                </td>
+              </tr>
+            }
+          </table>
+        </div>
+      }
+    </section>
+
+    <!-- --- Securities registry (read-only) ------------------------------------------ -->
+    <section class="section" data-testid="securities-section">
+      <div class="section__header">
+        <h2>{{ settings.t('investments.securities.title') }}</h2>
+        <div class="toolbar">
+          <mat-form-field class="search-field">
+            <mat-label>{{ settings.t('investments.securities.search') }}</mat-label>
+            <input
+              matInput
+              type="search"
+              [value]="search()"
+              data-testid="securities-search"
+              (input)="setSearch($any($event.target).value)"
+            />
+          </mat-form-field>
+        </div>
+      </div>
+      @if (filteredSecurities().length === 0) {
+        <xm-empty-state
+          icon="category"
+          [title]="settings.t('investments.securities.empty.title')"
+          [message]="settings.t('investments.securities.empty.message')"
+          data-testid="securities-empty"
+        />
+      } @else {
+        <div class="table-scroll">
+          <table class="row-table" data-testid="securities-table">
+            <tr class="head-row">
+              <th>{{ settings.t('investments.col.security') }}</th>
+              <th>{{ settings.t('investments.col.symbol') }}</th>
+              <th>{{ settings.t('investments.col.currency') }}</th>
+              <th>{{ settings.t('investments.col.maturity') }}</th>
+              <th class="num">{{ settings.t('investments.col.coupon') }}</th>
+              <th>{{ settings.t('investments.watchlist.title') }}</th>
+            </tr>
+            @for (security of filteredSecurities(); track security.id) {
+              <tr data-testid="security-row">
+                <td class="name-cell">{{ security.name }}</td>
+                <td>{{ security.symbol ?? '—' }}</td>
+                <td>{{ security.currency_iso ?? '—' }}</td>
+                <td>{{ security.maturity_date ?? '—' }}</td>
+                <td class="num">
+                  {{ security.coupon_rate !== null ? security.coupon_rate + '%' : '—' }}
+                </td>
+                <td>
+                  @if (security.watchlist) {
+                    <xm-badge
+                      [label]="settings.t('investments.watchlist.title')"
+                      tone="info"
+                    />
+                  }
+                </td>
+              </tr>
+            }
+          </table>
+        </div>
+      }
+    </section>
+
+    <!-- --- Investment transactions (INV-001, read-only) ------------------------------- -->
+    <section class="section" data-testid="transactions-section">
+      <div class="section__header">
+        <h2>{{ settings.t('investments.transactions.title') }}</h2>
+      </div>
+      @if (transactions().length === 0) {
+        <xm-empty-state
+          icon="receipt_long"
+          [title]="settings.t('investments.transactions.empty.title')"
+          [message]="settings.t('investments.transactions.empty.message')"
+          data-testid="transactions-empty"
+        />
+      } @else {
+        <div class="table-scroll">
+          <table class="row-table" data-testid="transactions-table">
+            <tr class="head-row">
+              <th>{{ settings.t('investments.col.date') }}</th>
+              <th>{{ settings.t('investments.col.memo') }}</th>
+              <th class="num">{{ settings.t('investments.col.amount') }}</th>
+              <th class="num">{{ settings.t('investments.col.detailPrice') }}</th>
+              <th class="num">{{ settings.t('investments.col.detailQuantity') }}</th>
+              <th class="num">{{ settings.t('investments.col.commission') }}</th>
+              <th class="num">{{ settings.t('investments.col.lot') }}</th>
+            </tr>
+            @for (transaction of transactions(); track transaction.transaction_id) {
+              <tr data-testid="transaction-row">
+                <td>{{ transaction.date ?? '—' }}</td>
+                <td>{{ transaction.memo ?? '—' }}</td>
+                <td class="num">
+                  <xm-amount
+                    [value]="transaction.amount"
+                    [currency]="transaction.currency_iso"
+                  />
+                </td>
+                <td class="num">
+                  <xm-amount [value]="transaction.price" [currency]="null" />
+                </td>
+                <td class="num qty">{{ transaction.quantity }}</td>
+                <td class="num">
+                  <xm-amount [value]="transaction.commission" [currency]="null" />
+                </td>
+                <td class="num qty">{{ transaction.lot ?? '—' }}</td>
+              </tr>
+            }
+          </table>
+        </div>
+      }
+    </section>
+  }
+</div>

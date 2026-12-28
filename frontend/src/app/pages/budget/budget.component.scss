@@ -1,0 +1,136 @@
+// Budgets page (Task 011) — tokens only, no hard-coded colours.
+// (The section/table scaffolding mirrors schedule.component.scss: those
+// rules are component-scoped there, so the page carries its own copy.)
+
+.budget-page {
+  display: block;
+}
+
+// --- Sections (selector, plan table) ------------------------------------------------
+
+.section {
+  margin-top: var(--xmoney-space-6);
+
+  &__header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--xmoney-space-2);
+    margin-bottom: var(--xmoney-space-2);
+
+    h2 {
+      margin: 0;
+      font-size: var(--xmoney-text-lg-size);
+      line-height: var(--xmoney-text-lg-line);
+      font-weight: var(--xmoney-weight-semibold);
+    }
+  }
+
+  &__subtitle {
+    margin: 0 0 var(--xmoney-space-3);
+    font-size: var(--xmoney-text-xs-size);
+    color: var(--xmoney-text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+// --- States (loading / error) ---------------------------------------------------------
+
+.state-block {
+  display: flex;
+  justify-content: center;
+  padding-block: var(--xmoney-space-7);
+}
+
+.error-card {
+  &__title {
+    margin: 0 0 var(--xmoney-space-1);
+    font-weight: var(--xmoney-weight-semibold);
+    color: var(--xmoney-negative);
+  }
+
+  &__detail {
+    margin: 0 0 var(--xmoney-space-3);
+    font-size: var(--xmoney-text-sm-size);
+    color: var(--xmoney-text-muted);
+  }
+}
+
+// --- Budget selector toolbar ------------------------------------------------------------
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--xmoney-space-3);
+  margin-inline-start: auto;
+
+  .budget-select {
+    width: min(240px, 60vw);
+    font-size: var(--xmoney-text-sm-size);
+  }
+}
+
+// --- Row table ---------------------------------------------------------------------------
+
+.table-scroll {
+  overflow-x: auto;
+}
+
+.row-table {
+  width: 100%;
+  border-collapse: collapse;
+  border: 1px solid var(--xmoney-border);
+  border-radius: var(--xmoney-radius-md);
+  background: var(--xmoney-surface);
+  font-size: var(--xmoney-text-sm-size);
+
+  th,
+  td {
+    padding: var(--xmoney-space-2) var(--xmoney-space-3);
+    text-align: start;
+    border-bottom: 1px solid var(--xmoney-border);
+  }
+
+  .head-row th {
+    font-size: var(--xmoney-text-xs-size);
+    font-weight: var(--xmoney-weight-medium);
+    color: var(--xmoney-text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    background: var(--xmoney-surface-2);
+  }
+
+  .num {
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .name-cell {
+    display: flex;
+    align-items: center;
+    gap: var(--xmoney-space-2);
+    font-weight: var(--xmoney-weight-medium);
+  }
+
+  // Totals row: pinned emphasis, same cells as the data rows.
+  .total-row td {
+    border-top: 1px solid var(--xmoney-border);
+    border-bottom: none;
+    background: var(--xmoney-surface-2);
+    font-weight: var(--xmoney-weight-semibold);
+  }
+
+  .actions-col {
+    width: 1%;
+  }
+
+  .actions-cell {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--xmoney-space-1);
+    white-space: nowrap;
+  }
+}

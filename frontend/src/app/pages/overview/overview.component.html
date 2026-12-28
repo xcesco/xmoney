@@ -1,0 +1,178 @@
+<section class="page" data-testid="overview-page">
+  <header class="page-header">
+    <h1>{{ settings.t('overview.title') }}</h1>
+    <p>{{ settings.t('overview.subtitle') }}</p>
+  </header>
+
+  @if (loading()) {
+    <div class="loading">
+      <mat-progress-spinner mode="indeterminate" diameter="40" />
+      <span>{{ settings.t('common.loading') }}</span>
+    </div>
+  } @else if (errorMessage(); as message) {
+    <mat-card class="error-card">
+      <p>
+        <strong>{{ settings.t('common.error') }}:</strong> {{ message }}
+      </p>
+      <button mat-stroked-button type="button" (click)="load()">
+        {{ settings.t('common.retry') }}
+      </button>
+    </mat-card>
+  } @else if (health(); as healthValue) {
+    <div class="card-grid">
+      <mat-card data-testid="financial-card">
+        <mat-card-header>
+          <mat-card-title>{{ settings.t('overview.financialTitle') }}</mat-card-title>
+        </mat-card-header>
+        <mat-card-content>
+          @if (latest(); as report) {
+            <p class="financial-year" data-testid="financial-year">
+              {{ settings.t('overview.financialYear', { year: report.year.toString() }) }}
+            </p>
+            <dl class="info-list">
+              <div>
+                <dt>{{ settings.t('reports.income') }}</dt>
+                <dd data-testid="financial-income">
+                  <xm-amount [value]="report.income" [currency]="null" />
+                </dd>
+              </div>
+              <div>
+                <dt>{{ settings.t('reports.expenses') }}</dt>
+                <dd data-testid="financial-expenses">
+                  <xm-amount [value]="report.expenses" [currency]="null" />
+                </dd>
+              </div>
+              <div>
+                <dt>{{ settings.t('reports.net') }}</dt>
+                <dd data-testid="financial-net">
+                  <xm-amount [value]="report.net" [currency]="null" />
+                </dd>
+              </div>
+              <div>
+                <dt>{{ settings.t('reports.portfolio.title') }}</dt>
+                <dd data-testid="financial-portfolio">
+                  <xm-amount [value]="portfolio()" [currency]="null" />
+                </dd>
+              </div>
+            </dl>
+          } @else {
+            <p class="financial-empty" data-testid="financial-empty">
+              {{ settings.t('overview.financialEmpty') }}
+            </p>
+          }
+          <a
+            mat-stroked-button
+            routerLink="/reports"
+            data-testid="financial-open"
+          >
+            {{ settings.t('overview.openReports') }}
+          </a>
+        </mat-card-content>
+      </mat-card>
+
+      <mat-card>
+        <mat-card-header>
+          <mat-card-title>{{ settings.t('overview.backendStatus') }}</mat-card-title>
+        </mat-card-header>
+        <mat-card-content>
+          <p>
+            <span
+              class="status-chip"
+              [class.ok]="healthValue.status === 'ok'"
+              [class.warn]="healthValue.status !== 'ok'"
+              data-testid="backend-status"
+            >
+              {{ healthValue.status === 'ok' ? settings.t('common.ok') : settings.t('common.degraded') }}
+            </span>
+          </p>
+          <h3>{{ settings.t('overview.checks') }}</h3>
+          <ul class="checks">
+            @for (check of healthValue.checks; track check.name) {
+              <li [title]="check.detail ?? ''">
+                <span class="status-chip" [class.ok]="check.ok" [class.warn]="!check.ok">
+                  <xm-icon [icon]="checkIcon(check.ok)" [size]="16" [decorative]="true" />
+                </span>
+                {{ check.name }}
+              </li>
+            }
+          </ul>
+        </mat-card-content>
+      </mat-card>
+
+      @if (info(); as infoValue) {
+        <mat-card>
+          <mat-card-header>
+            <mat-card-title>{{ settings.t('overview.databaseFile') }}</mat-card-title>
+          </mat-card-header>
+          <mat-card-content>
+            <dl class="info-list">
+              <div>
+                <dt>{{ settings.t('overview.integrity') }}</dt>
+                <dd>
+                  <span
+                    class="status-chip"
+                    [class.ok]="infoValue.integrity === 'ok'"
+                    [class.warn]="infoValue.integrity !== 'ok'"
+                    data-testid="db-integrity"
+                  >
+                    {{ infoValue.integrity }}
+                  </span>
+                </dd>
+              </div>
+              <div>
+                <dt>{{ settings.t('overview.readOnly') }}</dt>
+                <dd data-testid="db-read-only">
+                  {{ infoValue.read_only ? settings.t('overview.yes') : settings.t('overview.no') }}
+                </dd>
+              </div>
+              <div>
+                <dt>{{ settings.t('overview.sqliteVersion') }}</dt>
+                <dd>{{ infoValue.sqlite_version }}</dd>
+              </div>
+              <div>
+                <dt>{{ settings.t('overview.pageSize') }}</dt>
+                <dd>{{ infoValue.page_size ?? '—' }}</dd>
+              </div>
+              <div>
+                <dt>{{ settings.t('overview.size') }}</dt>
+                <dd data-testid="db-size" [matTooltip]="infoValue.size_bytes + ' B'">
+                  {{ formatBytes(infoValue.size_bytes) }}
+                </dd>
+              </div>
+            </dl>
+          </mat-card-content>
+        </mat-card>
+
+        <mat-card>
+          <mat-card-header>
+            <mat-card-title>{{ settings.t('explorer.tableList') }}</mat-card-title>
+          </mat-card-header>
+          <mat-card-content>
+            <dl class="info-list">
+              <div>
+                <dt>{{ settings.t('overview.tableCount') }}</dt>
+                <dd data-testid="db-table-count">{{ infoValue.table_count }}</dd>
+              </div>
+              <div>
+                <dt>{{ settings.t('overview.viewCount') }}</dt>
+                <dd data-testid="db-view-count">{{ infoValue.view_count }}</dd>
+              </div>
+              <div>
+                <dt>{{ settings.t('overview.indexCount') }}</dt>
+                <dd>{{ infoValue.index_count }}</dd>
+              </div>
+              <div>
+                <dt>{{ settings.t('overview.triggerCount') }}</dt>
+                <dd>{{ infoValue.trigger_count }}</dd>
+              </div>
+              <div>
+                <dt>{{ settings.t('overview.totalRecords') }}</dt>
+                <dd data-testid="db-total-records">{{ infoValue.total_records }}</dd>
+              </div>
+            </dl>
+          </mat-card-content>
+        </mat-card>
+      }
+    </div>
+  }
+</section>

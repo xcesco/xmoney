@@ -1,0 +1,105 @@
+<section class="page" data-testid="settings-page">
+  <header class="page-header">
+    <h1>{{ settings.t('settings.title') }}</h1>
+    <p>{{ settings.t('settings.subtitle') }}</p>
+  </header>
+
+  <div class="settings-list">
+    <mat-card>
+      <mat-card-header>
+        <mat-card-title>{{ settings.t('settings.language') }}</mat-card-title>
+      </mat-card-header>
+      <mat-card-content>
+        <label class="field">
+          <span class="field-label">{{ settings.t('settings.language') }}</span>
+          <select
+            class="language-select"
+            data-testid="language-select"
+            [value]="languageValue"
+            (change)="onLanguageChange($event)"
+          >
+            @for (language of languages; track language.code) {
+              <option [value]="language.code">{{ language.label }}</option>
+            }
+          </select>
+        </label>
+      </mat-card-content>
+    </mat-card>
+
+    <mat-divider />
+
+    <mat-card>
+      <mat-card-header>
+        <mat-card-title>{{ settings.t('settings.themeMode') }}</mat-card-title>
+      </mat-card-header>
+      <mat-card-content>
+        <mat-radio-group
+          class="theme-modes"
+          data-testid="theme-mode-group"
+          [value]="settings.themeMode()"
+          (change)="onThemeModeChange($event.value)"
+          [attr.aria-label]="settings.t('settings.themeMode')"
+        >
+          @for (mode of themeModes; track mode) {
+            <mat-radio-button [value]="mode" [attr.data-testid]="'theme-mode-' + mode">
+              {{ themeLabel(mode) }}
+            </mat-radio-button>
+          }
+        </mat-radio-group>
+        <p class="hint">{{ settings.t('settings.themeHint') }}</p>
+      </mat-card-content>
+    </mat-card>
+
+    <mat-divider />
+
+    <mat-card data-testid="backup-card">
+      <mat-card-header>
+        <mat-card-title>{{ settings.t('settings.backup') }}</mat-card-title>
+      </mat-card-header>
+      <mat-card-content>
+        <p class="hint">{{ settings.t('settings.backupHint') }}</p>
+        <div class="backup-actions">
+          <button
+            mat-flat-button
+            color="primary"
+            data-testid="backup-run"
+            [disabled]="backupBusy()"
+            (click)="runBackup()"
+          >
+            {{ backupBusy() ? settings.t('settings.backupRunning') : settings.t('settings.backupRun') }}
+          </button>
+        </div>
+        @if (backups().length === 0) {
+          <p class="hint" data-testid="backup-empty">{{ settings.t('settings.backupEmpty') }}</p>
+        } @else {
+          <ul class="backup-list" data-testid="backup-list">
+            @for (backup of backups(); track backup.name) {
+              <li class="backup-row" [attr.data-name]="backup.name">
+                <span class="backup-name">{{ stampLabel(backup) }}</span>
+                <button
+                  mat-stroked-button
+                  data-testid="backup-restore"
+                  [disabled]="backupBusy()"
+                  (click)="restoreBackup(backup)"
+                >
+                  {{ settings.t('settings.backupRestore') }}
+                </button>
+              </li>
+            }
+          </ul>
+        }
+      </mat-card-content>
+    </mat-card>
+
+    <mat-divider />
+
+    <mat-card>
+      <mat-card-header>
+        <mat-card-title>{{ settings.t('settings.version') }}</mat-card-title>
+      </mat-card-header>
+      <mat-card-content>
+        <p class="version" data-testid="settings-version">XMoney v{{ version }}</p>
+      </mat-card-content>
+    </mat-card>
+  </div>
+</section>

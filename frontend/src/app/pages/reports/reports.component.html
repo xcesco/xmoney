@@ -1,0 +1,112 @@
+<div class="reports-page" data-testid="reports-page">
+  <header class="page-header">
+    <h1>{{ settings.t('reports.title') }}</h1>
+    <p>{{ settings.t('reports.subtitle') }}</p>
+  </header>
+
+  @if (loading()) {
+    <div class="state-block" data-testid="reports-loading">
+      <mat-progress-spinner mode="indeterminate" diameter="36" />
+    </div>
+  } @else if (errorMessage(); as message) {
+    <mat-card class="error-card" data-testid="reports-error">
+      <mat-card-content>
+        <p class="error-card__title">{{ settings.t('common.error') }}</p>
+        <p class="error-card__detail">{{ message }}</p>
+        <button mat-stroked-button type="button" (click)="load()">
+          {{ settings.t('common.retry') }}
+        </button>
+      </mat-card-content>
+    </mat-card>
+  } @else {
+    <!-- --- Annual result (v_RENDCONTO_ANNUALE parity) --------------------- -->
+    <section class="section">
+      <div class="section__header">
+        <h2>{{ settings.t('reports.annual.title') }}</h2>
+      </div>
+      <p class="section__subtitle">{{ settings.t('reports.annual.subtitle') }}</p>
+      @if (reports().length === 0) {
+        <xm-empty-state
+          icon="assessment"
+          [title]="settings.t('reports.annual.empty.title')"
+          [message]="settings.t('reports.annual.empty.message')"
+          data-testid="reports-annual-empty"
+        />
+      } @else {
+        <div class="table-scroll">
+          <table class="row-table" data-testid="annual-table">
+            <tr class="head-row">
+              <th>{{ settings.t('reports.year') }}</th>
+              <th class="num">{{ settings.t('reports.operations') }}</th>
+              <th class="num">{{ settings.t('reports.income') }}</th>
+              <th class="num">{{ settings.t('reports.expenses') }}</th>
+              <th class="num">{{ settings.t('reports.net') }}</th>
+            </tr>
+            @for (report of reports(); track report.year) {
+              <tr class="annual-row" data-testid="annual-row" [attr.data-year]="report.year">
+                <td class="year-cell">{{ report.year }}</td>
+                <td class="num">{{ report.operations }}</td>
+                <td class="num">
+                  <xm-amount [value]="report.income" [currency]="null" />
+                </td>
+                <td class="num">
+                  <xm-amount [value]="report.expenses" [currency]="null" />
+                </td>
+                <td class="num">
+                  <xm-amount [value]="report.net" [currency]="null" />
+                </td>
+              </tr>
+            }
+          </table>
+        </div>
+      }
+    </section>
+
+    <!-- --- Balances & best-effort portfolio -------------------------------- -->
+    <section class="section">
+      <div class="section__header">
+        <h2>{{ settings.t('reports.balances.title') }}</h2>
+      </div>
+
+      <mat-card class="portfolio-card" data-testid="portfolio-card">
+        <mat-card-content>
+          <h3>{{ settings.t('reports.portfolio.title') }}</h3>
+          <p class="portfolio-card__value" data-testid="portfolio-value">
+            <xm-amount [value]="portfolio()" [currency]="null" />
+          </p>
+          <p class="portfolio-card__note">{{ settings.t('reports.portfolio.note') }}</p>
+        </mat-card-content>
+      </mat-card>
+
+      @if (accounts().length === 0) {
+        <xm-empty-state
+          icon="account_balance"
+          [title]="settings.t('reports.balances.empty.title')"
+          data-testid="reports-accounts-empty"
+        />
+      } @else {
+        <div class="table-scroll">
+          <table class="row-table" data-testid="balance-table">
+            <tr class="head-row">
+              <th>{{ settings.t('reports.account') }}</th>
+              <th>{{ settings.t('reports.kind') }}</th>
+              <th class="num">{{ settings.t('reports.balance') }}</th>
+            </tr>
+            @for (account of accounts(); track account.id) {
+              <tr class="balance-row" data-testid="balance-row" [attr.data-id]="account.id">
+                <td>{{ account.name }}</td>
+                <td>{{ kindLabel(account.account_kind) }}</td>
+                <td class="num">
+                  <xm-amount
+                    [value]="account.balance"
+                    [currency]="account.currency_iso"
+                  />
+                </td>
+              </tr>
+            }
+          </table>
+        </div>
+      }
+    </section>
+  }
+</div>

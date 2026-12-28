@@ -1,0 +1,101 @@
+# XMoney — Docker Compose stack.
+#
+# Services:
+#   xmoney-backend   REST API (Axum + rusqlite), source SQLite mounted
+#                    read-only; the XMoney-owned database (Task 003) lives
+#                    on the writable `xmoney-owned` named volume at /owned,
+#                    its backups (Task 014) on `xmoney-backups` at /backups.
+#                    NOT published on the host: reachable only from the
+#                    frontend through the internal `xmoney` network.
+#   xmoney-frontend  Angular SPA served by unprivileged nginx, which also
+#                    reverse-proxies /api and /swagger-ui to the backend.
+#                    Published on XMONEY_BIND (default 127.0.0.1 — no auth
+#                    yet and the database holds personal financial data;
+#                    set e.g. XMONEY_BIND=<lan-ip> to expose it on the LAN).
+#   xmoney-e2e       Playwright end-to-end tests (profile `e2e`).
+#
+# Start:   docker compose up -d --build
+# Stop:    docker compose down
+# E2E:     docker compose --profile e2e run --rm xmoney-e2e
+
+name: xmoney
+
+services:
+  xmoney-backend:
+    build:
+      context: .
+      dockerfile: docker/backend/Dockerfile
+    environment:
+      XMONEY_DB_PATH: ${XMONEY_DB_PATH:-/data/money.sqlite}
+      XMONEY_OWN_DB_PATH: ${XMONEY_OWN_DB_PATH:-/owned/xmoney.sqlite}
+      XMONEY_PORT: "8080"
+      RUST_LOG: ${RUST_LOG:-info}
+      # Task 013: non-blank value enables the password gate; unset or
+      # blank keeps the pre-013 open behaviour.
+      XMONEY_AUTH_PASSWORD: ${XMONEY_AUTH_PASSWORD:-}
+      # Task 014: owned-database backups live in XMONEY_BACKUP_DIR (a
+      # named volume), keeping the newest XMONEY_BACKUP_KEEP of them.
+      XMONEY_BACKUP_DIR: ${XMONEY_BACKUP_DIR:-/backups}
+      XMONEY_BACKUP_KEEP: ${XMONEY_BACKUP_KEEP:-10}
+    volumes:
+      - ./data:/data:ro
+      - xmoney-owned:/owned
+      - xmoney-backups:/backups
+    expose:
+      - "8080" # internal network only
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/api/v1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    restart: unless-stopped
+    networks:
+      - xmoney
+
+  xmoney-frontend:
+    build:
+      context: .
+      dockerfile: docker/frontend/Dockerfile
+    ports:
+      - "${XMONEY_BIND:-127.0.0.1}:${XMONEY_PORT:-8080}:8080"
+    depends_on:
+      xmoney-backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - xmoney
+
+  xmoney-e2e:
+    build:
+      context: .
+      dockerfile: docker/tests/Dockerfile
+    environment:
+      BASE_URL: ${E2E_BASE_URL:-http://xmoney-frontend:8080}
+      # Task 013: the e2e suite logs in with the same password (blank =
+      # open stack, the auth tests skip themselves).
+      XMONEY_AUTH_PASSWORD: ${XMONEY_AUTH_PASSWORD:-}
+    depends_on:
+      xmoney-frontend:
+        condition: service_healthy
+    volumes:
+      - xmone-playwright-cache:/root/.cache/ms-playwright
+    networks:
+      - xmoney
+    profiles:
+      - e2e
+
+networks:
+  xmoney:
+    driver: bridge
+
+volumes:
+  xmone-playwright-cache:
+  xmoney-owned:
+  xmoney-backups:

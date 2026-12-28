@@ -1,0 +1,334 @@
+<div class="schedule-page" data-testid="schedule-page">
+  <header class="page-header">
+    <h1>{{ settings.t('schedule.title') }}</h1>
+    <p>{{ settings.t('schedule.subtitle') }}</p>
+  </header>
+
+  @if (loading()) {
+    <div class="state-block" data-testid="schedule-loading">
+      <mat-progress-spinner mode="indeterminate" diameter="36" />
+    </div>
+  } @else if (errorMessage(); as message) {
+    <mat-card class="error-card" data-testid="schedule-error">
+      <mat-card-content>
+        <p class="error-card__title">{{ settings.t('common.error') }}</p>
+        <p class="error-card__detail">{{ message }}</p>
+        <button mat-stroked-button type="button" (click)="load()">
+          {{ settings.t('common.retry') }}
+        </button>
+      </mat-card-content>
+    </mat-card>
+  } @else {
+    <!-- --- Recurring rules -------------------------------------------------- -->
+    <section class="section">
+      <div class="section__header">
+        <h2>{{ settings.t('schedule.rules.title') }}</h2>
+        <button mat-flat-button type="button" data-testid="schedule-new-rule" (click)="openDialog(null)">
+          <xm-icon icon="navigation:add" [size]="20" [decorative]="true" />
+          {{ settings.t('schedule.rules.new') }}
+        </button>
+      </div>
+      @if (recurrences().length === 0) {
+        <xm-empty-state
+          icon="event_repeat"
+          [title]="settings.t('schedule.rules.empty.title')"
+          [message]="settings.t('schedule.rules.empty.message')"
+          data-testid="schedule-rules-empty"
+        />
+      } @else {
+        <div class="table-scroll">
+          <table class="row-table" data-testid="schedule-rules-table">
+            <tr class="head-row">
+              <th>{{ settings.t('schedule.rules.col.account') }}</th>
+              <th>{{ settings.t('schedule.rules.col.name') }}</th>
+              <th>{{ settings.t('schedule.rules.col.frequency') }}</th>
+              <th class="num">{{ settings.t('schedule.rules.col.amount') }}</th>
+              <th>{{ settings.t('schedule.rules.col.period') }}</th>
+              <th class="actions-col"></th>
+            </tr>
+            @for (rule of recurrences(); track rule.id) {
+              <tr
+                class="rule-row"
+                data-testid="schedule-rule-row"
+                [attr.data-id]="rule.id"
+                [attr.data-paused]="rule.paused"
+              >
+                <td>{{ rule.account_name }}</td>
+                <td class="name-cell">
+                  {{ rule.payee_name ?? rule.memo ?? '—' }}
+                  @if (rule.paused) {
+                    <xm-badge
+                      [label]="settings.t('schedule.rules.paused')"
+                      icon="pause_circle"
+                      tone="warning"
+                    />
+                  }
+                </td>
+                <td>
+                  <xm-badge
+                    [label]="frequencyLabel(rule.frequency)"
+                    icon="repeat"
+                    tone="info"
+                  />
+                </td>
+                <td class="num">
+                  <xm-amount [value]="rule.amount" [currency]="rule.currency_iso" />
+                </td>
+                <td class="period-cell">{{ periodOf(rule) }}</td>
+                <td class="actions-cell">
+                  <button
+                    mat-icon-button
+                    type="button"
+                    [matTooltip]="rule.paused ? settings.t('schedule.rules.resume') : settings.t('schedule.rules.pause')"
+                    [attr.data-testid]="rule.paused ? 'schedule-resume' : 'schedule-pause'"
+                    (click)="togglePaused(rule)"
+                  >
+                    <span class="material-symbols-outlined" aria-hidden="true">
+                      {{ rule.paused ? 'play_circle' : 'pause_circle' }}
+                    </span>
+                  </button>
+                  <button
+                    mat-icon-button
+                    type="button"
+                    [matTooltip]="settings.t('schedule.rules.edit')"
+                    data-testid="schedule-edit"
+                    (click)="openDialog(rule)"
+                  >
+                    <span class="material-symbols-outlined" aria-hidden="true">edit</span>
+                  </button>
+                  <button
+                    mat-icon-button
+                    type="button"
+                    [matTooltip]="settings.t('schedule.rules.delete')"
+                    data-testid="schedule-delete"
+                    (click)="deleteRecurrence(rule)"
+                  >
+                    <span class="material-symbols-outlined" aria-hidden="true">delete</span>
+                  </button>
+                </td>
+              </tr>
+            }
+          </table>
+        </div>
+      }
+    </section>
+
+    <!-- --- Due dates ---------------------------------------------------------- -->
+    <section class="section">
+      <div class="section__header">
+        <h2>{{ settings.t('schedule.occurrences.title') }}</h2>
+        <div class="toolbar">
+          <mat-form-field class="account-filter">
+            <mat-label>{{ settings.t('schedule.occurrences.allAccounts') }}</mat-label>
+            <mat-select
+              [value]="accountFilter()"
+              (selectionChange)="accountFilter.set($event.value)"
+              data-testid="schedule-account-filter"
+            >
+              <mat-option [value]="null">
+                {{ settings.t('schedule.occurrences.allAccounts') }}
+              </mat-option>
+              @for (account of accounts(); track account.id) {
+                <mat-option [value]="account.id">{{ account.name }}</mat-option>
+              }
+            </mat-select>
+          </mat-form-field>
+          <mat-checkbox
+            [checked]="showRecorded()"
+            (change)="showRecorded.set($event.checked)"
+            data-testid="schedule-show-recorded"
+          >
+            {{ settings.t('schedule.occurrences.showRecorded') }}
+          </mat-checkbox>
+        </div>
+      </div>
+      @if (visibleOccurrences().length === 0) {
+        <xm-empty-state
+          icon="event_busy"
+          [title]="settings.t('schedule.occurrences.empty.title')"
+          [message]="settings.t('schedule.occurrences.empty.message')"
+          data-testid="schedule-occurrences-empty"
+        />
+      } @else {
+        <div class="table-scroll">
+          <table class="row-table" data-testid="schedule-occurrences-table">
+            <tr class="head-row">
+              <th>{{ settings.t('schedule.occurrences.col.due') }}</th>
+              <th>{{ settings.t('schedule.rules.col.account') }}</th>
+              <th>{{ settings.t('schedule.occurrences.col.payee') }}</th>
+              <th>{{ settings.t('schedule.occurrences.col.memo') }}</th>
+              <th class="num">{{ settings.t('schedule.occurrences.col.amount') }}</th>
+              <th>{{ settings.t('schedule.occurrences.col.status') }}</th>
+              <th class="actions-col"></th>
+            </tr>
+            @for (occurrence of visibleOccurrences(); track occurrence.id) {
+              <tr
+                class="occurrence-row"
+                data-testid="schedule-occurrence-row"
+                [attr.data-id]="occurrence.id"
+                [attr.data-status]="occurrence.status"
+              >
+                <td class="due-cell">
+                  {{ occurrence.due_date }}
+                  @if (isOverdue(occurrence)) {
+                    <xm-badge
+                      [label]="settings.t('schedule.occurrences.overdue')"
+                      icon="schedule"
+                      tone="negative"
+                    />
+                  }
+                </td>
+                <td>{{ occurrence.account_name }}</td>
+                <td>{{ occurrence.payee_name ?? '—' }}</td>
+                <td class="memo-cell">{{ occurrence.memo ?? '—' }}</td>
+                <td class="num">
+                  <xm-amount [value]="occurrence.amount" [currency]="occurrence.currency_iso" />
+                </td>
+                <td>
+                  <xm-badge
+                    [label]="statusLabel(occurrence.status)"
+                    [icon]="occurrence.status === 'pending' ? 'radio_button_unchecked' : occurrence.status === 'recorded' ? 'check_circle' : 'remove_circle'"
+                    [tone]="occurrence.status === 'pending' ? 'neutral' : occurrence.status === 'recorded' ? 'positive' : 'warning'"
+                  />
+                </td>
+                <td class="actions-cell">
+                  @if (occurrence.status === 'pending') {
+                    <button
+                      mat-flat-button
+                      type="button"
+                      data-testid="schedule-record"
+                      (click)="record(occurrence)"
+                    >
+                      {{ settings.t('schedule.occurrences.record') }}
+                    </button>
+                    <button
+                      mat-stroked-button
+                      type="button"
+                      data-testid="schedule-skip"
+                      (click)="skip(occurrence)"
+                    >
+                      {{ settings.t('schedule.occurrences.skip') }}
+                    </button>
+                  } @else if (occurrence.status === 'skipped') {
+                    <button
+                      mat-stroked-button
+                      type="button"
+                      data-testid="schedule-restore"
+                      (click)="restore(occurrence)"
+                    >
+                      {{ settings.t('schedule.occurrences.restore') }}
+                    </button>
+                  }
+                </td>
+              </tr>
+            }
+          </table>
+        </div>
+      }
+    </section>
+
+    <!-- --- Cash projection (BIL-002) ------------------------------------------ -->
+    <section class="section">
+      <div class="section__header">
+        <h2>{{ settings.t('schedule.projection.title') }}</h2>
+      </div>
+      <p class="section__subtitle">{{ settings.t('schedule.projection.subtitle') }}</p>
+      <mat-card class="projection-card" data-testid="projection-card">
+        <mat-card-content>
+          <div class="projection-form">
+            <mat-form-field>
+              <mat-label>{{ settings.t('schedule.projection.account') }}</mat-label>
+              <mat-select
+                [value]="projectionAccount()"
+                (selectionChange)="projectionAccount.set($event.value)"
+                data-testid="projection-account"
+              >
+                @for (account of accounts(); track account.id) {
+                  <mat-option [value]="account.id">{{ account.name }}</mat-option>
+                }
+              </mat-select>
+            </mat-form-field>
+            <mat-form-field>
+              <mat-label>{{ settings.t('schedule.projection.from') }}</mat-label>
+              <input
+                matInput
+                type="date"
+                [value]="projectionFrom()"
+                (input)="projectionFrom.set($any($event.target).value)"
+                data-testid="projection-from"
+              />
+            </mat-form-field>
+            <mat-form-field>
+              <mat-label>{{ settings.t('schedule.projection.to') }}</mat-label>
+              <input
+                matInput
+                type="date"
+                [value]="projectionTo()"
+                (input)="projectionTo.set($any($event.target).value)"
+                data-testid="projection-to"
+              />
+            </mat-form-field>
+            <button
+              mat-flat-button
+              type="button"
+              data-testid="projection-compute"
+              (click)="computeProjection()"
+            >
+              {{ settings.t('schedule.projection.compute') }}
+            </button>
+          </div>
+          @if (projection(); as projection) {
+            <div class="projection-result" data-testid="projection-result">
+              <div class="projection-balance">
+                <span class="projection-balance__label">
+                  {{ settings.t('schedule.projection.opening') }}
+                </span>
+                <xm-amount
+                  [value]="projection.opening"
+                  [currency]="projection.currency_iso"
+                  data-testid="projection-opening"
+                />
+              </div>
+              <div class="projection-balance projection-balance--closing">
+                <span class="projection-balance__label">
+                  {{ settings.t('schedule.projection.closing') }}
+                </span>
+                <xm-amount
+                  [value]="projection.closing"
+                  [currency]="projection.currency_iso"
+                  data-testid="projection-closing"
+                />
+              </div>
+              @if (projection.items.length > 0) {
+                <div class="table-scroll">
+                  <table class="row-table" data-testid="projection-items">
+                    <tr class="head-row">
+                      <th>{{ settings.t('schedule.occurrences.col.due') }}</th>
+                      <th class="num">{{ settings.t('schedule.rules.col.amount') }}</th>
+                    </tr>
+                    @for (item of projection.items; track $index) {
+                      <tr class="projection-item" data-testid="projection-item">
+                        <td>
+                          {{
+                            item.due_date ?? settings.t('schedule.projection.others')
+                          }}
+                        </td>
+                        <td class="num">
+                          <xm-amount [value]="item.amount" [currency]="projection.currency_iso" />
+                        </td>
+                      </tr>
+                    }
+                  </table>
+                </div>
+              }
+            </div>
+          } @else {
+            <p class="projection-empty" data-testid="projection-empty">
+              {{ settings.t('schedule.projection.empty') }}
+            </p>
+          }
+        </mat-card-content>
+      </mat-card>
+    </section>
+  }
+</div>

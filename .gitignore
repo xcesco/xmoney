@@ -1,0 +1,34 @@
+# --- Data (never in git: the database holds personal financial data) ---
+data/
+papa.mny
+papa.lrd
+papa.sqlite
+tools/build/
+.mny-pw
+
+# --- Real-data docs kept local-only ---
+# UI captures of the live stack (real account names/balances) and the
+# Italian analysis of the source file (family names, balances, .mny password).
+docs/ui-ux/screenshots/
+docs/database/papa-mny-analysis.md
+
+# --- Rust ---
+backend/target/
+
+# --- Node / Angular ---
+frontend/node_modules/
+frontend/.angular/
+frontend/dist/
+tests/e2e/node_modules/
+tests/e2e/test-results/
+tests/e2e/playwright-report/
+
+# --- Environment ---
+.env
+
+# --- OS / editors ---
+.DS_Store
+*.swp
+
+# --- Archives (the extracted reference packages are in git) ---
+*.zip

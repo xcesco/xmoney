@@ -1,0 +1,193 @@
+// Accounts page (Task 006) — tokens only, no hard-coded colours.
+
+.accounts-page {
+  display: block;
+}
+
+// --- Header row (title left, "new account" button right) -------------------
+
+.page-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--xmoney-space-4);
+
+  button .material-symbols-outlined {
+    margin-inline-end: var(--xmoney-space-1);
+    font-size: 1.15em;
+    vertical-align: -0.15em;
+  }
+}
+
+// --- Toolbar (search + hide-closed) ----------------------------------------
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--xmoney-space-4);
+  flex-wrap: wrap;
+  margin-bottom: var(--xmoney-space-4);
+
+  .search-field {
+    width: min(320px, 100%);
+  }
+
+  &__spacer {
+    flex: 1;
+  }
+}
+
+// --- States (loading / error / empty) --------------------------------------
+
+.state-block {
+  display: flex;
+  justify-content: center;
+  padding-block: var(--xmoney-space-7);
+}
+
+.error-card {
+  &__title {
+    margin: 0 0 var(--xmoney-space-1);
+    font-weight: var(--xmoney-weight-semibold);
+    color: var(--xmoney-negative);
+  }
+
+  &__detail {
+    margin: 0 0 var(--xmoney-space-3);
+    font-size: var(--xmoney-text-sm-size);
+    color: var(--xmoney-text-muted);
+  }
+}
+
+// --- Kind groups ------------------------------------------------------------
+
+.kind-group {
+  margin-bottom: var(--xmoney-space-5);
+
+  &__header {
+    display: flex;
+    align-items: center;
+    gap: var(--xmoney-space-2);
+    margin-bottom: var(--xmoney-space-2);
+
+    // Theme mode: the pictogram inherits this colour via currentColor.
+    xm-icon {
+      color: var(--xmoney-primary);
+    }
+
+    h2 {
+      margin: 0;
+      font-size: var(--xmoney-text-lg-size);
+      line-height: var(--xmoney-text-lg-line);
+      font-weight: var(--xmoney-weight-semibold);
+    }
+  }
+}
+
+// --- Account table ----------------------------------------------------------
+
+.account-table {
+  width: 100%;
+  border-collapse: collapse;
+  border: 1px solid var(--xmoney-border);
+  border-radius: var(--xmoney-radius-md);
+  background: var(--xmoney-surface);
+  font-size: var(--xmoney-text-sm-size);
+
+  th,
+  td {
+    padding: var(--xmoney-space-2) var(--xmoney-space-3);
+    text-align: start;
+    border-bottom: 1px solid var(--xmoney-border);
+  }
+
+  // The column-header row now lives INSIDE each currency block, below
+  // the subtotal (user decision 2026-12-26) — hence `.head-row th`
+  // instead of `thead th`.
+  .head-row th {
+    font-size: var(--xmoney-text-xs-size);
+    font-weight: var(--xmoney-weight-medium);
+    color: var(--xmoney-text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    background: var(--xmoney-surface-2);
+  }
+
+  tbody:last-child tr:last-child td {
+    border-bottom: none;
+  }
+
+  .num {
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .actions-col {
+    width: 1%;
+  }
+
+  .actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--xmoney-space-1);
+    white-space: nowrap;
+  }
+}
+
+.account-name {
+  display: flex;
+  align-items: center;
+  gap: var(--xmoney-space-2);
+
+  // The per-account pictogram (Task 016 follow-up): 32 px, never
+  // shrunk by the table layout — the body column wraps instead.
+  &__icon {
+    flex: 0 0 auto;
+  }
+
+  &__body {
+    display: flex;
+    align-items: center;
+    gap: var(--xmoney-space-2);
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+
+  &__text {
+    font-weight: var(--xmoney-weight-medium);
+  }
+
+  &__institution {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--xmoney-space-1);
+    font-size: var(--xmoney-text-xs-size);
+    color: var(--xmoney-text-muted);
+  }
+}
+
+.closed-on {
+  margin-inline-start: var(--xmoney-space-2);
+  font-size: var(--xmoney-text-xs-size);
+  color: var(--xmoney-text-muted);
+}
+
+.subtotal-row {
+  background: var(--xmoney-surface-2);
+
+  &__label {
+    font-size: var(--xmoney-text-xs-size);
+    font-weight: var(--xmoney-weight-medium);
+    color: var(--xmoney-text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+}
+
+.account-row.is-closed {
+  .account-name__text,
+  .num {
+    opacity: 0.55;
+  }
+}

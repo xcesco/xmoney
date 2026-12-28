@@ -1,0 +1,365 @@
+<section class="page gallery" data-testid="gallery-page">
+  <header class="page-header">
+    <h1>{{ settings.t('gallery.title') }}</h1>
+    <p>{{ settings.t('gallery.subtitle') }}</p>
+  </header>
+
+  <section class="gallery-section" data-testid="gallery-section-palette">
+    <h2>{{ settings.t('gallery.section.palette') }}</h2>
+    <div class="swatches">
+      @for (name of swatches; track name) {
+        <div class="swatch">
+          <span class="swatch-color" [style.background]="'var(--xmoney-' + name + ')'"></span>
+          <code>--xmoney-{{ name }}</code>
+        </div>
+      }
+    </div>
+  </section>
+
+  <section class="gallery-section" data-testid="gallery-section-typography">
+    <h2>{{ settings.t('gallery.section.typography') }}</h2>
+    <p class="type-3xl">Typography — text-3xl (0.75 → 1.75 rem)</p>
+    <p class="type-xl">Typography — text-xl</p>
+    <p class="type-lg">Typography — text-lg</p>
+    <p class="type-sm">Typography — text-sm (muted)</p>
+    <p class="type-xs">Typography — text-xs</p>
+  </section>
+
+  <section class="gallery-section" data-testid="gallery-section-spacing">
+    <h2>{{ settings.t('gallery.section.spacing') }}</h2>
+    <div class="token-row">
+      @for (step of [1, 2, 3, 4, 5, 6]; track step) {
+        <span class="token-chip">space-{{ step }}</span>
+      }
+      @for (radius of ['sm', 'md', 'lg', 'xl', 'full']; track radius) {
+        <span class="token-chip radius-{{ radius }}">radius-{{ radius }}</span>
+      }
+    </div>
+  </section>
+
+  <section class="gallery-section" data-testid="gallery-section-buttons">
+    <h2>{{ settings.t('gallery.section.buttons') }}</h2>
+    <div class="button-row">
+      <button mat-flat-button type="button" data-testid="gallery-button-primary">
+        {{ settings.t('common.ok') }}
+      </button>
+      <button mat-stroked-button type="button" data-testid="gallery-button-stroked">
+        {{ settings.t('common.retry') }}
+      </button>
+      <button mat-button type="button" data-testid="gallery-button-basic">
+        {{ settings.t('common.cancel') }}
+      </button>
+      <button mat-flat-button type="button" disabled data-testid="gallery-button-disabled">
+        {{ settings.t('common.ok') }}
+      </button>
+      <button mat-icon-button type="button" aria-label="search" data-testid="gallery-button-icon">
+        <span class="material-symbols-outlined" aria-hidden="true">search</span>
+      </button>
+    </div>
+  </section>
+
+  <section class="gallery-section" data-testid="gallery-section-forms">
+    <h2>{{ settings.t('gallery.section.forms') }}</h2>
+    <mat-form-field>
+      <mat-label>{{ settings.t('gallery.formLabel') }}</mat-label>
+      <input matInput data-testid="gallery-input" />
+      <mat-hint>{{ settings.t('gallery.formHint') }}</mat-hint>
+    </mat-form-field>
+    <div class="form-controls">
+      <mat-checkbox
+        [checked]="demoCheckbox()"
+        (change)="demoCheckbox.set($event.checked)"
+        data-testid="gallery-checkbox"
+      >
+        {{ settings.t('gallery.checkboxLabel') }}
+      </mat-checkbox>
+      <mat-radio-group
+        [value]="demoRadio()"
+        (change)="demoRadio.set($event.value)"
+        [attr.aria-label]="settings.t('gallery.radioLabel')"
+        data-testid="gallery-radio-group"
+      >
+        <mat-radio-button value="a">{{ settings.t('gallery.radioOptionA') }}</mat-radio-button>
+        <mat-radio-button value="b">{{ settings.t('gallery.radioOptionB') }}</mat-radio-button>
+      </mat-radio-group>
+    </div>
+  </section>
+
+  <section class="gallery-section" data-testid="gallery-section-tables">
+    <h2>{{ settings.t('gallery.section.tables') }}</h2>
+    <table class="demo-table">
+      <thead>
+        <tr>
+          <th>{{ settings.t('gallery.colName') }}</th>
+          <th>{{ settings.t('gallery.colValue') }}</th>
+          <th>{{ settings.t('gallery.colDelta') }}</th>
+          <th>{{ settings.t('gallery.colStatus') }}</th>
+        </tr>
+      </thead>
+      <tbody>
+        @for (row of demoRows; track row.name) {
+          <tr>
+            <td>{{ row.name }}</td>
+            <td><xm-amount [value]="row.value" /></td>
+            <td><xm-delta [value]="row.delta" /></td>
+            <td><xm-badge [label]="settings.t(toneKey(row.tone))" [tone]="row.tone" /></td>
+          </tr>
+        }
+      </tbody>
+    </table>
+  </section>
+
+  <section class="gallery-section" data-testid="gallery-section-cards">
+    <h2>{{ settings.t('gallery.section.cards') }}</h2>
+    <div class="card-row">
+      <mat-card class="demo-card" data-testid="gallery-card-elevated">
+        <mat-card-header>
+          <mat-card-title>Alpha</mat-card-title>
+        </mat-card-header>
+        <mat-card-content>Elevated card (Material default).</mat-card-content>
+      </mat-card>
+      <mat-card class="demo-card" appearance="outlined" data-testid="gallery-card-outlined">
+        <mat-card-header>
+          <mat-card-title>Beta</mat-card-title>
+        </mat-card-header>
+        <mat-card-content>Outlined card.</mat-card-content>
+      </mat-card>
+    </div>
+  </section>
+
+  <section class="gallery-section" data-testid="gallery-section-dialogs">
+    <h2>{{ settings.t('gallery.section.dialogs') }}</h2>
+    <div class="button-row">
+      <button mat-stroked-button type="button" data-testid="gallery-open-dialog" (click)="openDialog()">
+        <span class="material-symbols-outlined" aria-hidden="true">open_in_new</span>
+        {{ settings.t('gallery.openDialog') }}
+      </button>
+      <button mat-stroked-button type="button" data-testid="gallery-open-confirm" (click)="openConfirm()">
+        <span class="material-symbols-outlined" aria-hidden="true">help</span>
+        {{ settings.t('gallery.openConfirm') }}
+      </button>
+    </div>
+  </section>
+
+  <section class="gallery-section" data-testid="gallery-section-notifications">
+    <h2>{{ settings.t('gallery.section.notifications') }}</h2>
+    <div class="button-row">
+      <button mat-flat-button type="button" data-testid="gallery-show-snackbar" (click)="showNotification()">
+        <span class="material-symbols-outlined" aria-hidden="true">notifications</span>
+        {{ settings.t('gallery.showNotification') }}
+      </button>
+    </div>
+  </section>
+
+  <section class="gallery-section" data-testid="gallery-section-icons">
+    <h2>{{ settings.t('gallery.section.icons') }}</h2>
+    <div class="icon-grid">
+      @for (name of icons; track name) {
+        <span class="icon-cell">
+          <span class="material-symbols-outlined" aria-hidden="true">{{ name }}</span>
+          <code>{{ name }}</code>
+        </span>
+      }
+    </div>
+  </section>
+
+  <section class="gallery-section" data-testid="gallery-section-banks">
+    <h2>{{ settings.t('gallery.section.banks') }}</h2>
+    <div class="banks-controls">
+      <mat-radio-group
+        [value]="banksMode()"
+        (change)="banksMode.set($event.value)"
+        [attr.aria-label]="settings.t('gallery.banks.modeLabel')"
+        data-testid="gallery-banks-mode"
+      >
+        <mat-radio-button value="original">{{ settings.t('gallery.banks.modeOriginal') }}</mat-radio-button>
+        <mat-radio-button value="monochrome">{{ settings.t('gallery.banks.modeMonochrome') }}</mat-radio-button>
+        <mat-radio-button value="compact">{{ settings.t('gallery.banks.modeCompact') }}</mat-radio-button>
+      </mat-radio-group>
+      <label class="banks-size">
+        {{ settings.t('gallery.banks.sizeLabel') }}: {{ banksSize() }}px
+        <input
+          type="range"
+          min="16"
+          max="96"
+          step="4"
+          [value]="banksSize()"
+          (input)="banksSize.set($any($event.target).valueAsNumber)"
+          data-testid="gallery-banks-size"
+        />
+      </label>
+      <label class="banks-color">
+        <input
+          type="checkbox"
+          [checked]="banksUseSuggested()"
+          (change)="banksUseSuggested.set($any($event.target).checked)"
+          data-testid="gallery-banks-suggested"
+        />
+        {{ settings.t('gallery.banks.useSuggested') }}
+      </label>
+      <label class="banks-color">
+        {{ settings.t('gallery.banks.customColor') }}
+        <input
+          type="color"
+          [value]="banksCustomColor()"
+          [disabled]="banksUseSuggested()"
+          (input)="banksCustomColor.set($any($event.target).value)"
+          data-testid="gallery-banks-color"
+        />
+      </label>
+    </div>
+    <div class="banks-grid" data-testid="gallery-banks-grid">
+      @for (institution of institutions; track institution.id) {
+        <div class="bank-cell">
+          <xm-institution-icon
+            [institution]="institution.id"
+            [mode]="banksMode()"
+            [size]="banksSize()"
+            [color]="banksUseSuggested() ? null : banksCustomColor()"
+            [tooltip]="institution.name + ' · ' + institution.kind"
+          />
+          <span class="bank-cell__name">{{ institution.name }}</span>
+          <code class="bank-cell__id">{{ institution.id }}</code>
+        </div>
+      }
+      <div class="bank-cell bank-cell--fallback">
+        <xm-institution-icon
+          [institution]="'Banca Fantozzi e Figli'"
+          [mode]="banksMode()"
+          [size]="banksSize()"
+          [color]="banksUseSuggested() ? null : banksCustomColor()"
+          [tooltip]="settings.t('gallery.banks.fallbackTooltip')"
+        />
+        <span class="bank-cell__name">{{ settings.t('gallery.banks.unknown') }}</span>
+        <code class="bank-cell__id">fallback</code>
+      </div>
+    </div>
+    <p class="banks-note">{{ settings.t('gallery.banks.note') }}</p>
+  </section>
+
+  <section class="gallery-section" data-testid="gallery-section-entities">
+    <h2>{{ settings.t('gallery.section.entities') }}</h2>
+    <div class="banks-controls">
+      <label class="entity-control">
+        {{ settings.t('gallery.entities.groupLabel') }}
+        <select
+          [value]="entityGroup()"
+          (change)="entityGroup.set($any($event.target).value)"
+          data-testid="gallery-entities-group"
+        >
+          <option value="all">{{ settings.t('gallery.entities.groupAll') }}</option>
+          @for (group of entityGroups; track group.id) {
+            <option [value]="group.id">{{ group.labelIt }}</option>
+          }
+        </select>
+      </label>
+      <label class="entity-control">
+        <input
+          type="search"
+          [value]="entitySearchTerm()"
+          (input)="entitySearchTerm.set($any($event.target).value)"
+          [placeholder]="settings.t('gallery.entities.searchPlaceholder')"
+          data-testid="gallery-entities-search"
+        />
+      </label>
+      <mat-radio-group
+        [value]="entityMode()"
+        (change)="entityMode.set($event.value)"
+        [attr.aria-label]="settings.t('gallery.entities.modeLabel')"
+        data-testid="gallery-entities-mode"
+      >
+        <mat-radio-button value="theme">{{ settings.t('gallery.entities.modeTheme') }}</mat-radio-button>
+        <mat-radio-button value="semantic">{{ settings.t('gallery.entities.modeSemantic') }}</mat-radio-button>
+        <mat-radio-button value="custom">{{ settings.t('gallery.entities.modeCustom') }}</mat-radio-button>
+      </mat-radio-group>
+      <label class="entity-control">
+        {{ settings.t('gallery.entities.customColor') }}
+        <input
+          type="color"
+          [value]="entityColor()"
+          [disabled]="entityMode() !== 'custom'"
+          (input)="entityColor.set($any($event.target).value)"
+          data-testid="gallery-entities-color"
+        />
+      </label>
+      <label class="entity-control">
+        {{ settings.t('gallery.entities.sizeLabel') }}
+        <select
+          [value]="entitySize()"
+          (change)="setEntitySize($event)"
+          data-testid="gallery-entities-size"
+        >
+          @for (size of entitySizes; track size) {
+            <option [value]="size">{{ size }}px</option>
+          }
+        </select>
+      </label>
+    </div>
+    <div class="banks-grid" data-testid="gallery-entities-grid">
+      @for (icon of entityCells(); track icon.id) {
+        <div class="bank-cell" data-testid="entity-cell">
+          <xm-icon
+            [icon]="icon.id"
+            [size]="entitySize()"
+            [colorMode]="entityMode()"
+            [color]="entityColorFor(entityMode())"
+            [tooltip]="icon.id"
+          />
+          <span class="bank-cell__name">{{ icon.labelIt }}</span>
+          <code class="bank-cell__id">{{ icon.id }}</code>
+        </div>
+      }
+    </div>
+    <div class="entity-combos" data-testid="gallery-entities-combos">
+      <h3>{{ settings.t('gallery.entities.combosTitle') }}</h3>
+      @for (combo of entityCombos; track combo.iconId) {
+        <div class="entity-combo" data-testid="entity-combo">
+          @if (combo.bankId; as bankId) {
+            <xm-institution-icon [institution]="bankId" mode="original" [size]="32" [decorative]="true" />
+          }
+          <xm-icon [icon]="combo.iconId" [size]="24" [decorative]="true" />
+          <span>{{ settings.t(combo.labelKey) }}</span>
+        </div>
+      }
+    </div>
+    <p class="banks-note">{{ settings.t('gallery.entities.note') }}</p>
+  </section>
+
+  <section class="gallery-section" data-testid="gallery-section-states">
+    <h2>{{ settings.t('gallery.section.states') }}</h2>
+    <xm-loading data-testid="gallery-loading" />
+    <xm-empty-state
+      [title]="settings.t('gallery.emptyTitle')"
+      [message]="settings.t('gallery.emptyMessage')"
+      data-testid="gallery-empty"
+    >
+      <button mat-stroked-button type="button" data-testid="gallery-empty-action">
+        {{ settings.t('common.retry') }}
+      </button>
+    </xm-empty-state>
+    <xm-error-state
+      [title]="settings.t('gallery.errorTitle')"
+      [message]="settings.t('gallery.errorMessage')"
+      (retry)="onRetry()"
+      data-testid="gallery-error"
+    />
+  </section>
+
+  <section class="gallery-section" data-testid="gallery-section-amounts">
+    <h2>{{ settings.t('gallery.section.amounts') }}</h2>
+    <div class="amount-row">
+      <xm-amount [value]="1234.5" data-testid="gallery-amount-positive" />
+      <xm-amount [value]="-42.75" data-testid="gallery-amount-negative" />
+      <xm-amount [value]="null" data-testid="gallery-amount-null" />
+      <xm-amount [value]="99.99" currency="USD" data-testid="gallery-amount-usd" />
+      <xm-delta [value]="3.4" data-testid="gallery-delta-up" />
+      <xm-delta [value]="-1.2" data-testid="gallery-delta-down" />
+      <xm-delta [value]="12.5" unit="absolute" data-testid="gallery-delta-absolute" />
+    </div>
+    <div class="badge-row">
+      @for (tone of tones; track tone) {
+        <xm-badge [label]="settings.t(toneKey(tone))" [tone]="tone" />
+      }
+    </div>
+  </section>
+</section>

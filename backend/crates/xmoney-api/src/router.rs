@@ -1,0 +1,203 @@
+//! Router assembly: `/api/v1/*` + Swagger UI.
+
+use axum::response::Redirect;
+use axum::routing::{delete, get, patch, post};
+use axum::middleware;
+use axum::Router;
+use utoipa::OpenApi;
+use utoipa_swagger_ui::SwaggerUi;
+
+use crate::auth::require_auth;
+use crate::handlers;
+use crate::openapi::ApiDoc;
+use crate::state::AppState;
+
+/// Builds the full application router.
+///
+/// When `state.auth` is `Some` (a password is configured — Task 013)
+/// the whole `/api/v1` nest is wrapped by [`require_auth`]; the
+/// middleware itself keeps `/health` and `/auth/*` open.
+pub fn build_router(state: AppState) -> Router {
+    let api = Router::new()
+        .route("/health", get(handlers::health))
+        // Authentication (Task 013): status probe + password login.
+        .route("/auth/status", get(handlers::auth_status))
+        .route("/auth/login", post(handlers::auth_login))
+        .route("/database/info", get(handlers::database_info))
+        .route("/database/schema", get(handlers::database_schema))
+        .route("/database/tables", get(handlers::database_tables))
+        .route("/database/relationships", get(handlers::database_relationships))
+        .route(
+            "/database/tables/{table}/schema",
+            get(handlers::table_schema),
+        )
+        .route(
+            "/database/tables/{table}/records",
+            get(handlers::table_records),
+        )
+        // Domain endpoints (Task 002): typed Money entities.
+        .route("/domain/accounts", get(handlers::domain_accounts))
+        .route("/domain/transactions", get(handlers::domain_transactions))
+        .route("/domain/transfers", get(handlers::domain_transfers))
+        .route("/domain/categories", get(handlers::domain_categories))
+        .route("/domain/payees", get(handlers::domain_payees))
+        .route("/domain/currencies", get(handlers::domain_currencies))
+        .route("/domain/securities", get(handlers::domain_securities))
+        .route("/domain/budgets", get(handlers::domain_budgets))
+        // Owned database (Task 003): schema/migration/row-count snapshot.
+        .route("/owned/info", get(handlers::owned_info))
+        // ETL (Task 004): one-way source → owned migration + reconciliation.
+        .route("/owned/etl", post(handlers::owned_etl))
+        // Account management (Task 006): computed balances, create/edit,
+        // non-destructive close/reopen.
+        .route("/owned/accounts", get(handlers::owned_accounts))
+        .route("/owned/accounts", post(handlers::owned_account_create))
+        .route(
+            "/owned/accounts/{id}",
+            patch(handlers::owned_account_update),
+        )
+        .route(
+            "/owned/accounts/{id}/close",
+            post(handlers::owned_account_close),
+        )
+        .route(
+            "/owned/accounts/{id}/reopen",
+            post(handlers::owned_account_reopen),
+        )
+        // Transaction register (Task 007): filtered/paged owned ledger,
+        // clearing status, splits and the filter dropdowns.
+        .route("/owned/transactions", get(handlers::owned_transactions))
+        .route(
+            "/owned/transactions/{id}/status",
+            patch(handlers::owned_transaction_status),
+        )
+        .route(
+            "/owned/transactions/{id}/splits",
+            get(handlers::owned_transaction_splits),
+        )
+        .route(
+            "/owned/transactions/{id}/splits",
+            post(handlers::owned_split_create),
+        )
+        .route("/owned/splits/{id}", delete(handlers::owned_split_remove))
+        // Categories & payees (Task 008): hierarchy write path, payee
+        // management and the read-only SIC mappings.
+        .route("/owned/categories", get(handlers::owned_categories))
+        .route("/owned/categories", post(handlers::owned_category_create))
+        .route(
+            "/owned/categories/{id}",
+            patch(handlers::owned_category_update),
+        )
+        .route("/owned/categories/{id}", delete(handlers::owned_category_remove))
+        .route("/owned/payees", get(handlers::owned_payees))
+        .route("/owned/payees", post(handlers::owned_payee_create))
+        .route("/owned/payees/{id}", patch(handlers::owned_payee_update))
+        .route("/owned/payees/{id}", delete(handlers::owned_payee_remove))
+        .route("/owned/sic-mappings", get(handlers::owned_sic_mappings))
+        // Reports (Task 009): per-year income/expense/net aggregates.
+        .route("/owned/reports/annual", get(handlers::owned_annual_reports))
+        // Recurrences & schedule (Task 010): rules, occurrences
+        // (record/skip/move), pause/resume and the cash-flow projection.
+        .route("/owned/recurrences", get(handlers::owned_recurrences))
+        .route("/owned/recurrences", post(handlers::owned_recurrence_create))
+        .route(
+            "/owned/recurrences/{id}",
+            patch(handlers::owned_recurrence_update),
+        )
+        .route(
+            "/owned/recurrences/{id}/pause",
+            post(handlers::owned_recurrence_pause),
+        )
+        .route(
+            "/owned/recurrences/{id}/resume",
+            post(handlers::owned_recurrence_resume),
+        )
+        .route(
+            "/owned/recurrences/{id}",
+            delete(handlers::owned_recurrence_remove),
+        )
+        .route("/owned/occurrences", get(handlers::owned_occurrences))
+        .route(
+            "/owned/occurrences/{id}",
+            patch(handlers::owned_occurrence_update),
+        )
+        .route(
+            "/owned/occurrences/{id}/record",
+            post(handlers::owned_occurrence_record),
+        )
+        .route("/owned/projection", get(handlers::owned_projection))
+        // Budgets (Task 011): plan-vs-actual budgets — nested read
+        // model, budget/line write path and the variance report.
+        .route("/owned/budgets", get(handlers::owned_budgets))
+        .route("/owned/budgets", post(handlers::owned_budget_create))
+        .route(
+            "/owned/budgets/{id}",
+            patch(handlers::owned_budget_update),
+        )
+        .route("/owned/budgets/{id}", delete(handlers::owned_budget_remove))
+        .route(
+            "/owned/budgets/{id}/variance",
+            get(handlers::owned_budget_variance),
+        )
+        .route("/owned/budget-items", post(handlers::owned_budget_item_create))
+        .route(
+            "/owned/budget-items/{id}",
+            patch(handlers::owned_budget_item_update),
+        )
+        .route(
+            "/owned/budget-items/{id}",
+            delete(handlers::owned_budget_item_remove),
+        )
+        // Investments & portfolios (Task 012): the securities registry,
+        // the position write path, the as-of portfolio valuation, the
+        // manual price observations and the investment-transaction
+        // expansion.
+        .route("/owned/securities", get(handlers::owned_securities))
+        .route("/owned/positions", get(handlers::owned_positions))
+        .route("/owned/positions", post(handlers::owned_position_create))
+        .route(
+            "/owned/positions/{id}",
+            patch(handlers::owned_position_update),
+        )
+        .route("/owned/positions/{id}", delete(handlers::owned_position_remove))
+        .route("/owned/portfolio", get(handlers::owned_portfolio))
+        .route(
+            "/owned/price-observations",
+            get(handlers::owned_price_observations),
+        )
+        .route(
+            "/owned/price-observations",
+            post(handlers::owned_price_observation_create),
+        )
+        .route(
+            "/owned/price-observations/{id}",
+            delete(handlers::owned_price_observation_remove),
+        )
+        .route(
+            "/owned/investment-transactions",
+            get(handlers::owned_investment_transactions),
+        )
+        // Backup & restore (Task 014): timestamped snapshots of the
+        // owned database in the backup directory, with retention.
+        .route("/owned/backups", get(handlers::owned_backups))
+        .route("/owned/backups", post(handlers::owned_backup_create))
+        .route(
+            "/owned/backups/{name}/restore",
+            post(handlers::owned_backup_restore),
+        );
+    // NOTE: `/openapi.json` is served by the SwaggerUi merge below, so it
+    // is not registered here (duplicate method routes panic at build
+    // time); the conditional auth gate is applied below, after every
+    // route.
+    let api = if state.auth.is_some() {
+        api.layer(middleware::from_fn_with_state(state.clone(), require_auth))
+    } else {
+        api
+    };
+    let api = api.with_state(state);
+
+    Router::new()
+        .nest("/api/v1", api)
+        .route("/", get(|| async { Redirect::to("/swagger-ui/") }))
+        .merge(SwaggerUi::new("/swagger-ui").url("/api/v1/openapi.json", ApiDoc::openapi()))
+}
