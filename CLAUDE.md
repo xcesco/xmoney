@@ -870,6 +870,30 @@ machine/session specifics learned while building Tasks 001–003.
   (the D11 family). `chooseFile()` defines `input.files` and dispatches
   a change event (happy-dom has no file dialog).
 
+## Test-pipeline pitfalls (issue #2 — first CI run)
+
+- **A GH Actions checkout has no `data/money.sqlite`** (the personal
+  source database is gitignored — "never in git"): the compose stack
+  came up sourceless and 33/50 e2e tests failed. `scripts/e2e.sh`
+  now substitutes `tests/fixtures/money_test.sqlite` when the bind is
+  missing and exports `XMY_E2E_SOURCE=fixture` (compose passes it to
+  the e2e service); `app.spec.ts` gates the real-data pins behind
+  `REAL_SOURCE` (tree roots SPESA/REDDITO vs Alimentari/Stipendio,
+  SIC 4011 vs 5411, watchlist 4 vs 1, registry 64 vs 5, the seeded
+  budget's period, pagination — the fixture's 7 rows have no second
+  page, dynamic `test.skip`). Fixture mode: 49 + 1 skip; real mode:
+  50/50. `smoke.sh`'s transaction-count pin is sha-conditional
+  (12988 real vs 7 fixture).
+- **Swapping the source file under a running stack is not enough**:
+  the backend resolved the source at boot — after restoring the real
+  `data/money.sqlite` the smoke ETL still failed until `e2e.sh`
+  re-ran (volume wipe + restart).
+- **The Windows GH runner caught a platform-named test artefact**:
+  the bundled-JRE helper test staged `jre/bin/java` on every platform
+  but `HelperLocations::resolve` looks for `java.exe` under
+  `cfg!(windows)` — the test must stage the platform binary
+  (7/8 on windows-latest until fixed).
+
 ## Test-pipeline pitfalls (issue #1 — commit G: e2e & smoke determinism)
 
 - **`playwright.config.ts` needs `workers: 1`**: Playwright's default

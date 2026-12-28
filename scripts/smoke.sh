@@ -233,8 +233,17 @@ check "investment transactions carry the ledger amount" \
 etl_json="$(curl -fsS -X POST "${BASE}/api/v1/owned/etl")"
 check "ETL report ok == true" \
   sh -c "echo '$etl_json' | grep -q '],\"ok\":true'"
+# The count pins the served source: the real database (personal ./data
+# bind, sha pinned in CLAUDE.md) carries 12,988 transactions; a CI
+# checkout without that bind runs e2e.sh's fixture substitute — the
+# same ETL, 7 rows (scripts/make_test_db.py).
+src_rows=12988
+real_sha="ec0e54ce58ccea4f5579e759b4408dac9624dcfde707b2b104cb202f4ee167c9"
+if [ "$(sha256sum data/money.sqlite 2>/dev/null | cut -d' ' -f1)" != "$real_sha" ]; then
+  src_rows=7
+fi
 check "ETL migrated every source transaction" \
-  sh -c "echo '$etl_json' | grep -q '\"table\":\"transactions\",\"rows\":12988'"
+  sh -c "echo '$etl_json' | grep -q '\"table\":\"transactions\",\"rows\":$src_rows'"
 
 echo "== authentication (Task 013) =="
 auth_status_json="$(curl -fsS "${BASE}/api/v1/auth/status")"

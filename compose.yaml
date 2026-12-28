@@ -100,6 +100,10 @@ services:
       # Task 013: the e2e suite logs in with the same password (blank =
       # open stack, the auth tests skip themselves).
       XMONEY_AUTH_PASSWORD: ${XMONEY_AUTH_PASSWORD:-}
+      # Issue #2: set by scripts/e2e.sh when it substitutes the fixture
+      # source (clean CI checkouts have no personal ./data bind) — the
+      # spec adapts its real-data shape pins accordingly.
+      XMY_E2E_SOURCE: ${XMY_E2E_SOURCE:-real}
     depends_on:
       xmoney-frontend:
         condition: service_healthy

@@ -27,6 +27,20 @@ if [ -f .env ]; then
   set +a
 fi
 
+# Issue #2's CI runs on a clean checkout **without** the personal
+# ./data bind (the database holds personal financial data — never
+# committed): substitute the committed fixture source so the suite
+# still runs, and tell the spec via XMY_E2E_SOURCE which shape pins
+# to adapt (app.spec.ts's REAL_SOURCE).
+if [ ! -f data/money.sqlite ]; then
+  echo "== no ./data source — substituting the fixture source (CI) =="
+  mkdir -p data
+  cp tests/fixtures/money_test.sqlite data/money.sqlite
+  export XMY_E2E_SOURCE=fixture
+else
+  export XMY_E2E_SOURCE=real
+fi
+
 echo "== wiping the stateful volumes (clean install) =="
 docker compose --profile e2e down --remove-orphans
 # `docker volume rm` fails on a missing volume (the very first run) —

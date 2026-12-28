@@ -44,6 +44,16 @@ import { test, expect } from '@playwright/test';
 
 const PASSWORD = process.env.XMONEY_AUTH_PASSWORD ?? '';
 
+/**
+ * Issue #2's CI runs on a clean checkout **without** the personal
+ * `data/money.sqlite` bind (the database holds personal financial
+ * data — never committed); `scripts/e2e.sh` substitutes the committed
+ * fixture source and sets this flag. The handful of tests that pin
+ * real-database facts (tree names, record counts, bank logos) adapt
+ * to the fixture's tidy tree; everything else is identical.
+ */
+const REAL_SOURCE = process.env.XMY_E2E_SOURCE !== 'fixture';
+
 /** Bearer token from the beforeAll login (empty when auth is off). */
 let token = '';
 /** Session expiry in epoch seconds (the persisted shape's field). */
@@ -551,7 +561,11 @@ test.describe('Accounts (Task 006)', () => {
         elements.map((element) => getComputedStyle(element).getPropertyValue('--inst-mask')),
       );
     expect(masks.some((mask) => mask.includes('generic-bank.svg'))).toBe(true);
-    expect(masks.some((mask) => !mask.includes('generic-bank.svg'))).toBe(true);
+    // The real database's institutions (Fineco & co) match the bank
+    // registry; the fixture's «Banca di Test» falls back to generic.
+    if (REAL_SOURCE) {
+      expect(masks.some((mask) => !mask.includes('generic-bank.svg'))).toBe(true);
+    }
   });
 
   test('filters rows by the search box', async ({ page }) => {
@@ -842,6 +856,8 @@ test.describe('Transactions (Task 007)', () => {
   });
 
   test('pages through the register with prev/next', async ({ page }) => {
+    // The 50-per-page pager needs more rows than the fixture's seven.
+    test.skip(!REAL_SOURCE, 'the fixture source has no second page');
     await page.goto('/transactions');
     await expect(page.getByTestId('transaction-row').first()).toBeVisible();
 
@@ -1026,18 +1042,23 @@ test.describe('Categories & payees (Task 008)', () => {
     const table = page.getByTestId('category-table');
     await expect(table).toBeVisible();
     // The migrated tree has two roots; their children stay hidden
-    // while collapsed.
-    await expect(table).toContainText('SPESA');
-    await expect(table).toContainText('REDDITO');
-    await expect(table).not.toContainText('Alimentazione');
+    // while collapsed. (Real: SPESA/REDDITO with «Alimentazione» two
+    // levels down; fixture: the tidy Alimentari/Stipendio roots with
+    // the Supermercato child.)
+    const rootExpense = REAL_SOURCE ? 'SPESA' : 'Alimentari';
+    const rootIncome = REAL_SOURCE ? 'REDDITO' : 'Stipendio';
+    const deepLeaf = REAL_SOURCE ? 'Alimentazione' : 'Supermercato';
+    await expect(table).toContainText(rootExpense);
+    await expect(table).toContainText(rootIncome);
+    await expect(table).not.toContainText(deepLeaf);
 
     await page.getByTestId('expand-all').click();
-    await expect(table).toContainText('Alimentazione');
+    await expect(table).toContainText(deepLeaf);
 
     // Search switches the table to a flat, filtered list.
     const search = page.getByTestId('categories-search');
-    await search.fill('Alimentari');
-    await expect(table).toContainText('alimentari e varie');
+    await search.fill(REAL_SOURCE ? 'Alimentari' : 'Supermercato');
+    await expect(table).toContainText(REAL_SOURCE ? 'alimentari e varie' : 'Supermercato');
     // A filter that matches nothing shows the empty state.
     await search.fill('zzz-nessun-risultato');
     await expect(
@@ -1045,11 +1066,11 @@ test.describe('Categories & payees (Task 008)', () => {
     ).toBeVisible();
     // Clearing the filter restores the tree (still expanded).
     await search.fill('');
-    await expect(table).toContainText('Alimentazione');
+    await expect(table).toContainText(deepLeaf);
 
     // The SIC section is read-only and carries the migrated mappings.
     const sic = page.getByTestId('sic-table');
-    await expect(sic).toContainText('4011');
+    await expect(sic).toContainText(REAL_SOURCE ? '4011' : '5411');
     await expect(sic.locator('button')).toHaveCount(0);
   });
 
@@ -1144,10 +1165,11 @@ test.describe('Categories & payees (Task 008)', () => {
   test('refuses to delete a category still in use (409)', async ({ page }) => {
     await page.goto('/categories');
     const table = page.getByTestId('category-table');
-    await expect(table).toContainText('SPESA');
-    // 'Alimentari' (thousands of transactions in the real database)
-    // sits two levels below the root: expand the tree first. The exact
-    // name filter keeps the other «alimentari…» siblings out.
+    await expect(table).toContainText(REAL_SOURCE ? 'SPESA' : 'Alimentari');
+    // 'Alimentari' (thousands of transactions in the real database, a
+    // child in the fixture) is in use either way: expand the tree
+    // first. The exact name filter keeps the other «alimentari…»
+    // siblings out.
     await page.getByTestId('expand-all').click();
     const row = table
       .getByTestId('category-row')
@@ -1341,10 +1363,16 @@ test.describe('Budgets (Task 011)', () => {
     const select = page.getByTestId('budget-select');
     await expect(select).toBeVisible();
 
-    // The seeded budget has no period: the period header stays away
-    // and the note says so.
-    await expect(page.getByTestId('budget-period')).toBeHidden();
-    await expect(page.getByTestId('budget-period-note')).toContainText(/periodo/i);
+    if (REAL_SOURCE) {
+      // The real seeded budget has no period: the period header stays
+      // away and the note says so. The fixture seeds a second, dated
+      // budget («Budget test 2026») which the selector picks first —
+      // its chip renders instead.
+      await expect(page.getByTestId('budget-period')).toBeHidden();
+      await expect(page.getByTestId('budget-period-note')).toContainText(/periodo/i);
+    } else {
+      await expect(page.getByTestId('budget-period')).toBeVisible();
+    }
 
     // Its five plan lines render (the volume accumulates user rows
     // across runs, so assert the table and its first row, never the
@@ -1429,17 +1457,24 @@ test.describe('Investments (Task 012)', () => {
     await expect(page.getByTestId('quote-badge').first()).toBeVisible();
     await expect(page.getByTestId('portfolio-total')).toContainText(/\d/);
 
-    // Watchlist: exactly the four flagged securities.
+    // Watchlist: exactly the flagged securities (4 in the real
+    // database, 1 in the fixture).
     const watchlist = page.getByTestId('watchlist-table');
     await expect(watchlist).toBeVisible();
-    await expect(watchlist.getByTestId('watchlist-row')).toHaveCount(4);
+    await expect(watchlist.getByTestId('watchlist-row')).toHaveCount(
+      REAL_SOURCE ? 4 : 1,
+    );
 
-    // Registry: 64 securities (the ETL upsert is idempotent), the
-    // search filters it down to the MIB indices.
-    await expect(page.getByTestId('security-row')).toHaveCount(64);
-    await page.getByTestId('securities-search').fill('MIB');
-    await expect(page.getByTestId('security-row')).toHaveCount(2);
-    await expect(page.getByTestId('security-row').first()).toContainText('MIB');
+    // Registry: every migrated security (the ETL upsert is
+    // idempotent), the search narrows it to one name.
+    await expect(page.getByTestId('security-row')).toHaveCount(
+      REAL_SOURCE ? 64 : 5,
+    );
+    await page.getByTestId('securities-search').fill(REAL_SOURCE ? 'MIB' : 'Obbligazione');
+    await expect(page.getByTestId('security-row')).toHaveCount(REAL_SOURCE ? 2 : 1);
+    await expect(page.getByTestId('security-row').first()).toContainText(
+      REAL_SOURCE ? 'MIB' : 'Obbligazione',
+    );
     await page.getByTestId('securities-search').fill('');
 
     // Investment transactions (TRN_INV) render or show their empty
