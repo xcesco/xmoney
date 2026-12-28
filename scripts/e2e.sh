@@ -57,11 +57,13 @@ echo "== building the e2e image =="
 docker compose --profile e2e build xmoney-e2e
 
 echo "== running the Playwright suite =="
-# The suite's test-results/ (error-context snapshots on failure) live
-# in the container — mount them out so CI can upload the artefacts.
-mkdir -p test-results
+# The suite's failure artefacts (test-results/ + the html report's
+# playwright-report/) live in the container — mount them out so CI can
+# upload them (the slow GH runner's flakes are otherwise invisible).
+mkdir -p test-results playwright-report
 docker compose --profile e2e run --rm \
-  -v "$PWD/test-results:/e2e/test-results" xmoney-e2e
+  -v "$PWD/test-results:/e2e/test-results" \
+  -v "$PWD/playwright-report:/e2e/playwright-report" xmoney-e2e
 
 # The import e2e confirms its imports, which promotes the fixture-
 # generated source over the real ./data bind — leave the stack serving
