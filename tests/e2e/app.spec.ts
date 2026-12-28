@@ -601,11 +601,14 @@ test.describe('Accounts (Task 006)', () => {
     await expect(accountSelect).toContainText(accountName);
     const rows = page.getByTestId('transaction-row');
     await expect
-      .poll(async () => {
-        const count = await rows.count();
-        if (count === 0) return true;
-        return (await rows.first().textContent())!.includes(accountName);
-      })
+      .poll(
+        async () => {
+          const count = await rows.count();
+          if (count === 0) return true;
+          return (await rows.first().textContent())!.includes(accountName);
+        },
+        { timeout: 15_000 },
+      )
       .toBe(true);
   });
 
@@ -802,11 +805,14 @@ test.describe('Transactions (Task 007)', () => {
     // (or none) belongs to the selected account.
     const rows = page.getByTestId('transaction-row');
     await expect
-      .poll(async () => {
-        const count = await rows.count();
-        if (count === 0) return true;
-        return (await rows.first().textContent())!.includes(accountName);
-      })
+      .poll(
+        async () => {
+          const count = await rows.count();
+          if (count === 0) return true;
+          return (await rows.first().textContent())!.includes(accountName);
+        },
+        { timeout: 15_000 },
+      )
       .toBe(true);
 
     // A memo search that matches nothing shows the no-results state.

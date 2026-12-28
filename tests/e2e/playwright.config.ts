@@ -14,6 +14,12 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   retries: 0,
   reporter: [['list']],
+  // The GH Actions free-tier runner is markedly slower than the dev
+  // Jetson: the default 5 s assertion budget flaked two timing tests
+  // (the register filter's poll and the payee dialog's close — both
+  // wait on an API round trip). 15 s only stretches the slow cases;
+  // the passing ones never notice.
+  expect: { timeout: 15_000 },
   use: {
     baseURL: BASE_URL,
     trace: 'on-first-retry',
