@@ -35,3 +35,6 @@ tests/e2e/playwright-report/
 
 # --- Java helper (il jar è buildato: la sorgente di verità è MnyHelper.java) ---
 tools/mny-helper/build/
+
+# --- e2e artefacts mounted out of the container (CI uploads them) ---
+/test-results/

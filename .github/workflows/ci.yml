@@ -65,5 +65,16 @@ jobs:
       - uses: actions/checkout@v4
       - name: Clean-install e2e run
         run: bash scripts/e2e.sh
+      # The runner is slower than the dev box: when a timing test
+      # flakes, the error-context snapshots are the only way to see
+      # the page state (the list reporter alone cannot).
+      - name: Upload e2e test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-test-results
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Smoke probes
         run: bash scripts/smoke.sh
