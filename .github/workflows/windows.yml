@@ -89,7 +89,39 @@ jobs:
           Copy-Item $setup.FullName $exe -Force
           $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
           "$hash  XMoney-$v-x64-setup.exe" | Set-Content dist/SHA256SUMS.txt -Encoding ascii
-          Write-Host "installer: $exe ($([math]::Round((Get-Item $exe).Length / 1MB)) MiB, sha256 $hash)"
+          # Issue #12: record the installer size in CI for future
+          # comparisons (step summary + an artefact file).
+          $sizeMiB = [math]::Round((Get-Item $exe).Length / 1MB, 1)
+          "$sizeMiB MiB" | Set-Content dist/size.txt -Encoding ascii
+          "# Installer size (issue #12)`n`nXMoney-$v-x64-setup.exe: **$sizeMiB MiB** (sha256 $hash)" |
+            Add-Content $env:GITHUB_STEP_SUMMARY
+          Write-Host "installer: $exe ($sizeMiB MiB, sha256 $hash)"
+
+      # Issue #12 / #11's scenario: the *installed* app on the runner
+      # VM. No system Java exists anywhere since #36; the runner ships
+      # WebView2 and the offline installer covers its absence. Silent
+      # install (NSIS `/S`, currentUser mode), launch, require the
+      # process alive and the bootstrapped owned database on disk.
+      - name: Installed-app verification (silent install + launch)
+        shell: pwsh
+        run: |
+          $v = "${{ steps.version.outputs.version }}"
+          $setup = "dist/XMoney-$v-x64-setup.exe"
+          $installer = Start-Process -FilePath $setup -ArgumentList "/S" -Wait -PassThru
+          if ($installer.ExitCode -ne 0) { throw "silent install exit $($installer.ExitCode)" }
+          $app = Join-Path $env:LOCALAPPDATA "Programs\XMoney\XMoney.exe"
+          if (-not (Test-Path $app)) { throw "installed app missing at $app" }
+          $running = Start-Process -FilePath $app -PassThru
+          Start-Sleep -Seconds 12
+          $running.Refresh()
+          if ($running.HasExited) { throw "the app exited within 12 s (code $($running.ExitCode))" }
+          # The desktop bootstrap migrated the owned database on start
+          # (setup.rs pins the same behaviour in its unit tests).
+          $db = Join-Path $env:APPDATA "it.xmoney\xmoney.sqlite"
+          if (-not (Test-Path $db)) { throw "bootstrap did not create $db" }
+          Stop-Process -Id $running.Id -Force
+          "`nInstalled app verified: $app bootstrapped the schema database and stayed alive." |
+            Add-Content $env:GITHUB_STEP_SUMMARY
 
       - uses: actions/upload-artifact@v4
         with:
@@ -97,4 +129,5 @@ jobs:
           path: |
             dist/XMoney-${{ steps.version.outputs.version }}-x64-setup.exe
             dist/SHA256SUMS.txt
+            dist/size.txt
           if-no-files-found: error
