@@ -127,7 +127,7 @@ essentially **no** source data: XMoney must define the model itself
 | PRC-001 | Three distinct functions: current quote; price history; personal position evolution. Quote fields: instrument+listing, observation time, trading date, price+currency, quote kind, provider, adjustment kind, imported_at, quality (figs 20, 48, 49) | `SP` 12 observations (date, price, OHLC, volume, `src`, `fClosing`); `v_PREZZI_TITOLI`; `SEC.dtLastHistQuote`/`fGetHistQuotes`/`fOLQuotes` flags | **Task 012**: `price_observations` (provider `src` verbatim) + `GET /owned/price-observations` (security/from/to filters) + manual entries (`POST`, NULL provider) and the history section of `/investments`; the valuation reads the **current quote** function. **EPIC #3 (T03/T04)**: the **`MarketDataProvider` port shipped** — Milano Finanza quotes + Frankfurter FX (ADR-031), refresh service with TTL cache / per-listing rate limit / dedupe / staleness flag, provider provenance columns on `price_observations` (migration 0011: `observed_at`/`retrieved_at`/`previous_close_minor`/`provider_key`), `GET /owned/quotes/status` + `POST /owned/quotes/history` (backfill) + `GET /owned/quotes/fx`; offline the last quotes stay served **with their dates** | **L3** (provider + provenance + backfill) | OHLC/volume columns not carried (MF daily closes suffice for the valuation and the charts) |
 | VAL-001 | Value at a date: replay events, last-valid-quote fallback, coherent historical FX, no future prices, provenance/quality, deterministic recompute (KB316904) | needs positions + prices + FX; `CRNC_EXCHG` = 11 **fixed pre-euro** rates only | **Task 012**: `PORTFOLIO_SELECT` — last observation ≤ `as_of` (never future), last-valid FX rate ≤ `as_of` (direct divide / reversed multiply), `fx_missing` flag, `complete` flag (missing quote ≠ zero); pinned by `owned_investment_flow` (T05/T06/T10/T11). **EPIC #3 (T02/T06)**: event *replay* shipped — `GET /owned/portfolio/history` rebuilds the grid by replaying the FIFO holdings **at every date** (ADR-032: transaction dates kept whole, observation dates thinned deterministically under a 240-point cap; null = unvaluable, never an invented zero; MAX anchors at the ledger's coverage start) | **L3** (deterministic as-of engine + history) | Post-euro FX history is a source **gap** (T11 best-effort, flagged; the Frankfurter provider now supplies on-demand rates) |
 | PER-001 | Gain vs % gain: unrealised (value − residual cost), realised (net proceeds − cost of sold lots), income, costs, total (KB181754) | `TRN_INV` 2; `SOQ.dQty`; no lot allocations (`LOT` 0) | **Task 012**: unrealised gain = value − cost, cost = Σ(buy) − Σ(sell) allocated **proportionally by quantity** across the security's positions (zero total quantity → null cost; the real `SOQ` is all 0.0). **EPIC #3 (T02/T05)**: the lot model gives the **cost-weighted** basis per holding (`GET /owned/holdings` — residual cost after FIFO partial sales, commissions folded in; cumulative **realised** gains per (security, account); unrealised gain + gain % per position); the `/portfolio` dashboard totals cost-weighted (a sum of bases, never a mean of percentages) | **L3** (unrealised + realised, cost-weighted) | Income/dividend reports aggregate the event ledger; the dedicated report pages stay out of scope |
-| PER-002 | Annualised return: daily IRR, 365-day compounding, explicit handling of no/multiple roots (KB131664); XIRR vs TWR vs simple | flows derivable from investment transactions (thin) | nothing typed — **deferred** (ADR-023: with 2 investment transactions the metric is demonstration-only) | **L–** | XIRR (+TWR) after the lot model; the flows exist (`investment_details`) |
+| PER-002 | Annualised return: daily IRR, 365-day compounding, explicit handling of no/multiple roots (KB131664); XIRR vs TWR vs simple | flows derivable from investment transactions (thin) | nothing typed — **deferred** (ADR-023: with 2 investment transactions the metric is demonstration-only) | **L–** | the lot model now exists (EPIC #3) but XIRR/TWR stay deferred (epic out-of-scope); the flows exist (`investment_details`) |
 
 ## 6. Matrix C — reports (REP-001…008)
 
@@ -271,14 +271,14 @@ finding) added to the catalog's observations.
 | T04 | statement differs by 10 → explicit difference | — | reconciliation session (status column shipped in 007; session later) |
 | T05 | 10 @ 20, quote 24 → value 240, gain 40 | **Task 012**: `owned_investment_flow` — the fixture's 10-share position values at 240 with the allocated cost 10 and gain 230 (the fixture's cost basis); a future-dated quote never appears (`as_of=2026-01-01` → missing) | covered (fixture-exact) |
 | T06 | stale quote on day 2 → last valid + date shown | **Task 012**: the 2020 bond quote stays `stale` at any later `as_of` — value stands, the quote's **date and provider travel with the figure** (the page renders them) | covered |
-| T07 | partial lot sale | — | deferred (lots empty in source, ADR-023) |
+| T07 | partial lot sale | **EPIC #3 (T02)**: the FIFO lot replay models dated lots with partial/full sales, commissions folded into the cost basis — pinned by `partial_sell_consumes_oldest_lot_first` and `full_sell_closes_lot_and_realises_gain_or_loss` (`xmoney-core`); `GET /owned/holdings/{security_id}/lots?as_of=` exposes the lot history | covered (lot-level replay) |
 | T08 | 2:1 split, value/cost preserved | — | deferred (`SEC_SPLIT` empty; the cost CTE keeps Σ(buy)−Σ(sell) invariant) |
-| T09 | reinvested dividend, no double count | the event ledger (`investment_details`) carries the transactions; the cost allocation counts each buy/sell once per security | partial (no lot-level replay) |
+| T09 | reinvested dividend, no double count | the event ledger (`investment_details`) carries the transactions; **EPIC #3 (T02)**: the lot replay counts each buy once per lot — a reinvested dividend buy opens its own lot and its cost enters the basis exactly once (`pinned_example_cost_basis`, `transfer_moves_lot_preserving_cost_and_lineage` pin the replay determinism) | covered (lot-level replay) |
 | T10 | missing quote → incomplete, not zero | **Task 012**: the account-less, quote-less position has `value: null` and the valuation's `complete` flag is `false` (fixture-exact) | covered |
 | T11 | USD buy, EUR report, historic FX | 5 foreign-currency `TRN` rows exist; `CRNC_EXCHG` pre-euro only | best-effort (source gap): the fixture pins the ITL→EUR conversion at the last rate ≤ `as_of` |
 | T12 | deposit without market gain | the portfolio groups positions by account; a cash-only account simply has no group rows — no invented gain | covered (by construction) |
 | I01–I06 | import dedupe/matching/rollback | ETL design (idempotent upserts, `source_id UNIQUE`) | 004 |
-| P01–P10 | quote provider contract | — | deferred: the `MarketDataProvider` port waits for a provider (ADR-023); manual entries + `SP` cover the today-scope |
+| P01–P10 | quote provider contract | **EPIC #3 (T03/T04)**: the `MarketDataProvider` port shipped with Milano Finanza (quotes) + Frankfurter (FX) adapters (ADR-031); the refresh service adds TTL cache, per-listing rate limit, dedupe, staleness flag and offline fallback (last quotes served with their dates) — contract pins in `xmoney-marketdata` (19 tests) and the refresh-service tests; manual entries + `SP` remain the no-network path | covered |
 
 ## 10. Findings & recommendations
 
@@ -335,7 +335,10 @@ finding) added to the catalog's observations.
   subtotals), budgets (Task 011 — owned write path + `/budget` page
   with plan-vs-actual variance), the investments scope (Task 012 —
   owned write path + as-of valuation + `/investments` page with
-  portfolio groups, price history and manual entries).
+  portfolio groups, price history and manual entries), the portfolio
+  dashboard (EPIC #3 — `/portfolio` with the FIFO lot model, provider
+  quotes and the reconstructed history chart; report
+  `docs/reports/issue-3-portfolio.md`).
 - **L2 (API + owned schema, UI generic):** transactions, transfers,
   categories, payees — i.e. the rest of the P0 banking spine on the
   read side; currencies ride along; the securities' extended fields
@@ -345,19 +348,23 @@ finding) added to the catalog's observations.
 - **Reports:** REP-001 (balances UI), REP-002 (annual aggregation) and
   REP-003 (best-effort portfolio total) ship with Task 009; REP-004
   (positions & current value) and REP-005 (price history) ship with
-  Task 012; REP-006…008 (value history series, realised gains,
-  benchmark) wait for the deferred lot/provider scope (ADR-023).
+  Task 012; REP-006 (value history series) and REP-007 (realised
+  gains) ship with EPIC #3; REP-008 (benchmark) remains deferred —
+  the bundled registry carries 22 indices but no benchmark series.
 - **L– (nothing yet):** reconciliation, XIRR/TWR, bills & cash-flow
   (beyond the schedule projection), alerts, export, edition modules.
 
 **Verdict.** Against the reference's P0 priorities (conti correnti,
 movimenti, titoli, quotazioni, valorizzazione storica): both halves
 are covered down to dedicated UI (006–012 shipped — accounts,
-register, categories, reports, schedule, budgets, investments); the
-investment half is bounded by thin source data rather than by missing
-design (lots empty, 4 zero-quantity positions, pre-euro FX). The
+register, categories, reports, schedule, budgets, investments — plus
+EPIC #3's `/portfolio` dashboard, lot replay and history charts);
+the investment half is bounded by thin source data rather than by
+missing design (the source's lots are empty — the owned FIFO replay
+supplies them — 4 zero-quantity positions, pre-euro FX). The
 reference's own acceptance tests (T01–T12, I01–I06, P01–P10) map
-cleanly onto Tasks 004, 007, 010 and 012.
+cleanly onto Tasks 004, 007, 010 and 012, with T07/T09/P01–P10
+closed by EPIC #3 (§9).
 
 ## 12. Related documents
 

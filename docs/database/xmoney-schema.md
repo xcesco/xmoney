@@ -604,7 +604,7 @@ API surface (tag `owned`, EPIC #3 additions):
 | FKs enforced (orphan account/transaction rejected) | same |
 | `source_id` UNIQUE, date `CHECK` (shape), NULL date allowed | same |
 | `budget_items` cascade + row counts via `info()` | same |
-| `GET /api/v1/owned/info` (version 8, all eight migrations recorded) | `xmoney-api/tests/api.rs`, smoke, e2e |
+| `GET /api/v1/owned/info` (version 11, all eleven migrations recorded) | `xmoney-api/tests/api.rs`, smoke, e2e |
 | 0002 rebuild preserves rows; CHECKs survive (`account_kind`, `closed_on` shape) | `xmoney-persistence/src/owned.rs` unit tests |
 | 0005 rebuild preserves rows; `payees.hidden`/`sic_codes` shape | `xmoney-persistence/src/owned.rs` unit tests |
 | Account create/update/close/reopen + computed balances; 400/404 mapping | `xmoney-persistence` + `xmoney-api` tests |
