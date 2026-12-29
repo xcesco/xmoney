@@ -14,13 +14,15 @@ use xmoney_core::domain::{
 };
 use xmoney_core::owned::{
     AccountInput, AnnualReport, BudgetInput, BudgetItemInput, BudgetVariance, CashFlowProjection,
-    CategoryInput, CurrencyInput, OccurrenceInput, OccurrenceQuery, OwnedAccess, OwnedAccount,
-    OwnedBudget, OwnedBudgetItem, OwnedCategory, OwnedCurrency, OwnedInfo,
-    OwnedInvestmentTransaction, OwnedOccurrence, OwnedPayee, OwnedPosition,
-    OwnedPriceObservation, OwnedRecurrence, OwnedSecurity, OwnedTransaction,
+    CategoryInput, CurrencyInput, FxQuote, ListingInput, OccurrenceInput, OccurrenceQuery,
+    OwnedAccess, OwnedAccount, OwnedBudget, OwnedBudgetItem, OwnedCategory, OwnedCurrency,
+    OwnedInfo, OwnedInvestmentTransaction, OwnedOccurrence, OwnedPayee, OwnedPosition,
+    OwnedPriceObservation, OwnedRecurrence, OwnedSecurity, OwnedListing, OwnedTransaction,
     OwnedTransactionPage, OwnedTransactionQuery, PayeeInput, PositionInput, PortfolioQuery,
     PortfolioValuation, PriceObservationInput, PriceObservationQuery, ProjectionQuery,
-    RecurrenceInput, SicMapping, SplitInput, TransactionInput, TransactionSplit, TransactionStatus,
+    QuoteHistoryInput, QuoteHistoryReport, QuoteStatusReport, RecurrenceInput, RefreshReport,
+    SicMapping, SplitInput,
+    TransactionInput, TransactionSplit, TransactionStatus,
 };
 use xmoney_core::EtlReport;
 use xmoney_core::portfolio::{HoldingLot, HoldingsReport};
@@ -31,7 +33,7 @@ use xmoney_core::models::{
 use xmoney_core::Error;
 
 use crate::backup::BackupInfo;
-use crate::errors::ErrorResponse;
+use crate::errors::{ApiError, ErrorResponse};
 use crate::import;
 use crate::import::{ConfirmOutput, ImportPreview, JobView};
 use crate::state::AppState;
@@ -42,6 +44,12 @@ fn api_error(e: Error) -> ErrorResponse {
     ErrorResponse::from_core(e)
 }
 
+/// Converts a transport-neutral application error (issue #7's quote
+/// service answers [`ApiError`] directly) into the HTTP envelope.
+fn api_error_app(e: ApiError) -> ErrorResponse {
+    ErrorResponse::from_api(e)
+}
+
 /// Runs a blocking core call on the blocking pool and unwraps the join.
 async fn blocking<T: Send + 'static, F: FnOnce() -> xmoney_core::Result<T> + Send + 'static>(
     f: F,
@@ -49,6 +57,19 @@ async fn blocking<T: Send + 'static, F: FnOnce() -> xmoney_core::Result<T> + Sen
     tokio::task::spawn_blocking(f)
         .await
         .map_err(|e| Error::Database(format!("blocking task failed: {e}")))?
+}
+
+/// The [`blocking`] variant for calls answering the transport-neutral
+/// [`ApiError`] (issue #7's quote service): the join failure keeps
+/// the `database_error` code of the core variant.
+async fn blocking_app<T: Send + 'static, F: FnOnce() -> std::result::Result<T, ApiError> + Send + 'static>(
+    f: F,
+) -> std::result::Result<T, ApiError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| {
+            ApiError::custom("database_error", format!("blocking task failed: {e}"))
+        })?
 }
 
 /// Query parameters of `GET /database/tables/{table}/records`.
@@ -2330,4 +2351,243 @@ pub async fn owned_import_cancel(
     .map_err(api_error)?;
     tracing::info!(job_id = %view.id, "money import cancelled");
     Ok(Json(view))
+}
+
+// ---------------------------------------------------------------------------
+// Market data (EPIC #3 / issue #7, ADR-031): the provider listings,
+// the quote refresh service (TTL cache + per-listing rate window) and
+// the FX reading. The orchestration is transport-neutral
+// (`xmoney-application::quotes`) — the handlers only wrap it.
+// ---------------------------------------------------------------------------
+
+/// `GET /api/v1/owned/listings` — the provider listings with the
+/// security names resolved, ordered by security name.
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/listings",
+    tag = "owned",
+    responses(
+        (status = 200, description = "Listings ordered by security name", body = Vec<OwnedListing>),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_listings(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<OwnedListing>>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(blocking(move || owned.listings()).await.map_err(api_error)?))
+}
+
+/// `POST /api/v1/owned/listings` — creates a listing (the security
+/// must exist; provider and key validate). Re-creating the same
+/// (security, provider, provider_key) **updates** the mapping — the
+/// unique index routes it, idempotent.
+#[utoipa::path(
+    post,
+    path = "/api/v1/owned/listings",
+    tag = "owned",
+    request_body = ListingInput,
+    responses(
+        (status = 201, description = "The created (or re-routed) listing", body = OwnedListing),
+        (status = 400, description = "Invalid input (blank provider/key, unknown security)", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_listing_create(
+    State(state): State<AppState>,
+    Json(input): Json<ListingInput>,
+) -> Result<(StatusCode, Json<OwnedListing>), ErrorResponse> {
+    let owned = state.owned.clone();
+    let listing = blocking(move || owned.create_listing(&input))
+        .await
+        .map_err(api_error)?;
+    tracing::info!(listing_id = listing.id, "listing created");
+    Ok((StatusCode::CREATED, Json(listing)))
+}
+
+/// `PATCH /api/v1/owned/listings/{id}` — replaces the managed fields
+/// of a listing (security, provider, keys, mic, currency). Moving a
+/// listing onto an identity another listing already holds is 409.
+#[utoipa::path(
+    patch,
+    path = "/api/v1/owned/listings/{id}",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned listing handle")),
+    request_body = ListingInput,
+    responses(
+        (status = 200, description = "The updated listing", body = OwnedListing),
+        (status = 400, description = "Invalid input (unknown security)", body = ErrorResponse),
+        (status = 404, description = "Unknown listing", body = ErrorResponse),
+        (status = 409, description = "Another listing holds the identity", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_listing_update(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<ListingInput>,
+) -> Result<Json<OwnedListing>, ErrorResponse> {
+    let owned = state.owned.clone();
+    let listing = blocking(move || owned.update_listing(id, &input))
+        .await
+        .map_err(api_error)?;
+    tracing::info!(listing_id = listing.id, "listing updated");
+    Ok(Json(listing))
+}
+
+/// `DELETE /api/v1/owned/listings/{id}` — removes the listing; the
+/// recorded observations stay (they are history, refreshed rows
+/// included).
+#[utoipa::path(
+    delete,
+    path = "/api/v1/owned/listings/{id}",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned listing handle")),
+    responses(
+        (status = 204, description = "The listing was removed"),
+        (status = 404, description = "Unknown listing", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_listing_remove(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ErrorResponse> {
+    let owned = state.owned.clone();
+    blocking(move || owned.delete_listing(id)).await.map_err(api_error)?;
+    tracing::info!(listing_id = id, "listing removed");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Query parameters of `POST /owned/quotes/refresh`.
+#[derive(Deserialize, IntoParams)]
+pub struct RefreshParams {
+    /// Restrict the refresh to one security (owned handle); omitted
+    /// refreshes every listing.
+    pub security: Option<i64>,
+}
+
+/// `POST /api/v1/owned/quotes/refresh` — runs the refresh contract
+/// over every listing (or one security's): in-flight dedupe → TTL
+/// cache → per-listing rate window → provider call → recorded quote.
+/// Without a wired provider every outcome is `unconfigured` carrying
+/// the last quote; a provider failure carries the last valid quote
+/// (`stale`) or nothing (`failed`).
+#[utoipa::path(
+    post,
+    path = "/api/v1/owned/quotes/refresh",
+    tag = "owned",
+    params(RefreshParams),
+    responses(
+        (status = 200, description = "One outcome per listing, in listing order", body = RefreshReport),
+        (status = 400, description = "Invalid input (malformed security filter)", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn refresh_quotes(
+    State(state): State<AppState>,
+    Query(params): Query<RefreshParams>,
+) -> Result<Json<RefreshReport>, ErrorResponse> {
+    let quotes = state.quotes.clone();
+    Ok(Json(
+        blocking_app(move || quotes.refresh(params.security))
+            .await
+            .map_err(api_error_app)?,
+    ))
+}
+
+/// `GET /api/v1/owned/quotes/status` — the freshness report: the
+/// provider summary, one row per security with a listing or an
+/// observation (latest quote, listing identity, `stale` against the
+/// configured window) and the last refresh report. This is what the
+/// dashboard reads offline — every quote carries its date/validity.
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/quotes/status",
+    tag = "owned",
+    responses(
+        (status = 200, description = "The quote freshness report", body = QuoteStatusReport),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn quote_status(
+    State(state): State<AppState>,
+) -> Result<Json<QuoteStatusReport>, ErrorResponse> {
+    let quotes = state.quotes.clone();
+    Ok(Json(
+        blocking_app(move || quotes.status())
+            .await
+            .map_err(api_error_app)?,
+    ))
+}
+
+/// `POST /api/v1/owned/quotes/history` — backfills the provider
+/// history: the listing of `security_id` resolves (the first by id),
+/// the provider serves the optional inclusive ISO range and every
+/// CLOSE is recorded through the refresh route. An unknown security
+/// is 404; an unwired provider is 409 (`source_missing`).
+#[utoipa::path(
+    post,
+    path = "/api/v1/owned/quotes/history",
+    tag = "owned",
+    request_body = QuoteHistoryInput,
+    responses(
+        (status = 200, description = "The backfill report (recorded count and covered range)", body = QuoteHistoryReport),
+        (status = 400, description = "Invalid input (malformed/reversed range)", body = ErrorResponse),
+        (status = 404, description = "Unknown security or no listing for it", body = ErrorResponse),
+        (status = 409, description = "No provider configured", body = ErrorResponse),
+        (status = 422, description = "The provider does not implement history", body = ErrorResponse),
+        (status = 502, description = "The provider answered unusably", body = ErrorResponse),
+    )
+)]
+pub async fn refresh_quote_history(
+    State(state): State<AppState>,
+    Json(input): Json<QuoteHistoryInput>,
+) -> Result<Json<QuoteHistoryReport>, ErrorResponse> {
+    let quotes = state.quotes.clone();
+    Ok(Json(
+        blocking_app(move || quotes.backfill_history(&input))
+            .await
+            .map_err(api_error_app)?,
+    ))
+}
+
+/// Query parameters of `GET /owned/quotes/fx`.
+#[derive(Deserialize, IntoParams)]
+pub struct FxParams {
+    /// Source currency code (ISO 4217).
+    pub from: String,
+    /// Target currency code (ISO 4217).
+    pub to: String,
+    /// Optional rate date, ISO `YYYY-MM-DD`.
+    pub on: Option<String>,
+}
+
+/// `GET /api/v1/owned/quotes/fx?from=&to=&on=` — one FX rate through
+/// the FX provider (Frankfurter in production). No provider wired, or
+/// a pair the provider does not know → `rate: null` (never an error):
+/// the offline reading degrades the same way everywhere.
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/quotes/fx",
+    tag = "owned",
+    params(FxParams),
+    responses(
+        (status = 200, description = "The FX rate (null when unknown/offline)", body = FxQuote),
+        (status = 400, description = "Invalid input (blank code, malformed date)", body = ErrorResponse),
+        (status = 502, description = "The provider answered unusably", body = ErrorResponse),
+    )
+)]
+pub async fn quote_fx(
+    State(state): State<AppState>,
+    Query(params): Query<FxParams>,
+) -> Result<Json<FxQuote>, ErrorResponse> {
+    let quotes = state.quotes.clone();
+    Ok(Json(
+        blocking_app(move || {
+            quotes.fx_rate(&params.from, &params.to, params.on.as_deref())
+        })
+        .await
+        .map_err(api_error_app)?,
+    ))
 }

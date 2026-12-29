@@ -19,3 +19,8 @@ hex = "0.4"
 # The import preview queries the freshly built per-job source database
 # directly (rusqlite is feature-unified with xmoney-persistence's copy).
 rusqlite = { version = "0.44", features = ["bundled"] }
+
+[dev-dependencies]
+# The refresh-service tests drive the deterministic fake provider
+# (the port itself lives in xmoney-core; no adapter needed).
+xmoney-marketdata = { workspace = true }

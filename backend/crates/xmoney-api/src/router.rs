@@ -196,6 +196,20 @@ pub fn build_router(state: AppState) -> Router {
             "/owned/holdings/{security_id}/lots",
             get(handlers::owned_holdings_lots),
         )
+        // Market data (EPIC #3 / issue #7, ADR-031): the provider
+        // listings CRUD and the quote refresh service (refresh,
+        // freshness status, history backfill, FX).
+        .route("/owned/listings", get(handlers::owned_listings))
+        .route("/owned/listings", post(handlers::owned_listing_create))
+        .route(
+            "/owned/listings/{id}",
+            patch(handlers::owned_listing_update),
+        )
+        .route("/owned/listings/{id}", delete(handlers::owned_listing_remove))
+        .route("/owned/quotes/refresh", post(handlers::refresh_quotes))
+        .route("/owned/quotes/status", get(handlers::quote_status))
+        .route("/owned/quotes/history", post(handlers::refresh_quote_history))
+        .route("/owned/quotes/fx", get(handlers::quote_fx))
         // Backup & restore (Task 014): timestamped snapshots of the
         // owned database in the backup directory, with retention.
         .route("/owned/backups", get(handlers::owned_backups))

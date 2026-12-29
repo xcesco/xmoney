@@ -850,6 +850,18 @@ export interface OwnedPriceObservation {
   price: number;
   /** `SP.src` provider id, when carried. */
   source: number | null;
+  /** Market timestamp of a provider quote (RFC 3339); `null` on
+   * ETL/manual rows (issue #7). */
+  observed_at: string | null;
+  /** Retrieval timestamp of a provider quote (RFC 3339); `null` on
+   * ETL/manual rows (issue #7). */
+  retrieved_at: string | null;
+  /** Previous close carried by the provider quote (currency units);
+   * `null` on ETL/manual rows (issue #7). */
+  previous_close: number | null;
+  /** The provider name when the row came from a refresh upsert
+   * (issue #7); `null` on ETL/manual rows. */
+  provider_key: string | null;
 }
 
 /** The managed fields of a manual price entry. */
@@ -1051,6 +1063,196 @@ export interface HoldingsReport {
   positions: HoldingPosition[];
   consolidated: ConsolidatedHolding[];
   totals: PortfolioTotals;
+}
+
+// -- Market data (EPIC #3 / issue #7 — ADR-031) --------------------------------
+//
+// These mirror the Rust schemas in `xmoney-core/src/owned.rs` (the
+// market-data block) by hand. Amounts are currency units (the Rust
+// `Amount` serialises as a number); timestamps are RFC 3339 UTC.
+
+/** One provider listing of a security: the (security, provider,
+ * provider_key) mapping the refresh service resolves before calling
+ * the port. Mirrors the Rust `OwnedListing`. */
+export interface OwnedListing {
+  /** Owned-database handle. */
+  id: number;
+  /** Security handle (owned `securities.id`). */
+  security_id: number;
+  /** Security name (denormalised for the UI). */
+  security_name: string;
+  /** Security symbol, when set. */
+  symbol: string | null;
+  /** Provider id (`milano-finanza`, …). */
+  provider: string;
+  /** Provider instrument key (e.g. the MF `codiceStrumento`). */
+  provider_key: string;
+  /** Secondary provider key (e.g. the MF `stockCodeRT`). */
+  provider_key2: string | null;
+  /** Market identifier centre (Borsa Italiana `MI`, …). */
+  mic: string | null;
+  /** ISO 4217 quotation currency, when the provider carries none. */
+  currency_iso: string | null;
+  /** User-created mapping (every API write sets it `true`). */
+  manual: boolean;
+  /** RFC 3339 UTC timestamp of the last create/update. */
+  updated_at: string;
+}
+
+/** The input of a listing create/update. Mirrors the Rust
+ * `ListingInput`; the API writes always carry `manual: true`. */
+export interface ListingInput {
+  /** Security handle (owned `securities.id`). */
+  security_id: number;
+  /** Provider id (non-empty). */
+  provider: string;
+  /** Provider instrument key (non-empty). */
+  provider_key: string;
+  /** Secondary provider key. */
+  provider_key2?: string | null;
+  /** Market identifier centre. */
+  mic?: string | null;
+  /** ISO 4217 quotation currency. */
+  currency_iso?: string | null;
+  /** Marks a user-created mapping. */
+  manual?: boolean;
+}
+
+/** Per-security quote freshness: the latest valid observation and
+ * its listing identity. `stale` is service-computed. Mirrors the
+ * Rust `OwnedQuoteStatus`. */
+export interface OwnedQuoteStatus {
+  /** Security handle (owned `securities.id`). */
+  security_id: number;
+  /** Security name. */
+  security_name: string;
+  /** Security symbol, when set. */
+  symbol: string | null;
+  /** The listing provider, when a listing exists. */
+  provider: string | null;
+  /** The listing provider key, when a listing exists. */
+  provider_key: string | null;
+  /** Date of the latest valid observation. */
+  last_date: string | null;
+  /** Latest valid price (currency units). */
+  last_price: number | null;
+  /** Previous close of the latest quote, when carried. */
+  previous_close: number | null;
+  /** Market timestamp of the latest quote, when known. */
+  observed_at: string | null;
+  /** Retrieval timestamp of the latest quote, when known. */
+  retrieved_at: string | null;
+  /** True once `retrieved_at` is older than the configured stale
+   * window (or there is no quote at all). */
+  stale: boolean;
+}
+
+/** Which provider the service is configured with: `configured:
+ * false` with the last quotes and their dates is the documented
+ * offline behaviour, never an error. Mirrors the Rust
+ * `ProviderSummary`. */
+export interface ProviderSummary {
+  /** False when no provider is wired (fresh/offline installs). */
+  configured: boolean;
+  /** The provider id when configured. */
+  name: string | null;
+  /** TTL of the in-process quote cache, seconds. */
+  ttl_secs: number;
+  /** Minimum spacing between provider calls, seconds. */
+  rate_limit_secs: number;
+  /** A quote older than this is flagged stale, seconds. */
+  stale_after_secs: number;
+}
+
+/** The outcome of one listing in a refresh run: `refreshed` —
+ * fetched and recorded; `cached` — served from the TTL cache;
+ * `deduped` — another in-flight run serves this listing;
+ * `rate_limited` — the call window is not elapsed (the last valid
+ * quote is carried); `stale` — the provider failed and the last
+ * valid quote is carried (with `error`); `failed` — nothing to
+ * carry; `unconfigured` — no provider is wired. Mirrors the Rust
+ * `QuoteRefreshOutcome`. */
+export interface QuoteRefreshOutcome {
+  /** Security handle. */
+  security_id: number;
+  /** Security name. */
+  security_name: string;
+  /** The listing provider. */
+  provider: string;
+  /** The listing provider key. */
+  provider_key: string;
+  /** The outcome kind (see above). */
+  kind: string;
+  /** The carried quote price (currency units), when one exists. */
+  price: number | null;
+  /** Its market timestamp, when known. */
+  observed_at: string | null;
+  /** Its retrieval timestamp, when known. */
+  retrieved_at: string | null;
+  /** The `MarketDataError` code when the provider failed. */
+  error: string | null;
+}
+
+/** The refresh report: every listing considered, in listing order,
+ * with its outcome. Mirrors the Rust `RefreshReport`. */
+export interface RefreshReport {
+  /** RFC 3339 UTC timestamp of the run. */
+  at: string;
+  /** One outcome per listing. */
+  outcomes: QuoteRefreshOutcome[];
+}
+
+/** The freshness report: one row per security with a listing or an
+ * observation, the provider summary and the last refresh report —
+ * what the dashboard reads offline. Mirrors the Rust
+ * `QuoteStatusReport`. */
+export interface QuoteStatusReport {
+  /** The provider configuration. */
+  provider: ProviderSummary;
+  /** One row per security, ordered by security name. */
+  quotes: OwnedQuoteStatus[];
+  /** The last refresh report, when one ran in this process. */
+  last_refresh: RefreshReport | null;
+}
+
+/** The input of a provider history backfill: the security plus the
+ * optional inclusive ISO range. Mirrors the Rust `QuoteHistoryInput`. */
+export interface QuoteHistoryInput {
+  /** Security handle (owned `securities.id`). */
+  security_id: number;
+  /** Inclusive start date. */
+  from?: string | null;
+  /** Inclusive end date. */
+  to?: string | null;
+}
+
+/** The backfill report: how many closes were recorded and the
+ * covered date range. Mirrors the Rust `QuoteHistoryReport`. */
+export interface QuoteHistoryReport {
+  /** Security handle. */
+  security_id: number;
+  /** Number of recorded observations (one close per date). */
+  recorded: number;
+  /** Earliest date recorded by this run. */
+  first: string | null;
+  /** Latest date recorded by this run. */
+  last: string | null;
+}
+
+/** One FX rate: `None` = the provider does not know the pair (not
+ * an error). Mirrors the Rust `FxQuote`. */
+export interface FxQuote {
+  /** Source currency (ISO 4217). */
+  from: string;
+  /** Target currency (ISO 4217). */
+  to: string;
+  /** The requested date, when dated. */
+  on: string | null;
+  /** The rate (1 unit `from` = `rate` units `to`); `null` = unknown
+   * pair. */
+  rate: number | null;
+  /** The provider id when wired. */
+  provider: string | null;
 }
 
 /** One owned-database backup (Task 014 — ADR-025): a timestamped

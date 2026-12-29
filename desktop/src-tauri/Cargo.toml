@@ -27,6 +27,12 @@ xmoney-core = { path = "../../backend/crates/xmoney-core" }
 xmoney-import = { path = "../../backend/crates/xmoney-import" }
 xmoney-persistence = { path = "../../backend/crates/xmoney-persistence" }
 xmoney-application = { path = "../../backend/crates/xmoney-application" }
+# Issue #7 / ADR-031: the same provider adapters the web edition wires
+# at boot (the port lives in xmoney-core).
+xmoney-marketdata = { path = "../../backend/crates/xmoney-marketdata", features = [
+    "milano-finanza",
+    "frankfurter",
+] }
 
 [build-dependencies]
 tauri-build = "2"

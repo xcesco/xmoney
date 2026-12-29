@@ -29,6 +29,13 @@ impl ErrorResponse {
         }
     }
 
+    /// Maps a transport-neutral application error (issue #7's
+    /// quote service answers [`ApiError`] directly) onto the
+    /// envelope — the same code/message pair both editions serve.
+    pub fn from_api(e: ApiError) -> Self {
+        Self { error: e }
+    }
+
     /// Builds an auth error (Task 013) with the given code.
     pub fn auth(code: &'static str, message: impl Into<String>) -> Self {
         Self {
@@ -67,6 +74,15 @@ impl ErrorResponse {
             // (504; the job's staging stays retryable).
             "upload_too_large" => StatusCode::PAYLOAD_TOO_LARGE,
             "import_timeout" => StatusCode::GATEWAY_TIMEOUT,
+            // Issue #7 / ADR-031: the provider verdicts — an unknown
+            // instrument (404), the provider's rate limit (429), a
+            // timeout (504), an unusable answer (502) and a capability
+            // the provider does not implement (422).
+            "market_data_not_found" => StatusCode::NOT_FOUND,
+            "market_data_rate_limited" => StatusCode::TOO_MANY_REQUESTS,
+            "market_data_timeout" => StatusCode::GATEWAY_TIMEOUT,
+            "market_data_unavailable" | "market_data_bad_response" => StatusCode::BAD_GATEWAY,
+            "market_data_unsupported" => StatusCode::UNPROCESSABLE_ENTITY,
             // `helper_failed` (and anything unmapped) stays 500: an
             // infrastructure failure, not a client error.
             _ => StatusCode::INTERNAL_SERVER_ERROR,

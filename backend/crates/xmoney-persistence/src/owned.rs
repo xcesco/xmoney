@@ -23,18 +23,20 @@ use rusqlite::types::Value as SqlValue;
 use rusqlite::{params, params_from_iter, Connection, OpenFlags};
 use xmoney_core::owned::{
     AccountInput, AccountKind, add_months, AnnualReport, BudgetInput, BudgetItemInput,
-    BudgetVariance, BudgetVarianceItem, CashFlowProjection, CategoryInput, OccurrenceInput,
-    OccurrenceQuery, OccurrenceStatus, OwnedAccess, OwnedAccount, OwnedBudget, OwnedBudgetItem,
-    OwnedCategory, OwnedCurrency, OwnedInfo, OwnedInvestmentTransaction, OwnedMigrationInfo,
-    OwnedOccurrence, OwnedPayee, OwnedPosition, OwnedPriceObservation, OwnedRecurrence,
-    OwnedSecurity, OwnedTableInfo, OwnedTransaction, OwnedTransactionPage, ImportLineage,
-    OwnedTransactionQuery, OwnedTransferLink, PayeeInput, PortfolioGroup, PortfolioItem,
-    PortfolioQuery, PortfolioValuation, PositionInput, PriceObservationInput,
-    PriceObservationQuery, QuoteStatus, ProjectionItem, ProjectionQuery, RecurrenceFrequency,
-    RecurrenceInput, SecurityQuote, SicMapping, SplitInput, STALE_QUOTE_DAYS, CurrencyInput,
-    TransactionInput, TransactionSplit, TransactionStatus,
+    BudgetVariance, BudgetVarianceItem, CashFlowProjection, CategoryInput, ListingInput,
+    OccurrenceInput, OccurrenceQuery, OccurrenceStatus, OwnedAccess, OwnedAccount, OwnedBudget,
+    OwnedBudgetItem, OwnedCategory, OwnedCurrency, OwnedInfo, OwnedInvestmentTransaction,
+    OwnedMigrationInfo, OwnedOccurrence, OwnedPayee, OwnedPosition, OwnedPriceObservation,
+    OwnedQuoteStatus, OwnedListing, OwnedRecurrence, OwnedSecurity, OwnedTableInfo,
+    OwnedTransaction, OwnedTransactionPage, ImportLineage, OwnedTransactionQuery,
+    OwnedTransferLink, PayeeInput, PortfolioGroup, PortfolioItem, PortfolioQuery,
+    PortfolioValuation, PositionInput, PriceObservationInput, PriceObservationQuery, QuoteStatus,
+    ProjectionItem, ProjectionQuery, RecordedQuote, RecurrenceFrequency, RecurrenceInput,
+    SecurityQuote, SicMapping, SplitInput, STALE_QUOTE_DAYS, CurrencyInput, TransactionInput,
+    TransactionSplit, TransactionStatus,
 };
 use xmoney_core::domain::Amount;
+use xmoney_core::market_data::{now_rfc3339, HistoryPoint};
 use xmoney_core::portfolio::{
     ConsolidatedHolding, HoldingLot, HoldingPosition, HoldingsReport, LotEvent, LotTxn,
     PortfolioTotals, QTY_EPS, replay_lots,
@@ -156,6 +158,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 10,
         name: "0010_import_lineage",
         sql: include_str!("migrations/0010_import_lineage.sql"),
+    },
+    Migration {
+        version: 11,
+        name: "0011_market_data",
+        sql: include_str!("migrations/0011_market_data.sql"),
     },
 ];
 
@@ -1937,6 +1944,317 @@ impl OwnedAccess for OwnedDatabase {
         }
         Ok(lots)
     }
+
+    // -- Market data (EPIC #3 / issue #7, ADR-031) --------------------------
+
+    fn listings(&self) -> Result<Vec<OwnedListing>> {
+        let conn = self.connect()?;
+        let sql = format!("{LISTINGS_SELECT}{LISTINGS_ORDER}");
+        let mut stmt = conn.prepare(&sql).map_err(map_err)?;
+        let rows = stmt.query_map([], listing_from_row).map_err(map_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(map_err)?);
+        }
+        Ok(out)
+    }
+
+    fn create_listing(&self, input: &ListingInput) -> Result<OwnedListing> {
+        let conn = self.connect()?;
+        input.validate()?;
+        require_ref(&conn, "securities", input.security_id, "security")?;
+        // Re-creating the same (security, provider, provider_key)
+        // updates the mapping — the unique index is the idempotency
+        // key (the ETL upsert idiom).
+        conn.execute(
+            "INSERT INTO security_listings \
+               (id, security_id, provider, provider_key, provider_key2, mic, \
+                currency_iso, manual, updated_at) \
+             VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM security_listings), \
+                     ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+             ON CONFLICT(security_id, provider, provider_key) DO UPDATE SET \
+               provider_key2 = excluded.provider_key2, \
+               mic = excluded.mic, currency_iso = excluded.currency_iso, \
+               manual = excluded.manual, updated_at = excluded.updated_at",
+            params![
+                input.security_id,
+                input.provider.trim(),
+                input.provider_key.trim(),
+                input.provider_key2,
+                input.mic,
+                input.currency_iso,
+                i64::from(input.manual),
+                now_rfc3339(),
+            ],
+        )
+        .map_err(map_err)?;
+        let id: i64 = conn
+            .query_row(
+                "SELECT id FROM security_listings \
+                 WHERE security_id = ?1 AND provider = ?2 AND provider_key = ?3",
+                params![
+                    input.security_id,
+                    input.provider.trim(),
+                    input.provider_key.trim()
+                ],
+                |r| r.get(0),
+            )
+            .map_err(map_err)?;
+        fetch_listing(&conn, id)
+    }
+
+    fn update_listing(&self, id: i64, input: &ListingInput) -> Result<OwnedListing> {
+        let conn = self.connect()?;
+        input.validate()?;
+        require_listing(&conn, id)?;
+        require_ref(&conn, "securities", input.security_id, "security")?;
+        // Moving a listing's identity can collide with another
+        // listing of the same security: surface the unique index as
+        // a conflict (409) instead of a bare database error.
+        let clash: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM security_listings \
+                 WHERE id <> ?1 AND security_id = ?2 AND provider = ?3 \
+                   AND provider_key = ?4",
+                params![
+                    id,
+                    input.security_id,
+                    input.provider.trim(),
+                    input.provider_key.trim()
+                ],
+                |r| r.get(0),
+            )
+            .map_err(map_err)?;
+        if clash > 0 {
+            return Err(Error::Conflict(format!(
+                "a listing for security {} on provider '{}' already exists",
+                input.security_id,
+                input.provider.trim()
+            )));
+        }
+        conn.execute(
+            "UPDATE security_listings SET security_id = ?1, provider = ?2, \
+               provider_key = ?3, provider_key2 = ?4, mic = ?5, \
+               currency_iso = ?6, manual = ?7, updated_at = ?8 \
+             WHERE id = ?9",
+            params![
+                input.security_id,
+                input.provider.trim(),
+                input.provider_key.trim(),
+                input.provider_key2,
+                input.mic,
+                input.currency_iso,
+                i64::from(input.manual),
+                now_rfc3339(),
+                id,
+            ],
+        )
+        .map_err(map_err)?;
+        fetch_listing(&conn, id)
+    }
+
+    fn delete_listing(&self, id: i64) -> Result<()> {
+        let conn = self.connect()?;
+        require_listing(&conn, id)?;
+        conn.execute("DELETE FROM security_listings WHERE id = ?", params![id])
+            .map_err(map_err)?;
+        Ok(())
+    }
+
+    fn record_quote(&self, quote: &RecordedQuote) -> Result<OwnedPriceObservation> {
+        let conn = self.connect()?;
+        validate_recorded(quote)?;
+        require_ref(&conn, "securities", quote.security_id, "security")?;
+        let id = upsert_quote(&conn, quote)?;
+        fetch_observation(&conn, id)
+    }
+
+    fn record_history(
+        &self,
+        security_id: i64,
+        provider: &str,
+        points: &[HistoryPoint],
+    ) -> Result<usize> {
+        let conn = self.connect()?;
+        require_ref(&conn, "securities", security_id, "security")?;
+        if provider.trim().is_empty() {
+            return Err(Error::InvalidParameter("'provider' is required".into()));
+        }
+        let retrieved_at = now_rfc3339();
+        let mut n = 0;
+        for point in points {
+            // One price per date: the CLOSE stands as the
+            // observation (the OHLC/volume detail is chart data the
+            // port already returns — the table is the quote store).
+            let quote = RecordedQuote {
+                security_id,
+                provider: provider.trim().to_string(),
+                date: point.date.clone(),
+                price: point.close,
+                previous_close: None,
+                observed_at: None,
+                retrieved_at: Some(retrieved_at.clone()),
+            };
+            validate_recorded(&quote)?;
+            upsert_quote(&conn, &quote)?;
+            n += 1;
+        }
+        Ok(n)
+    }
+
+    fn quote_status(&self, security: Option<i64>) -> Result<Vec<OwnedQuoteStatus>> {
+        let conn = self.connect()?;
+        let mut stmt = conn.prepare(QUOTE_STATUS_SELECT).map_err(map_err)?;
+        let rows = stmt
+            .query_map(params![security, security], quote_status_from_row)
+            .map_err(map_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(map_err)?);
+        }
+        Ok(out)
+    }
+}
+
+/// The listings read model (issue #7): the security name/symbol
+/// resolved (never invented), ordered by security then provider.
+const LISTINGS_SELECT: &str = "SELECT sl.id, sl.security_id, sec.name, sec.symbol, \
+       sl.provider, sl.provider_key, sl.provider_key2, sl.mic, \
+       sl.currency_iso, sl.manual, sl.updated_at \
+  FROM security_listings sl \
+  JOIN securities sec ON sec.id = sl.security_id";
+
+/// The listings order (the trait contract): security name then
+/// provider. Appended here, never inside the constant — the
+/// `fetch_listing` wrapper re-uses the constant as a sub-select
+/// (the `PRICE_OBSERVATIONS_SELECT` idiom).
+const LISTINGS_ORDER: &str = " ORDER BY sec.name, sl.provider, sl.provider_key";
+
+fn listing_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OwnedListing> {
+    Ok(OwnedListing {
+        id: row.get(0)?,
+        security_id: row.get(1)?,
+        security_name: row.get(2)?,
+        symbol: row.get(3)?,
+        provider: row.get(4)?,
+        provider_key: row.get(5)?,
+        provider_key2: row.get(6)?,
+        mic: row.get(7)?,
+        currency_iso: row.get(8)?,
+        manual: row.get::<_, i64>(9)? != 0,
+        updated_at: row.get(10)?,
+    })
+}
+
+fn fetch_listing(conn: &Connection, id: i64) -> Result<OwnedListing> {
+    // The sub-select's columns lose the `sl.`/`sec.` prefixes —
+    // filter on the bare `id` (it appears exactly once).
+    let sql = format!("SELECT * FROM ({LISTINGS_SELECT}) WHERE id = ?");
+    conn.query_row(&sql, params![id], listing_from_row)
+        .map_err(map_err)
+}
+
+fn require_listing(conn: &Connection, id: i64) -> Result<()> {
+    let exists: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM security_listings WHERE id = ?",
+            params![id],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
+    if exists == 0 {
+        return Err(Error::NotFound(format!("listing {id}")));
+    }
+    Ok(())
+}
+
+/// Validates a [`RecordedQuote`] the same way
+/// [`PriceObservationInput::validate`] does (the 0008/0011 CHECKs
+/// are the storage-level pins).
+fn validate_recorded(quote: &RecordedQuote) -> Result<()> {
+    normalise_date(Some(quote.date.clone()), "date")?
+        .ok_or_else(|| Error::InvalidParameter("'date' is required".into()))?;
+    if quote.price.minor_units() < 0 {
+        return Err(Error::InvalidParameter("'price' must be >= 0".into()));
+    }
+    if quote.provider.trim().is_empty() {
+        return Err(Error::InvalidParameter("'provider' is required".into()));
+    }
+    Ok(())
+}
+
+/// The refresh upsert (issue #7): routed through the partial unique
+/// index `(security_id, date, provider_key) WHERE provider_key IS
+/// NOT NULL` — ETL rows (`provider_key NULL`, `source_id NOT NULL`)
+/// and manual entries never collide with it. Returns the row id.
+fn upsert_quote(conn: &Connection, quote: &RecordedQuote) -> Result<i64> {
+    conn.execute(
+        "INSERT INTO price_observations \
+           (id, source_id, security_id, date, price_minor, source, \
+            observed_at, retrieved_at, previous_close_minor, provider_key) \
+         VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM price_observations), \
+                 NULL, ?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7) \
+         ON CONFLICT(security_id, date, provider_key) \
+         WHERE provider_key IS NOT NULL DO UPDATE SET \
+           price_minor = excluded.price_minor, \
+           previous_close_minor = excluded.previous_close_minor, \
+           observed_at = excluded.observed_at, \
+           retrieved_at = excluded.retrieved_at",
+        params![
+            quote.security_id,
+            quote.date,
+            quote.price.minor_units(),
+            quote.observed_at,
+            quote.retrieved_at,
+            quote.previous_close.map(|a| a.minor_units()),
+            quote.provider.trim(),
+        ],
+    )
+    .map_err(map_err)?;
+    conn.query_row(
+        "SELECT id FROM price_observations \
+         WHERE security_id = ?1 AND date = ?2 AND provider_key = ?3",
+        params![quote.security_id, quote.date, quote.provider.trim()],
+        |r| r.get(0),
+    )
+    .map_err(map_err)
+}
+
+/// The per-security quote freshness read (issue #7): the latest
+/// valid observation per security that has a listing **or** an
+/// observation, with the first listing's identity. `stale` is left
+/// `false` — the service computes it against the configured window.
+const QUOTE_STATUS_SELECT: &str = "SELECT sec.id, sec.name, sec.symbol, \
+       (SELECT sl.provider FROM security_listings sl \
+         WHERE sl.security_id = sec.id ORDER BY sl.id LIMIT 1), \
+       (SELECT sl.provider_key FROM security_listings sl \
+         WHERE sl.security_id = sec.id ORDER BY sl.id LIMIT 1), \
+       po.date, po.price_minor, po.previous_close_minor, \
+       po.observed_at, po.retrieved_at \
+  FROM securities sec \
+  LEFT JOIN price_observations po ON po.id = ( \
+           SELECT po2.id FROM price_observations po2 \
+            WHERE po2.security_id = sec.id \
+            ORDER BY po2.date DESC, po2.id DESC LIMIT 1) \
+ WHERE sec.id IN (SELECT security_id FROM security_listings \
+                  UNION SELECT security_id FROM price_observations) \
+   AND (? IS NULL OR sec.id = ?) \
+ ORDER BY sec.name, sec.id";
+
+fn quote_status_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OwnedQuoteStatus> {
+    Ok(OwnedQuoteStatus {
+        security_id: row.get(0)?,
+        security_name: row.get(1)?,
+        symbol: row.get(2)?,
+        provider: row.get(3)?,
+        provider_key: row.get(4)?,
+        last_date: row.get(5)?,
+        last_price: row.get::<_, Option<i64>>(6)?.map(Amount),
+        previous_close: row.get::<_, Option<i64>>(7)?.map(Amount),
+        observed_at: row.get(8)?,
+        retrieved_at: row.get(9)?,
+        stale: false,
+    })
 }
 
 /// The budget-items read model: the category name resolved (never
@@ -2310,7 +2628,8 @@ fn build_portfolio_item(r: &PortfolioRow, fx: &BTreeMap<(i64, i64), f64>) -> Por
 /// The price-observations read model: the security name/symbol
 /// resolved (never invented).
 const PRICE_OBSERVATIONS_SELECT: &str = "SELECT po.id, po.source_id, po.security_id, \
-       sec.name, sec.symbol, po.date, po.price_minor, po.source \
+       sec.name, sec.symbol, po.date, po.price_minor, po.source, \
+       po.observed_at, po.retrieved_at, po.previous_close_minor, po.provider_key \
   FROM price_observations po \
   JOIN securities sec ON sec.id = po.security_id";
 
@@ -2324,6 +2643,10 @@ fn observation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OwnedPriceO
         date: row.get(5)?,
         price: Amount(row.get(6)?),
         source: row.get(7)?,
+        observed_at: row.get(8)?,
+        retrieved_at: row.get(9)?,
+        previous_close: row.get::<_, Option<i64>>(10)?.map(Amount),
+        provider_key: row.get(11)?,
     })
 }
 
@@ -3628,8 +3951,8 @@ mod tests {
         assert!(path.exists(), "database file must be created");
         assert_eq!(owned.path(), path);
         let info = owned.info().expect("info");
-        assert_eq!(info.schema_version, 10);
-        assert_eq!(info.migrations.len(), 10);
+        assert_eq!(info.schema_version, 11);
+        assert_eq!(info.migrations.len(), 11);
         assert_eq!(info.migrations[0].name, "0001_init");
         assert_eq!(info.migrations[1].name, "0002_accounts_write");
         assert_eq!(info.migrations[2].name, "0003_transaction_status");
@@ -3640,6 +3963,7 @@ mod tests {
         assert_eq!(info.migrations[7].name, "0008_investments");
         assert_eq!(info.migrations[8].name, "0009_currencies_write");
         assert_eq!(info.migrations[9].name, "0010_import_lineage");
+        assert_eq!(info.migrations[10].name, "0011_market_data");
         let names: Vec<&str> = info.tables.iter().map(|t| t.name.as_str()).collect();
         for expected in [
             "accounts",
@@ -3656,6 +3980,7 @@ mod tests {
             "recurrence_occurrences",
             "recurrences",
             "securities",
+            "security_listings",
             "sic_codes",
             "schema_migrations",
             "transaction_splits",
@@ -3675,8 +4000,8 @@ mod tests {
         drop(first);
         let second = OwnedDatabase::open(&path).expect("second open");
         let info = second.info().expect("info");
-        assert_eq!(info.schema_version, 10);
-        assert_eq!(info.migrations.len(), 10, "migrations must not re-apply");
+        assert_eq!(info.schema_version, 11);
+        assert_eq!(info.migrations.len(), 11, "migrations must not re-apply");
         assert_eq!(info.migrations[0].applied_at, applied);
         cleanup(&path);
     }
@@ -3903,7 +4228,7 @@ mod tests {
         assert_eq!(count("transactions"), 2);
         assert_eq!(count("transfers"), 1);
         assert_eq!(count("transaction_splits"), 0);
-        assert_eq!(count("schema_migrations"), 10);
+        assert_eq!(count("schema_migrations"), 11);
         cleanup(&path);
     }
 
@@ -4351,7 +4676,7 @@ mod tests {
         // fail on the FK, and the row (with its balance) must survive.
         let owned = OwnedDatabase::open(&path).expect("0002 over populated v1");
         let info = owned.info().expect("info");
-        assert_eq!(info.schema_version, 10, "0002…0010 all apply");
+        assert_eq!(info.schema_version, 11, "0002…0011 all apply");
         let accounts = owned.accounts().expect("accounts");
         assert_eq!(accounts.len(), 1);
         assert_eq!(accounts[0].name, "Conto test");
@@ -4406,7 +4731,7 @@ mod tests {
 
         let owned = OwnedDatabase::open(&path).expect("0007 over populated v6");
         let info = owned.info().expect("info");
-        assert_eq!(info.schema_version, 10);
+        assert_eq!(info.schema_version, 11);
         let budgets = owned.budgets().expect("budgets");
         assert_eq!(budgets.len(), 1, "the seeded budget survived");
         assert_eq!(budgets[0].name.as_deref(), Some("Vecchio budget"));
@@ -5132,6 +5457,365 @@ mod tests {
         // An unknown security is 404-shaped (not_found).
         let err = owned.lot_history(99, &q).expect_err("unknown security");
         assert!(matches!(err, Error::NotFound(_)), "{err:?}");
+        cleanup(&path);
+    }
+
+    // -- Market data (EPIC #3 / issue #7) -----------------------------------
+
+    /// 0011: the listing identity index, the refresh partial UNIQUE
+    /// (NULL `provider_key` rows coexist freely) and the
+    /// `previous_close_minor` CHECK.
+    #[test]
+    fn market_data_migration_pins_the_indexes_and_checks() {
+        let path = temp_path("mktdata");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        let conn = owned.connect().expect("connect");
+        conn.execute_batch(
+            "INSERT INTO currencies (id, source_id, name, iso_code)
+             VALUES (1, 43, 'Euro', 'EUR');
+             INSERT INTO securities (id, source_id, name, currency_id)
+             VALUES (1, 10, 'Titolo test', 1);",
+        )
+        .expect("seed");
+        // Two provider rows on the same (security, date, provider_key)
+        // collide — the refresh upsert is the only writer that
+        // updates instead of failing.
+        let err = conn
+            .execute(
+                "INSERT INTO price_observations \
+                   (id, security_id, date, price_minor, provider_key) \
+                 VALUES (1, 1, '2026-06-15', 100, 'mf'), \
+                        (2, 1, '2026-06-15', 200, 'mf')",
+                [],
+            )
+            .expect_err("the provider/date UNIQUE must bite");
+        assert!(
+            err.to_string().contains("UNIQUE") || err.to_string().contains("unique"),
+            "got {err}"
+        );
+        // provider_key NULL rows coexist (the ETL + manual family).
+        conn.execute(
+            "INSERT INTO price_observations \
+               (id, source_id, security_id, date, price_minor) \
+             VALUES (10, 77, 1, '2026-06-15', 300), (11, NULL, 1, '2026-06-15', 400)",
+            [],
+        )
+        .expect("ETL + manual rows");
+        // A negative previous close fails the 0011 CHECK.
+        let err = conn
+            .execute(
+                "INSERT INTO price_observations \
+                   (id, security_id, date, price_minor, previous_close_minor) \
+                 VALUES (3, 1, '2026-06-16', 100, -1)",
+                [],
+            )
+            .expect_err("the previous_close CHECK must bite");
+        assert!(err.to_string().contains("CHECK"), "got {err}");
+        // The listing identity index bites.
+        conn.execute(
+            "INSERT INTO security_listings \
+               (id, security_id, provider, provider_key, manual, updated_at) \
+             VALUES (1, 1, 'mf', 'A2A', 1, '2026-12-29T00:00:00Z')",
+            [],
+        )
+        .expect("listing");
+        let err = conn
+            .execute(
+                "INSERT INTO security_listings \
+                   (id, security_id, provider, provider_key, manual, updated_at) \
+                 VALUES (2, 1, 'mf', 'A2A', 1, '2026-12-29T00:00:00Z')",
+                [],
+            )
+            .expect_err("the identity UNIQUE must bite");
+        assert!(
+            err.to_string().contains("UNIQUE") || err.to_string().contains("unique"),
+            "got {err}"
+        );
+        cleanup(&path);
+    }
+
+    /// Listings CRUD: create, idempotent re-create (the unique index
+    /// routes it), update with a collision guard, delete, the
+    /// not_found/invalid-parameter spellings.
+    #[test]
+    fn listings_crud_and_idempotent_recreate() {
+        let path = temp_path("listings");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        let conn = owned.connect().expect("connect");
+        conn.execute_batch(
+            "INSERT INTO currencies (id, source_id, name, iso_code)
+             VALUES (1, 43, 'Euro', 'EUR');
+             INSERT INTO securities (id, source_id, name, currency_id)
+             VALUES (1, 10, 'Titolo test', 1);",
+        )
+        .expect("seed");
+
+        let input = ListingInput {
+            security_id: 1,
+            provider: "milano-finanza".into(),
+            provider_key: "A2A".into(),
+            provider_key2: Some("a2a".into()),
+            mic: Some("MI".into()),
+            currency_iso: Some("EUR".into()),
+            manual: true,
+        };
+        let created = owned.create_listing(&input).expect("create");
+        assert_eq!(created.security_name, "Titolo test");
+        assert!(created.manual);
+        assert!(!created.updated_at.is_empty());
+
+        // Re-creating the same identity updates the mapping — the
+        // ETL-upsert idiom, not a second row.
+        let again = owned
+            .create_listing(&ListingInput {
+                mic: Some("MI.EX".into()),
+                ..input.clone()
+            })
+            .expect("recreate");
+        assert_eq!(again.id, created.id, "the unique index routes it");
+        assert_eq!(again.mic.as_deref(), Some("MI.EX"));
+        assert_eq!(owned.listings().expect("listings").len(), 1);
+
+        // Update moves the identity.
+        let updated = owned
+            .update_listing(
+                created.id,
+                &ListingInput {
+                    provider_key: "BTZ".into(),
+                    ..input.clone()
+                },
+            )
+            .expect("update");
+        assert_eq!(updated.provider_key, "BTZ");
+
+        // A collision on the move is a conflict (409), not a bare
+        // database error.
+        owned
+            .create_listing(&ListingInput {
+                provider_key: "A2A".into(),
+                ..input.clone()
+            })
+            .expect("second listing");
+        let err = owned
+            .update_listing(
+                updated.id,
+                &ListingInput {
+                    provider_key: "A2A".into(),
+                    ..input.clone()
+                },
+            )
+            .expect_err("clash");
+        assert!(matches!(err, Error::Conflict(_)), "{err:?}");
+
+        // Unknown ids are not_found (the path-id spelling).
+        let err = owned.delete_listing(999).expect_err("unknown");
+        assert!(matches!(err, Error::NotFound(_)), "{err:?}");
+        let err = owned
+            .update_listing(999, &input)
+            .expect_err("unknown");
+        assert!(matches!(err, Error::NotFound(_)), "{err:?}");
+
+        // Delete works; the second delete is a 404.
+        owned.delete_listing(updated.id).expect("delete");
+        let err = owned.delete_listing(updated.id).expect_err("gone");
+        assert!(matches!(err, Error::NotFound(_)), "{err:?}");
+
+        // Validation: blank provider/key, unknown security.
+        let err = owned
+            .create_listing(&ListingInput {
+                provider: "  ".into(),
+                ..input.clone()
+            })
+            .expect_err("blank provider");
+        assert!(matches!(err, Error::InvalidParameter(_)), "{err:?}");
+        let err = owned
+            .create_listing(&ListingInput {
+                provider_key: "".into(),
+                ..input.clone()
+            })
+            .expect_err("blank key");
+        assert!(matches!(err, Error::InvalidParameter(_)), "{err:?}");
+        let err = owned
+            .create_listing(&ListingInput {
+                security_id: 99,
+                ..input.clone()
+            })
+            .expect_err("unknown security");
+        assert!(matches!(err, Error::InvalidParameter(_)), "{err:?}");
+
+        cleanup(&path);
+    }
+
+    /// record_quote: the refresh upsert updates instead of
+    /// duplicating, ETL/manual rows never collide with it, and
+    /// quote_status reads the latest per security (stale left false
+    /// — the service computes it).
+    #[test]
+    fn record_quote_upserts_and_quote_status_reads_the_latest() {
+        let path = temp_path("quotes");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        let conn = owned.connect().expect("connect");
+        conn.execute_batch(
+            "INSERT INTO currencies (id, source_id, name, iso_code)
+             VALUES (1, 43, 'Euro', 'EUR');
+             INSERT INTO securities (id, source_id, name, currency_id)
+             VALUES (1, 10, 'Alpha', 1), (2, 11, 'Beta', 1);",
+        )
+        .expect("seed");
+
+        let quote = RecordedQuote {
+            security_id: 1,
+            provider: "milano-finanza".into(),
+            date: "2026-06-15".into(),
+            price: Amount(22_190),
+            previous_close: Some(Amount(22_000)),
+            observed_at: Some("2026-06-15T17:30:00Z".into()),
+            retrieved_at: Some("2026-06-15T17:31:00Z".into()),
+        };
+        let stored = owned.record_quote(&quote).expect("record");
+        assert_eq!(stored.provider_key.as_deref(), Some("milano-finanza"));
+        assert_eq!(stored.price.minor_units(), 22_190);
+        assert_eq!(stored.previous_close, Some(Amount(22_000)));
+        assert!(stored.source_id.is_none(), "refresh rows carry no source id");
+        assert!(stored.source.is_none());
+        assert!(stored.observed_at.is_some() && stored.retrieved_at.is_some());
+
+        // Same (security, date, provider) → the row updates.
+        let moved = RecordedQuote {
+            price: Amount(22_500),
+            ..quote.clone()
+        };
+        let updated = owned.record_quote(&moved).expect("re-record");
+        assert_eq!(updated.id, stored.id, "the upsert updates in place");
+        assert_eq!(updated.price.minor_units(), 22_500);
+
+        // A later date is a different row — the status reads it.
+        owned
+            .record_quote(&RecordedQuote {
+                date: "2026-06-16".into(),
+                price: Amount(23_000),
+                ..quote.clone()
+            })
+            .expect("later quote");
+
+        // An ETL-style row (source_id NOT NULL, provider_key NULL)
+        // on an earlier date coexists and stays untouched.
+        conn.execute(
+            "INSERT INTO price_observations \
+               (id, source_id, security_id, date, price_minor) \
+             VALUES (50, 77, 1, '2026-06-14', 99)",
+            [],
+        )
+        .expect("etl row");
+        // A manual entry (create_price_observation) on the same date
+        // as the provider row coexists (provider_key NULL).
+        owned
+            .create_price_observation(&PriceObservationInput {
+                security_id: 1,
+                date: "2026-06-15".into(),
+                price: Amount(21_000),
+            })
+            .expect("manual entry");
+
+        // Beta has a listing but no observation: it shows up with
+        // nulls (the offline reading).
+        owned
+            .create_listing(&ListingInput {
+                security_id: 2,
+                provider: "milano-finanza".into(),
+                provider_key: "BTZ".into(),
+                provider_key2: None,
+                mic: None,
+                currency_iso: None,
+                manual: true,
+            })
+            .expect("listing b");
+
+        let status = owned.quote_status(None).expect("status");
+        assert_eq!(status.len(), 2, "Alpha + Beta");
+        assert_eq!(status[0].security_name, "Alpha");
+        assert!(!status[0].stale, "persistence leaves stale false");
+        assert_eq!(status[0].last_date.as_deref(), Some("2026-06-16"));
+        assert_eq!(status[0].last_price, Some(Amount(23_000)));
+        assert_eq!(status[0].provider, None, "Alpha has no listing");
+        assert_eq!(status[1].security_name, "Beta");
+        assert_eq!(status[1].last_date, None);
+        assert_eq!(status[1].last_price, None);
+        assert_eq!(
+            status[1].provider.as_deref(),
+            Some("milano-finanza"),
+            "the listing identity resolves"
+        );
+        assert_eq!(status[1].provider_key.as_deref(), Some("BTZ"));
+
+        // The filter restricts to one security.
+        let only = owned.quote_status(Some(2)).expect("filtered");
+        assert_eq!(only.len(), 1);
+        assert_eq!(only[0].security_id, 2);
+
+        cleanup(&path);
+    }
+
+    /// record_history: the CLOSE of every point is recorded through
+    /// the refresh route; a re-run updates instead of duplicating.
+    #[test]
+    fn record_history_backfills_closes_through_the_refresh_route() {
+        let path = temp_path("history");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        let conn = owned.connect().expect("connect");
+        conn.execute_batch(
+            "INSERT INTO currencies (id, source_id, name, iso_code)
+             VALUES (1, 43, 'Euro', 'EUR');
+             INSERT INTO securities (id, source_id, name, currency_id)
+             VALUES (1, 10, 'Alpha', 1);",
+        )
+        .expect("seed");
+
+        let point = |date: &str, close: i64| HistoryPoint {
+            date: date.into(),
+            open: Amount(close),
+            high: Amount(close + 500),
+            low: Amount(close - 500),
+            close: Amount(close),
+            volume: Some(1_000),
+        };
+        let points = vec![
+            point("2026-06-26", 10_200),
+            point("2026-06-29", 10_400),
+            point("2026-06-30", 10_600),
+        ];
+        let n = owned
+            .record_history(1, "milano-finanza", &points)
+            .expect("backfill");
+        assert_eq!(n, 3);
+
+        // Idempotent: a re-run updates the same rows.
+        let n2 = owned
+            .record_history(1, "milano-finanza", &points)
+            .expect("re-run");
+        assert_eq!(n2, 3);
+
+        let q = PriceObservationQuery::new(None, None, None).expect("query");
+        let obs = owned.price_observations(&q).expect("observations");
+        assert_eq!(obs.len(), 3, "one row per date");
+        assert!(obs
+            .iter()
+            .all(|o| o.provider_key.as_deref() == Some("milano-finanza")));
+        assert!(obs.iter().all(|o| o.source_id.is_none()));
+        let closes: Vec<i64> = obs.iter().map(|o| o.price.minor_units()).collect();
+        assert_eq!(closes, vec![10_200, 10_400, 10_600], "chronological");
+
+        // An unknown security is invalid-parameter (require_ref), a
+        // blank provider likewise.
+        let err = owned
+            .record_history(99, "milano-finanza", &points)
+            .expect_err("unknown");
+        assert!(matches!(err, Error::InvalidParameter(_)), "{err:?}");
+        let err = owned
+            .record_history(1, "  ", &points)
+            .expect_err("blank provider");
+        assert!(matches!(err, Error::InvalidParameter(_)), "{err:?}");
+
         cleanup(&path);
     }
 }

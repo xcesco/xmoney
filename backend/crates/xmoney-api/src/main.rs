@@ -29,16 +29,25 @@
 //!   the Java helper transport (issue #1 / ADR-026; the defaults
 //!   target the backend image layout: `java` on PATH,
 //!   `/opt/xmoney/mny-helper.jar`, `/opt/xmoney/lib`);
+//! - `XMONEY_QUOTE_TTL_SECS` / `XMONEY_QUOTE_RATE_LIMIT_SECS` /
+//!   `XMONEY_QUOTE_STALE_SECS` — the quote refresh windows (issue
+//!   #7: cache TTL, per-listing call spacing, staleness; defaults
+//!   300 / 60 / 86400 seconds);
 //! - `RUST_LOG` — standard tracing env-filter.
 //!
 //! No financial data is logged: only paths, counts and status. The
 //! `.mny` password never appears in a log line (stdin to the helper).
 
+use std::sync::Arc;
+
 use tracing_subscriber::filter::EnvFilter;
 
 use xmoney_api::import::{ImportConfig, ImportJobs};
 use xmoney_api::state::{AppState, SourceSlot};
+use xmoney_api::{QuoteConfig, QuoteRefreshService};
+use xmoney_core::market_data::MarketDataProvider;
 use xmoney_core::OwnedAccess;
+use xmoney_marketdata::{frankfurter::FrankfurterAdapter, milano_finanza::MilanFinanzaAdapter};
 use xmoney_persistence::{OwnedDatabase, SqliteDatabase};
 
 #[tokio::main]
@@ -149,6 +158,22 @@ async fn main() {
     // above, so the publication survives a restart).
     let source_slot = SourceSlot::from_optional(source);
     let source_present = source_slot.database().is_some();
+
+    // Issue #7 / ADR-031: the quote refresh service — the Milano
+    // Finanza adapter serves the quotes, Frankfurter the FX rates.
+    // The three windows read the XMONEY_QUOTE_*_SECS family (the
+    // defaults — 300 s cache / 60 s rate limit / 24 h staleness —
+    // apply when unset or malformed). Without network the service
+    // keeps serving the last recorded quotes with their dates.
+    let quote_provider: Arc<dyn MarketDataProvider> = Arc::new(MilanFinanzaAdapter::new());
+    let fx_provider: Arc<dyn MarketDataProvider> = Arc::new(FrankfurterAdapter::new());
+    let quotes = QuoteRefreshService::new(
+        owned.clone(),
+        Some(quote_provider),
+        Some(fx_provider),
+        QuoteConfig::from_env(),
+    );
+
     let app = xmoney_api::build_router(AppState {
         source: source_slot,
         owned,
@@ -156,6 +181,7 @@ async fn main() {
         backup,
         import,
         jobs,
+        quotes,
     });
 
     let listener = match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {

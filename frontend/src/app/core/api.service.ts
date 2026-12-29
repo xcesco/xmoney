@@ -59,6 +59,13 @@ import {
   PriceObservationInput,
   HoldingLot,
   HoldingsReport,
+  FxQuote,
+  ListingInput,
+  OwnedListing,
+  QuoteHistoryInput,
+  QuoteHistoryReport,
+  QuoteStatusReport,
+  RefreshReport,
   ImportPreview,
   ImportConfirmOutput,
   ImportJobView,
@@ -525,6 +532,62 @@ export class ApiService {
       `${API_BASE}/owned/holdings/${securityId}/lots`,
       { params: new HttpParams().set('as_of', asOf) },
     );
+  }
+
+  // -- Market data (EPIC #3 / issue #7 — ADR-031) ----------------------------
+
+  /** Every provider listing (security ↔ provider-key mapping). */
+  ownedListings(): Observable<OwnedListing[]> {
+    return this.http.get<OwnedListing[]>(`${API_BASE}/owned/listings`);
+  }
+
+  /** Creates a listing (the unique (security, provider, provider_key)
+   * identity makes re-creation an update). */
+  createOwnedListing(input: ListingInput): Observable<OwnedListing> {
+    return this.http.post<OwnedListing>(`${API_BASE}/owned/listings`, input);
+  }
+
+  /** Moves a listing (full replace of the managed fields). */
+  updateOwnedListing(id: number, input: ListingInput): Observable<OwnedListing> {
+    return this.http.patch<OwnedListing>(`${API_BASE}/owned/listings/${id}`, input);
+  }
+
+  /** Removes a listing; its recorded quotes stay. */
+  deleteOwnedListing(id: number): Observable<void> {
+    return this.http.delete<void>(`${API_BASE}/owned/listings/${id}`);
+  }
+
+  /** Runs the six-step refresh (TTL cache, rate window, in-flight
+   * dedupe, offline `unconfigured` mode); `security` refreshes only
+   * that listing. */
+  refreshQuotes(security?: number): Observable<RefreshReport> {
+    let params = new HttpParams();
+    if (security !== undefined) {
+      params = params.set('security', security);
+    }
+    return this.http.post<RefreshReport>(`${API_BASE}/owned/quotes/refresh`, {}, { params });
+  }
+
+  /** The freshness report: the last valid quote per security with
+   * its date and validity — the offline reading. */
+  quoteStatus(): Observable<QuoteStatusReport> {
+    return this.http.get<QuoteStatusReport>(`${API_BASE}/owned/quotes/status`);
+  }
+
+  /** Backfills the provider history (one close per date) into the
+   * price observations. */
+  refreshQuoteHistory(input: QuoteHistoryInput): Observable<QuoteHistoryReport> {
+    return this.http.post<QuoteHistoryReport>(`${API_BASE}/owned/quotes/history`, input);
+  }
+
+  /** One FX rate through the FX provider; `rate: null` = the pair is
+   * unknown to it (not an error). */
+  quoteFx(from: string, to: string, on?: string): Observable<FxQuote> {
+    let params = new HttpParams().set('from', from).set('to', to);
+    if (on !== undefined && on !== '') {
+      params = params.set('on', on);
+    }
+    return this.http.get<FxQuote>(`${API_BASE}/owned/quotes/fx`, { params });
   }
 
   // Backup & restore of the owned database (Task 014 — ADR-025).

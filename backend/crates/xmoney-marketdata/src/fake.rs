@@ -5,6 +5,9 @@
 //! either.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
 
 use xmoney_core::market_data::{
     HistoryPoint, ListingRef, MarketDataError, MarketDataProvider, ProviderInstrument, Quote,
@@ -15,13 +18,20 @@ use xmoney_core::domain::Amount;
 pub const FAKE_PROVIDER: &str = "fake";
 
 /// A seeded provider: quotes, histories, instruments and FX rates
-/// under explicit keys.
+/// under explicit keys. The failure/concurrency knobs (error
+/// injection, artificial delay, the **shared** call counter) exist
+/// for the refresh-service tests (issue #7): the counter rides an
+/// `Arc<AtomicUsize>`, so it survives the clones the service and the
+/// test hold of the same fake.
 #[derive(Debug, Clone, Default)]
 pub struct FakeProvider {
     quotes: BTreeMap<String, Quote>,
     histories: BTreeMap<String, Vec<HistoryPoint>>,
     instruments: Vec<ProviderInstrument>,
     fx_rates: BTreeMap<(String, String), f64>,
+    quote_errors: BTreeMap<String, MarketDataError>,
+    quote_delay: Duration,
+    calls: Arc<AtomicUsize>,
 }
 
 impl FakeProvider {
@@ -52,6 +62,26 @@ impl FakeProvider {
     pub fn with_fx(mut self, from: &str, to: &str, rate: f64) -> Self {
         self.fx_rates.insert((from.to_string(), to.to_string()), rate);
         self
+    }
+
+    /// Inject a failure for one key's `quote()` (the refresh
+    /// service's stale/failed paths).
+    pub fn with_quote_error(mut self, key: &str, error: MarketDataError) -> Self {
+        self.quote_errors.insert(key.to_string(), error);
+        self
+    }
+
+    /// Make every `quote()` call sleep `delay` first — the
+    /// concurrent/dedupe tests need a provably slow provider.
+    pub fn with_quote_delay(mut self, delay: Duration) -> Self {
+        self.quote_delay = delay;
+        self
+    }
+
+    /// The total `quote()` calls so far (shared across clones of
+    /// this fake — read it through any copy).
+    pub fn quote_calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
     }
 
     /// A canonical deterministic quote (the test-suite fixture):
@@ -97,6 +127,13 @@ impl MarketDataProvider for FakeProvider {
     }
 
     fn quote(&self, listing: &ListingRef) -> Result<Quote, MarketDataError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if !self.quote_delay.is_zero() {
+            std::thread::sleep(self.quote_delay);
+        }
+        if let Some(error) = self.quote_errors.get(&listing.provider_key) {
+            return Err(error.clone());
+        }
         self.quotes
             .get(&listing.provider_key)
             .cloned()
@@ -185,6 +222,33 @@ mod tests {
         assert_eq!(h.last().unwrap().date, "2026-06-30");
         assert_eq!(fake.fx("EUR", "USD", None).unwrap(), Some(1.0677));
         assert_eq!(fake.fx("EUR", "CHF", None).unwrap(), None);
+    }
+
+    /// The refresh-service knobs (issue #7): injected failures, the
+    /// artificial delay and the call counter — **shared across
+    /// clones** (the service and the test hold copies of the same
+    /// fake behind an `Arc`).
+    #[test]
+    fn the_knobs_count_calls_and_inject_failures() {
+        let fake = FakeProvider::new()
+            .with_quote("k1", FakeProvider::canonical_quote("EUR"))
+            .with_quote_error("k2", MarketDataError::Timeout)
+            .with_quote_delay(Duration::from_millis(1));
+        let clone = fake.clone();
+
+        let q = fake.quote(&listing("k1")).expect("seeded quote");
+        assert_eq!(q.price.minor_units(), 1_000_000);
+        assert!(matches!(fake.quote(&listing("k2")), Err(MarketDataError::Timeout)));
+        // Every call counted, and the counter is shared with the
+        // clone (the delay knobs ran inside both calls).
+        assert_eq!(fake.quote_calls(), 2);
+        assert_eq!(clone.quote_calls(), 2);
+        // An unseeded key still 404s (the fake never invents).
+        assert!(matches!(
+            fake.quote(&listing("nope")),
+            Err(MarketDataError::NotFound(_))
+        ));
+        assert_eq!(fake.quote_calls(), 3);
     }
 
     #[test]

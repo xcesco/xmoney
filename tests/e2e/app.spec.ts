@@ -462,10 +462,11 @@ test.describe('Owned database (Task 003) + ETL (Task 004)', () => {
     // per-account icon columns (Task 016 follow-up), the
     // categories/payees/SIC schema (Task 008), the recurrence family
     // (Task 010), the budgets write path (Task 011), the investments
-    // family (Task 012), the currencies write path (issue #1) and the
-    // import lineage (issue #1), all migrations recorded.
-    expect(body.schema_version).toBe(10);
-    expect(body.migrations).toHaveLength(10);
+    // family (Task 012), the currencies write path (issue #1), the
+    // import lineage (issue #1) and the market-data listings
+    // (issue #7), all migrations recorded.
+    expect(body.schema_version).toBe(11);
+    expect(body.migrations).toHaveLength(11);
     expect(body.migrations[0].name).toBe('0001_init');
     expect(body.migrations[1].name).toBe('0002_accounts_write');
     expect(body.migrations[2].name).toBe('0003_transaction_status');
@@ -476,6 +477,7 @@ test.describe('Owned database (Task 003) + ETL (Task 004)', () => {
     expect(body.migrations[7].name).toBe('0008_investments');
     expect(body.migrations[8].name).toBe('0009_currencies_write');
     expect(body.migrations[9].name).toBe('0010_import_lineage');
+    expect(body.migrations[10].name).toBe('0011_market_data');
     for (const migration of body.migrations) {
       expect(typeof migration.applied_at).toBe('string');
     }

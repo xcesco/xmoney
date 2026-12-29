@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::domain::Amount;
+use crate::market_data::HistoryPoint;
 use crate::portfolio::{HoldingLot, HoldingsReport};
 use crate::repository::{normalise_date, PageQuery};
 use crate::{Error, Result};
@@ -1285,6 +1286,19 @@ pub struct OwnedPriceObservation {
     pub price: Amount,
     /// Provider id (`SP.src`); `None` = manual entry.
     pub source: Option<i64>,
+    /// Market timestamp of a provider quote (RFC 3339); `None` on
+    /// ETL/manual rows (issue #7).
+    pub observed_at: Option<String>,
+    /// Retrieval timestamp of a provider quote (RFC 3339); `None` on
+    /// ETL/manual rows (issue #7).
+    pub retrieved_at: Option<String>,
+    /// Previous close carried by the provider quote (issue #7);
+    /// `None` on ETL/manual rows.
+    pub previous_close: Option<Amount>,
+    /// The provider name when the row came from a refresh upsert
+    /// (issue #7); `None` on ETL/manual rows — it is also the
+    /// routing key of the refresh index.
+    pub provider_key: Option<String>,
 }
 
 /// The input of a manual price entry (Task 012 / PRC-001): the
@@ -1344,6 +1358,281 @@ impl PriceObservationQuery {
         }
         Ok(Self { security, from, to })
     }
+}
+
+// ---------------------------------------------------------------------------
+// Market data (EPIC #3 / issue #7): provider listings, quote refresh
+// and FX. The port (`crate::market_data`) is provider-neutral; these
+// are the owned-database contract around it — listings CRUD, the
+// refresh upsert and the freshness reading the service computes.
+// ---------------------------------------------------------------------------
+
+/// One provider listing of a security (issue #7): the
+/// (security, provider, provider_key) mapping the refresh service
+/// resolves before calling the port. `manual = true` marks a
+/// user-created mapping (every API write sets it; the column
+/// distinguishes future auto-derived ones).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct OwnedListing {
+    /// Owned-database handle.
+    pub id: i64,
+    /// Security handle (owned `securities.id`).
+    pub security_id: i64,
+    /// Security name (denormalised for the UI).
+    pub security_name: String,
+    /// Security symbol, when set.
+    pub symbol: Option<String>,
+    /// Provider id (`milano-finanza`, …) — matches the port's
+    /// [`ListingRef::provider`](crate::market_data::ListingRef).
+    pub provider: String,
+    /// Provider instrument key (e.g. the MF `codiceStrumento`).
+    pub provider_key: String,
+    /// Secondary provider key (e.g. the MF `stockCodeRT`).
+    pub provider_key2: Option<String>,
+    /// Market identifier centre (Borsa Italiana `MI`, …).
+    pub mic: Option<String>,
+    /// ISO 4217 quotation currency, when the provider carries none.
+    pub currency_iso: Option<String>,
+    /// User-created mapping (see [`OwnedListing`]).
+    pub manual: bool,
+    /// UTC timestamp of the last create/update (RFC 3339).
+    pub updated_at: String,
+}
+
+/// The input of a listing create/update (issue #7). Validation: the
+/// provider and the key are non-empty; the security must exist (the
+/// persistence guard answers `Error::NotFound`).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct ListingInput {
+    /// Security handle (owned `securities.id`).
+    pub security_id: i64,
+    /// Provider id.
+    pub provider: String,
+    /// Provider instrument key.
+    pub provider_key: String,
+    /// Secondary provider key.
+    #[serde(default)]
+    pub provider_key2: Option<String>,
+    /// Market identifier centre.
+    #[serde(default)]
+    pub mic: Option<String>,
+    /// ISO 4217 quotation currency.
+    #[serde(default)]
+    pub currency_iso: Option<String>,
+    /// Marks a user-created mapping; the API writes always set it
+    /// `true` (default `false` for direct callers).
+    #[serde(default)]
+    pub manual: bool,
+}
+
+impl ListingInput {
+    /// Validates: non-empty provider and provider key.
+    pub fn validate(&self) -> Result<()> {
+        if self.provider.trim().is_empty() {
+            return Err(Error::InvalidParameter("'provider' is required".into()));
+        }
+        if self.provider_key.trim().is_empty() {
+            return Err(Error::InvalidParameter("'provider_key' is required".into()));
+        }
+        Ok(())
+    }
+}
+
+/// The input of [`OwnedAccess::record_quote`] (issue #7): one
+/// provider quote ready to be upserted into `price_observations`.
+/// `date` is the ISO date of `observed_at` (the market timestamp);
+/// `provider` is written to `provider_key` — the routing key of the
+/// refresh index, keeping ETL rows (`source_id NOT NULL`,
+/// `provider_key NULL`) untouched.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecordedQuote {
+    /// Security handle (owned `securities.id`).
+    pub security_id: i64,
+    /// The provider name stored in `price_observations.provider_key`.
+    pub provider: String,
+    /// ISO observation date (the market date of the quote).
+    pub date: String,
+    /// The quoted price.
+    pub price: Amount,
+    /// Previous close, when the provider carries one.
+    pub previous_close: Option<Amount>,
+    /// Market timestamp (RFC 3339), when known.
+    pub observed_at: Option<String>,
+    /// Retrieval timestamp (RFC 3339), when known.
+    pub retrieved_at: Option<String>,
+}
+
+/// Per-security quote freshness (issue #7): the latest valid
+/// observation and its listing identity. `stale` is
+/// **service-computed** (against the configured window) — the
+/// persistence leaves it `false`.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct OwnedQuoteStatus {
+    /// Security handle (owned `securities.id`).
+    pub security_id: i64,
+    /// Security name.
+    pub security_name: String,
+    /// Security symbol, when set.
+    pub symbol: Option<String>,
+    /// The listing provider, when a listing exists.
+    pub provider: Option<String>,
+    /// The listing provider key, when a listing exists.
+    pub provider_key: Option<String>,
+    /// Date of the latest valid observation.
+    pub last_date: Option<String>,
+    /// Latest valid price.
+    pub last_price: Option<Amount>,
+    /// Previous close of the latest quote, when carried.
+    pub previous_close: Option<Amount>,
+    /// Market timestamp of the latest quote, when known.
+    pub observed_at: Option<String>,
+    /// Retrieval timestamp of the latest quote, when known.
+    pub retrieved_at: Option<String>,
+    /// True once `retrieved_at` is older than the configured stale
+    /// window (or there is no quote at all).
+    pub stale: bool,
+}
+
+/// Which provider the service is configured with (issue #7): the
+/// acceptance criteria demand an offline-usable mode —
+/// `configured: false` with the last quotes and their dates is the
+/// documented behaviour, never an error.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct ProviderSummary {
+    /// False when no provider is wired (fresh/offline installs).
+    pub configured: bool,
+    /// The provider id when configured.
+    pub name: Option<String>,
+    /// TTL of the in-process quote cache, seconds.
+    pub ttl_secs: u64,
+    /// Minimum spacing between provider calls, seconds.
+    pub rate_limit_secs: u64,
+    /// A quote older than this is flagged stale, seconds.
+    pub stale_after_secs: u64,
+}
+
+/// The outcome of one listing in a refresh run (issue #7):
+/// - `refreshed` — fetched from the provider and recorded;
+/// - `cached` — served from the TTL cache (no provider call);
+/// - `deduped` — another in-flight run is serving this listing;
+/// - `rate_limited` — the call window is not elapsed; the last valid
+///   quote is carried;
+/// - `stale` — the provider failed and the last valid quote is
+///   carried (with `error`);
+/// - `failed` — nothing to carry (no prior observation);
+/// - `unconfigured` — no provider is wired.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct QuoteRefreshOutcome {
+    /// Security handle.
+    pub security_id: i64,
+    /// Security name.
+    pub security_name: String,
+    /// The listing provider.
+    pub provider: String,
+    /// The listing provider key.
+    pub provider_key: String,
+    /// The outcome kind (see [`QuoteRefreshOutcome`]).
+    pub kind: String,
+    /// The carried quote price, when one exists (refreshed / cached
+    /// / rate_limited / stale / deduped outcomes).
+    pub price: Option<Amount>,
+    /// Its market timestamp, when known.
+    pub observed_at: Option<String>,
+    /// Its retrieval timestamp, when known.
+    pub retrieved_at: Option<String>,
+    /// The `MarketDataError` code when the provider failed
+    /// (stale / failed / rate_limited outcomes).
+    pub error: Option<String>,
+}
+
+/// The refresh report (issue #7): every listing considered, in
+/// listing order, with its outcome. The service also keeps the last
+/// report and exposes it through
+/// [`QuoteStatusReport::last_refresh`].
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct RefreshReport {
+    /// UTC timestamp of the run (RFC 3339).
+    pub at: String,
+    /// One outcome per listing.
+    pub outcomes: Vec<QuoteRefreshOutcome>,
+}
+
+/// The freshness report (issue #7): one [`OwnedQuoteStatus`] per security
+/// with a listing or an observation, the provider summary and the
+/// last refresh report. This is what the dashboard reads offline —
+/// every quote carries its date and validity.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct QuoteStatusReport {
+    /// The provider configuration.
+    pub provider: ProviderSummary,
+    /// One row per security with a listing or an observation,
+    /// ordered by security name.
+    pub quotes: Vec<OwnedQuoteStatus>,
+    /// The last refresh report, when one ran in this process.
+    pub last_refresh: Option<RefreshReport>,
+}
+
+/// The input of a provider history backfill (issue #7): the
+/// security plus the optional inclusive ISO range.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct QuoteHistoryInput {
+    /// Security handle (owned `securities.id`).
+    pub security_id: i64,
+    /// Inclusive start date.
+    #[serde(default)]
+    pub from: Option<String>,
+    /// Inclusive end date.
+    #[serde(default)]
+    pub to: Option<String>,
+}
+
+impl QuoteHistoryInput {
+    /// Validates: ISO-shaped dates, `from <= to` when both given
+    /// (the same idiom as [`PriceObservationQuery::new`]).
+    pub fn validate(&self) -> Result<()> {
+        let from = normalise_date(self.from.clone(), "from")?;
+        let to = normalise_date(self.to.clone(), "to")?;
+        if let (Some(f), Some(t)) = (from.as_deref(), to.as_deref()) {
+            if f > t {
+                return Err(Error::InvalidParameter(format!(
+                    "'from' ({f}) must be <= 'to' ({t})"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The backfill report (issue #7): how many closes were recorded and
+/// the covered date range.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct QuoteHistoryReport {
+    /// Security handle.
+    pub security_id: i64,
+    /// Number of recorded observations (one close per date).
+    pub recorded: usize,
+    /// Earliest date recorded by this run.
+    pub first: Option<String>,
+    /// Latest date recorded by this run.
+    pub last: Option<String>,
+}
+
+/// One FX rate (issue #7): the port's `fx` result wrapped with the
+/// provider that produced it. `rate: None` = the provider answered
+/// `Ok(None)` (the pair is unknown to it) — not an error.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct FxQuote {
+    /// Source currency (ISO 4217).
+    pub from: String,
+    /// Target currency (ISO 4217).
+    pub to: String,
+    /// The requested date, when dated.
+    pub on: Option<String>,
+    /// The rate (1 unit `from` = `rate` units `to`); `None` = the
+    /// provider does not know the pair.
+    pub rate: Option<f64>,
+    /// The provider id when wired.
+    pub provider: Option<String>,
 }
 
 /// One investment transaction (Task 012 / INV-001): a ledger
@@ -1708,6 +1997,49 @@ pub trait OwnedAccess: Send + Sync {
     /// creation order, with the account names resolved. The security
     /// must exist (`Error::NotFound` otherwise).
     fn lot_history(&self, security_id: i64, query: &PortfolioQuery) -> Result<Vec<HoldingLot>>;
+
+    /// The provider listings (issue #7), with the security names
+    /// resolved, ordered by security name then provider.
+    fn listings(&self) -> Result<Vec<OwnedListing>>;
+
+    /// Creates a listing (issue #7): the security must exist; the
+    /// provider and key validate. Re-creating the same
+    /// (security, provider, provider_key) **updates** the mapping
+    /// (the unique index routes it) — idempotent.
+    fn create_listing(&self, input: &ListingInput) -> Result<OwnedListing>;
+
+    /// Replaces the managed fields of a listing (full replace:
+    /// security, provider, keys, mic, currency).
+    fn update_listing(&self, id: i64, input: &ListingInput) -> Result<OwnedListing>;
+
+    /// Removes a listing (the recorded observations stay — they are
+    /// history, refreshed rows included).
+    fn delete_listing(&self, id: i64) -> Result<()>;
+
+    /// Upserts one provider quote into `price_observations` (issue
+    /// #7): routed through the refresh index
+    /// `(security_id, date, provider_key) WHERE provider_key IS NOT
+    /// NULL`, so ETL rows (`source_id NOT NULL`) and manual entries
+    /// (`provider_key NULL`) are untouched. Returns the stored row.
+    fn record_quote(&self, quote: &RecordedQuote) -> Result<OwnedPriceObservation>;
+
+    /// Backfills a provider history (issue #7): records the CLOSE of
+    /// every point as one price observation per date (the same
+    /// refresh routing), returning the recorded count. The security
+    /// must exist.
+    fn record_history(
+        &self,
+        security_id: i64,
+        provider: &str,
+        points: &[HistoryPoint],
+    ) -> Result<usize>;
+
+    /// The per-security quote freshness (issue #7): the latest valid
+    /// observation per security that has a listing **or** an
+    /// observation, with the listing identity (first by id) when one
+    /// exists. `stale` is left `false` — the service computes it
+    /// against the configured window.
+    fn quote_status(&self, security: Option<i64>) -> Result<Vec<OwnedQuoteStatus>>;
 }
 #[cfg(test)]
 mod tests {

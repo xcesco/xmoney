@@ -18,6 +18,9 @@ xmoney-persistence = { workspace = true }
 # tokens, backups, the import service) — re-exported under the
 # historical crate:: paths by src/{state,backup,import}.rs.
 xmoney-application = { workspace = true }
+# Issue #7 / ADR-031: the provider adapters wired into the refresh
+# service at boot (the port itself lives in xmoney-core).
+xmoney-marketdata = { workspace = true, features = ["milano-finanza", "frankfurter"] }
 axum = { version = "0.8", features = ["multipart"] }
 tokio = { workspace = true }
 serde = { workspace = true }

@@ -127,8 +127,10 @@ pub struct HistoryPoint {
 
 /// The provider contract. Synchronous by design: the adapters' HTTP
 /// clients are blocking, and the application wraps the calls in its
-/// own blocking pool (the `xmoney-import` pattern).
-pub trait MarketDataProvider {
+/// own blocking pool (the `xmoney-import` pattern). `Send + Sync`
+/// because the service shares it behind an `Arc` inside the clonable
+/// [`crate`]-level application state.
+pub trait MarketDataProvider: Send + Sync {
     /// The stable provider handle (`&'static str` — the registry key).
     fn provider(&self) -> &'static str;
 
@@ -250,11 +252,17 @@ pub fn epoch_ms_to_rfc3339(ms: i64) -> String {
 /// The current UTC instant as RFC 3339 — the `retrieved_ts` of a
 /// freshly fetched quote.
 pub fn now_rfc3339() -> String {
-    let ms = std::time::SystemTime::now()
+    epoch_ms_to_rfc3339(now_epoch_ms())
+}
+
+/// The current UTC instant in epoch milliseconds — the clock the
+/// staleness comparisons run against (issue #7: a quote is stale once
+/// `retrieved_at` is older than the configured window).
+pub fn now_epoch_ms() -> i64 {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
-    epoch_ms_to_rfc3339(ms)
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -271,6 +279,16 @@ mod tests {
         assert_eq!(epoch_ms_to_rfc3339(-86_400_000), "1969-12-31T00:00:00Z");
         // The day after a leap day.
         assert_eq!(epoch_ms_to_iso_date(1_709_251_200_000), "2024-03-01");
+    }
+
+    #[test]
+    fn now_epoch_ms_is_recent_and_rfc3339_matches_the_format() {
+        // Past 2025-01-01T00:00:00Z — the clock really is SystemTime.
+        assert!(now_epoch_ms() > 1_735_689_600_000);
+        let rfc = now_rfc3339();
+        assert_eq!(rfc.len(), 20);
+        assert!(rfc.starts_with("20"));
+        assert!(rfc.ends_with('Z'));
     }
 
     #[test]

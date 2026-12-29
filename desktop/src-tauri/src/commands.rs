@@ -1,6 +1,6 @@
 //! The typed IPC command surface (issue #2, item 3).
 //!
-//! One `#[tauri::command]` per frontend API method — the same 77
+//! One `#[tauri::command]` per frontend API method — the same 85
 //! operations the REST handlers serve, calling the **same** core
 //! services and the **same** transport-neutral [`ApiError`] codes, so
 //! the frontend's error branches (`isSourceMissing`, the 409/404/422
@@ -44,13 +44,14 @@ use xmoney_core::models::{
 };
 use xmoney_core::owned::{
     AccountInput, AnnualReport, BudgetInput, BudgetItemInput, BudgetVariance, CashFlowProjection,
-    CategoryInput, CurrencyInput, ImportLineage, OccurrenceInput, OccurrenceQuery, OwnedAccess,
-    OwnedAccount, OwnedBudget, OwnedBudgetItem, OwnedCategory, OwnedCurrency,
-    OwnedInvestmentTransaction, OwnedOccurrence, OwnedPayee, OwnedPosition, OwnedPriceObservation,
-    OwnedRecurrence, OwnedSecurity, OwnedTransaction, OwnedTransactionPage, OwnedTransactionQuery,
-    PayeeInput, PositionInput, PortfolioQuery, PortfolioValuation, PriceObservationInput,
-    PriceObservationQuery, ProjectionQuery, RecurrenceInput, SicMapping, SplitInput,
-    TransactionInput, TransactionSplit, TransactionStatus,
+    CategoryInput, CurrencyInput, FxQuote, ImportLineage, ListingInput, OccurrenceInput,
+    OccurrenceQuery, OwnedAccess, OwnedAccount, OwnedBudget, OwnedBudgetItem, OwnedCategory,
+    OwnedCurrency, OwnedListing, OwnedInvestmentTransaction, OwnedOccurrence, OwnedPayee,
+    OwnedPosition, OwnedPriceObservation, OwnedRecurrence, OwnedSecurity, OwnedTransaction,
+    OwnedTransactionPage, OwnedTransactionQuery, QuoteHistoryInput, QuoteHistoryReport,
+    QuoteStatusReport, PayeeInput, PositionInput, PortfolioQuery, PortfolioValuation,
+    PriceObservationInput, PriceObservationQuery, ProjectionQuery, RecurrenceInput, RefreshReport,
+    SicMapping, SplitInput, TransactionInput, TransactionSplit, TransactionStatus,
 };
 use xmoney_core::portfolio::{HoldingLot, HoldingsReport};
 
@@ -69,6 +70,19 @@ where
         .await
         .map_err(|e| ApiError::custom("join_failed", e.to_string()))?
         .map_err(ApiError::from_core)
+}
+
+/// The blocking-pool twin of [`run`] for services whose methods
+/// already answer with [`ApiError`] (the market-data refresh service —
+/// the IPC twin of `xmoney-api`'s `blocking_app` helper).
+async fn run_app<T, F>(f: F) -> CmdResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> std::result::Result<T, ApiError> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| ApiError::custom("join_failed", e.to_string()))?
 }
 
 /// Decodes the frontend's base64 upload payload.
@@ -704,6 +718,77 @@ pub async fn owned_holdings_lots(
         PortfolioQuery::new(Some(as_of)).and_then(|query| owned.lot_history(security_id, &query))
     })
     .await
+}
+
+// -- Market data (EPIC #3 / issue #7 — ADR-031) ------------------------------
+
+#[tauri::command]
+pub async fn owned_listings(state: State<'_, AppState>) -> CmdResult<Vec<OwnedListing>> {
+    let owned = state.owned.clone();
+    run(move || owned.listings()).await
+}
+
+#[tauri::command]
+pub async fn create_owned_listing(
+    state: State<'_, AppState>,
+    input: ListingInput,
+) -> CmdResult<OwnedListing> {
+    let owned = state.owned.clone();
+    run(move || owned.create_listing(&input)).await
+}
+
+#[tauri::command]
+pub async fn update_owned_listing(
+    state: State<'_, AppState>,
+    id: i64,
+    input: ListingInput,
+) -> CmdResult<OwnedListing> {
+    let owned = state.owned.clone();
+    run(move || owned.update_listing(id, &input)).await
+}
+
+#[tauri::command]
+pub async fn delete_owned_listing(state: State<'_, AppState>, id: i64) -> CmdResult<()> {
+    let owned = state.owned.clone();
+    run(move || owned.delete_listing(id)).await
+}
+
+/// The six-step refresh contract lives in the service (TTL cache,
+/// per-listing rate window, in-flight dedupe, offline `unconfigured`
+/// mode); `security` None refreshes every listed security.
+#[tauri::command]
+pub async fn refresh_quotes(
+    state: State<'_, AppState>,
+    security: Option<i64>,
+) -> CmdResult<RefreshReport> {
+    let quotes = state.quotes.clone();
+    run_app(move || quotes.refresh(security)).await
+}
+
+#[tauri::command]
+pub async fn quote_status(state: State<'_, AppState>) -> CmdResult<QuoteStatusReport> {
+    let quotes = state.quotes.clone();
+    run_app(move || quotes.status()).await
+}
+
+#[tauri::command]
+pub async fn refresh_quote_history(
+    state: State<'_, AppState>,
+    input: QuoteHistoryInput,
+) -> CmdResult<QuoteHistoryReport> {
+    let quotes = state.quotes.clone();
+    run_app(move || quotes.backfill_history(&input)).await
+}
+
+#[tauri::command]
+pub async fn quote_fx(
+    state: State<'_, AppState>,
+    from: String,
+    to: String,
+    on: Option<String>,
+) -> CmdResult<FxQuote> {
+    let quotes = state.quotes.clone();
+    run_app(move || quotes.fx_rate(&from, &to, on.as_deref())).await
 }
 
 // -- Backup & restore (Task 014 — ADR-025) -----------------------------------

@@ -19,11 +19,13 @@ pub mod errors;
 pub mod handlers;
 pub mod import;
 pub mod openapi;
+pub mod quotes;
 pub mod router;
 pub mod state;
 
 pub use auth::AuthConfig;
 pub use backup::BackupConfig;
 pub use import::{ImportConfig, ImportJobs};
+pub use quotes::{QuoteConfig, QuoteRefreshService};
 pub use router::build_router;
 pub use state::{AppState, SourceSlot};

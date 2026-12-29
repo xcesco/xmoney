@@ -1831,6 +1831,7 @@ dependencies = [
  "xmoney-application",
  "xmoney-core",
  "xmoney-import",
+ "xmoney-marketdata",
  "xmoney-persistence",
 ]
 
@@ -1847,6 +1848,7 @@ dependencies = [
  "utoipa",
  "xmoney-core",
  "xmoney-import",
+ "xmoney-marketdata",
  "xmoney-persistence",
 ]
 

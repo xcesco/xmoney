@@ -9,6 +9,7 @@ use xmoney_persistence::{OwnedDatabase, SqliteDatabase};
 use crate::auth::AuthConfig;
 use crate::backup::BackupConfig;
 use crate::import::{ImportConfig, ImportJobs};
+use crate::quotes::QuoteRefreshService;
 
 /// The Money source pair (the core + domain services over one SQLite
 /// adapter), swappable at runtime — issue #1's empty first run: a fresh
@@ -117,6 +118,11 @@ pub struct AppState {
     pub import: ImportConfig,
     /// The import job store (issue #1): id → record, ephemeral.
     pub jobs: ImportJobs,
+    /// The quote refresh service (issue #7): provider listings, the
+    /// TTL/rate-limited refresh over the [`crate::quotes::QuoteRefreshService`]
+    /// port and the FX reading. `unconfigured` (no providers) keeps
+    /// the status endpoint usable offline.
+    pub quotes: QuoteRefreshService,
 }
 
 impl AppState {

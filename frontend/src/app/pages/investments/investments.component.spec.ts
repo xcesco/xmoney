@@ -223,6 +223,11 @@ const OBSERVATIONS: OwnedPriceObservation[] = [
     date: '2026-06-15',
     price: 24,
     source: 1,
+    // ETL row: the provider-quote columns stay null (issue #7).
+    observed_at: null,
+    retrieved_at: null,
+    previous_close: null,
+    provider_key: null,
   },
 ];
 

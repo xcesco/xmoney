@@ -17,6 +17,7 @@ license = "MIT"
 
 [workspace.dependencies]
 xmoney-core = { path = "crates/xmoney-core" }
+xmoney-marketdata = { path = "crates/xmoney-marketdata" }
 xmoney-import = { path = "crates/xmoney-import" }
 xmoney-persistence = { path = "crates/xmoney-persistence" }
 xmoney-application = { path = "crates/xmoney-application" }

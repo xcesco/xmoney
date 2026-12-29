@@ -93,6 +93,13 @@ import {
   TransactionStatus,
   TransferPage,
   TransferParams,
+  FxQuote,
+  ListingInput,
+  OwnedListing,
+  QuoteHistoryInput,
+  QuoteHistoryReport,
+  QuoteStatusReport,
+  RefreshReport,
 } from './models';
 
 /**
@@ -114,6 +121,14 @@ const CODE_STATUS: Readonly<Record<string, number | undefined>> = {
   unsupported_format: 422,
   upload_too_large: 413,
   import_timeout: 504,
+  // Issue #7 / ADR-031: the provider verdicts (same map as
+  // `ErrorResponse::status` in `xmoney-api/src/errors.rs`).
+  market_data_not_found: 404,
+  market_data_rate_limited: 429,
+  market_data_timeout: 504,
+  market_data_unavailable: 502,
+  market_data_bad_response: 502,
+  market_data_unsupported: 422,
 };
 
 /** Rebuilds the REST-shaped failure from a rejected invoke. */
@@ -505,6 +520,47 @@ export class TauriApiService extends ApiService {
 
   override holdingLots(securityId: number, asOf: string): Observable<HoldingLot[]> {
     return this.call<HoldingLot[]>('owned_holdings_lots', { securityId, asOf });
+  }
+
+  // -- Market data (EPIC #3 / issue #7 — ADR-031) ----------------------------
+
+  override ownedListings(): Observable<OwnedListing[]> {
+    return this.call<OwnedListing[]>('owned_listings');
+  }
+
+  override createOwnedListing(input: ListingInput): Observable<OwnedListing> {
+    return this.call<OwnedListing>('create_owned_listing', { input });
+  }
+
+  override updateOwnedListing(id: number, input: ListingInput): Observable<OwnedListing> {
+    return this.call<OwnedListing>('update_owned_listing', { id, input });
+  }
+
+  override deleteOwnedListing(id: number): Observable<void> {
+    return this.call<void>('delete_owned_listing', { id });
+  }
+
+  override refreshQuotes(security?: number): Observable<RefreshReport> {
+    return this.call<RefreshReport>(
+      'refresh_quotes',
+      security !== undefined ? { security } : {},
+    );
+  }
+
+  override quoteStatus(): Observable<QuoteStatusReport> {
+    return this.call<QuoteStatusReport>('quote_status');
+  }
+
+  override refreshQuoteHistory(input: QuoteHistoryInput): Observable<QuoteHistoryReport> {
+    return this.call<QuoteHistoryReport>('refresh_quote_history', { input });
+  }
+
+  override quoteFx(from: string, to: string, on?: string): Observable<FxQuote> {
+    return this.call<FxQuote>('quote_fx', {
+      from,
+      to,
+      ...(on !== undefined && on !== '' ? { on } : {}),
+    });
   }
 
   // Backup & restore of the owned database (Task 014 — ADR-025).

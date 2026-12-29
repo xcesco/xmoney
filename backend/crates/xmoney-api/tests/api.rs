@@ -2,14 +2,18 @@
 //! fixture `tests/fixtures/money_test.sqlite`.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 use xmoney_api::import::ImportConfig;
+use xmoney_api::quotes::{QuoteConfig, QuoteRefreshService};
 use xmoney_api::{build_router, AppState, BackupConfig, ImportJobs};
 use xmoney_api::state::SourceSlot;
+use xmoney_core::market_data::MarketDataProvider;
 use xmoney_import::helper::HelperConfig;
+use xmoney_marketdata::fake::FakeProvider;
 use xmoney_persistence::{OwnedDatabase, SqliteDatabase};
 
 /// Locates `tests/fixtures/money_test.sqlite` by walking up from this
@@ -71,6 +75,10 @@ fn test_app_with_backup(owned: OwnedDatabase, dir: PathBuf, keep: usize) -> axum
     let db = SqliteDatabase::new(fixture_path()).expect("fixture database must open");
     build_router(AppState {
         source: SourceSlot::from_optional(Some(db)),
+        // Issue #7: the unconfigured refresh service (offline mode) —
+        // the clone precedes the `owned` move (field order = eval
+        // order); the dedicated quote tests wire a fake provider.
+        quotes: xmoney_api::quotes::QuoteRefreshService::unconfigured(owned.clone()),
         owned,
         auth: None,
         backup: BackupConfig { dir, keep },
@@ -633,9 +641,9 @@ async fn domain_master_data_endpoints() {
 async fn owned_info_endpoint() {
     let (status, body) = get(test_app(), "/api/v1/owned/info").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["schema_version"], 10);
+    assert_eq!(body["schema_version"], 11);
     let migrations = body["migrations"].as_array().unwrap();
-    assert_eq!(migrations.len(), 10);
+    assert_eq!(migrations.len(), 11);
     assert_eq!(migrations[0]["name"], "0001_init");
     assert_eq!(migrations[1]["name"], "0002_accounts_write");
     assert_eq!(migrations[2]["name"], "0003_transaction_status");
@@ -646,6 +654,7 @@ async fn owned_info_endpoint() {
     assert_eq!(migrations[7]["name"], "0008_investments");
     assert_eq!(migrations[8]["name"], "0009_currencies_write");
     assert_eq!(migrations[9]["name"], "0010_import_lineage");
+    assert_eq!(migrations[10]["name"], "0011_market_data");
     assert!(body["migrations"][0]["applied_at"].as_str().is_some());
     let tables = body["tables"].as_array().expect("tables array");
     let transactions = tables
@@ -2239,6 +2248,10 @@ fn auth_app(tag: &str, password: &str) -> axum::Router {
         .unwrap_or_else(|| "owned".to_string());
     build_router(AppState {
         source: SourceSlot::from_optional(Some(db)),
+        // Issue #7: the unconfigured refresh service (offline mode) —
+        // the clone precedes the `owned` move (field order = eval
+        // order); the dedicated quote tests wire a fake provider.
+        quotes: xmoney_api::quotes::QuoteRefreshService::unconfigured(owned.clone()),
         owned,
         auth: Some(xmoney_api::AuthConfig {
             password: password.to_string(),
@@ -2524,6 +2537,10 @@ fn sourceless_app(tag: &str) -> axum::Router {
         .unwrap_or_else(|| "owned".to_string());
     build_router(AppState {
         source: SourceSlot::empty(),
+        // Issue #7: the unconfigured refresh service (offline mode) —
+        // the clone precedes the `owned` move (field order = eval
+        // order); the dedicated quote tests wire a fake provider.
+        quotes: xmoney_api::quotes::QuoteRefreshService::unconfigured(owned.clone()),
         owned,
         auth: None,
         backup: BackupConfig {
@@ -2735,6 +2752,10 @@ fn import_app(owned: OwnedDatabase, import: ImportConfig) -> axum::Router {
     let db = SqliteDatabase::new(fixture_path()).expect("fixture database must open");
     build_router(AppState {
         source: SourceSlot::from_optional(Some(db)),
+        // Issue #7: the unconfigured refresh service (offline mode) —
+        // the clone precedes the `owned` move (field order = eval
+        // order); the dedicated quote tests wire a fake provider.
+        quotes: xmoney_api::quotes::QuoteRefreshService::unconfigured(owned.clone()),
         owned,
         auth: None,
         backup: BackupConfig {
@@ -2996,4 +3017,280 @@ async fn import_cancel_removes_staging() {
         .as_str()
         .unwrap()
         .contains("cancelled"));
+}
+
+// ---------------------------------------------------------------------------
+// Market data (EPIC #3 / issue #7, ADR-031): the listings CRUD, the
+// refresh service over the **fake** provider (no network) and the FX
+// reading — the whole surface through HTTP, plus the offline mode.
+// ---------------------------------------------------------------------------
+
+/// Seeds the owned database with one currency and two securities (the
+/// ETL owns that family in production; the tests seed it raw).
+fn seed_securities(owned: &OwnedDatabase) {
+    let conn = owned.connect().expect("connect");
+    conn.execute_batch(
+        "INSERT INTO currencies (id, source_id, name, iso_code)
+         VALUES (1, 43, 'Euro', 'EUR');
+         INSERT INTO securities (id, source_id, name, currency_id)
+         VALUES (1, 10, 'Alpha', 1), (2, 11, 'Beta', 1);",
+    )
+    .expect("seed");
+}
+
+/// A fresh owned database with the seeded securities (the tests and
+/// the refresh service share **one** database — the service clones
+/// the path, every operation opens its own connection).
+fn seeded_owned(tag: &str) -> OwnedDatabase {
+    let owned = fresh_owned(tag);
+    seed_securities(&owned);
+    owned
+}
+
+/// Builds the router over a caller-owned database and refresh service
+/// (the backup directory derives from the database's own name).
+fn market_router(owned: OwnedDatabase, quotes: QuoteRefreshService) -> axum::Router {
+    let stem = owned
+        .path()
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "owned".to_string());
+    build_router(AppState {
+        source: SourceSlot::empty(),
+        owned,
+        auth: None,
+        backup: BackupConfig {
+            dir: std::env::temp_dir().join(format!("{stem}-backups")),
+            keep: xmoney_api::backup::DEFAULT_KEEP,
+        },
+        import: test_import_config(&stem),
+        jobs: ImportJobs::new(),
+        quotes,
+    })
+}
+
+/// The fake provider wired into a service (quotes + history + FX).
+fn fake_provider() -> FakeProvider {
+    FakeProvider::new()
+        .with_quote("A2A", FakeProvider::canonical_quote("EUR"))
+        .with_history("A2A", FakeProvider::canonical_history())
+        .with_fx("EUR", "USD", 1.0677)
+}
+
+#[tokio::test]
+async fn market_data_listings_refresh_status_and_fx() {
+    let fake = fake_provider();
+    let provider: Arc<dyn MarketDataProvider> = Arc::new(fake.clone());
+    let owned = seeded_owned("marketdata");
+    let quotes = QuoteRefreshService::new(
+        owned.clone(),
+        Some(provider.clone()),
+        Some(provider),
+        QuoteConfig::defaults(),
+    );
+    let app = market_router(owned, quotes);
+
+    // Listings start empty.
+    let (status, body) = get(app.clone(), "/api/v1/owned/listings").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 0);
+
+    // Create a listing for the seeded security.
+    let input = serde_json::json!({
+        "security_id": 1, "provider": "fake", "provider_key": "A2A",
+        "currency_iso": "EUR", "manual": true,
+    });
+    let (status, body) = post_json(app.clone(), "/api/v1/owned/listings", input.clone()).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["provider"], "fake");
+    assert_eq!(body["security_name"], "Alpha");
+    let listing_id = body["id"].as_i64().expect("listing id");
+
+    // Re-creating the same identity is idempotent (the unique index
+    // routes it — the same id comes back).
+    let (status, body) = post_json(app.clone(), "/api/v1/owned/listings", input).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["id"].as_i64(), Some(listing_id));
+
+    // Validation: unknown security and blank provider are both 400
+    // (the persistence guard answers `invalid_parameter`).
+    let (status, _) = post_json(
+        app.clone(),
+        "/api/v1/owned/listings",
+        serde_json::json!({"security_id": 99, "provider": "fake", "provider_key": "X"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = post_json(
+        app.clone(),
+        "/api/v1/owned/listings",
+        serde_json::json!({"security_id": 1, "provider": "  ", "provider_key": "X"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Status before any refresh: configured, the quote stale (never
+    // fetched), no price.
+    let (status, body) = get(app.clone(), "/api/v1/owned/quotes/status").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["provider"]["configured"], true);
+    assert_eq!(body["provider"]["name"], "fake");
+    assert_eq!(body["provider"]["ttl_secs"], 300);
+    let quotes_arr = body["quotes"].as_array().unwrap();
+    assert_eq!(quotes_arr.len(), 1);
+    assert_eq!(quotes_arr[0]["security_name"], "Alpha");
+    assert_eq!(quotes_arr[0]["provider_key"], "A2A");
+    assert_eq!(quotes_arr[0]["stale"], true);
+    assert!(quotes_arr[0]["last_price"].is_null());
+
+    // Refresh: the fake provider answers and the quote is recorded
+    // through the refresh route.
+    let (status, body) = post(app.clone(), "/api/v1/owned/quotes/refresh").await;
+    assert_eq!(status, StatusCode::OK);
+    let outcomes = body["outcomes"].as_array().unwrap();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0]["kind"], "refreshed");
+    assert_eq!(outcomes[0]["price"], 100.0);
+    assert_eq!(outcomes[0]["observed_at"], "2026-06-30T12:00:00Z");
+    assert_eq!(fake.quote_calls(), 1);
+
+    // The status now carries the latest quote; still stale against
+    // the 24 h window (the fake's fixed June timestamps).
+    let (status, body) = get(app.clone(), "/api/v1/owned/quotes/status").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["quotes"][0]["last_date"], "2026-06-30");
+    assert_eq!(body["quotes"][0]["last_price"], 100.0);
+    assert_eq!(body["quotes"][0]["stale"], true);
+    assert_eq!(body["last_refresh"]["outcomes"][0]["kind"], "refreshed");
+
+    // Within the TTL cache window: no provider call, `cached`.
+    let (status, body) = post(app.clone(), "/api/v1/owned/quotes/refresh").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["outcomes"][0]["kind"], "cached");
+    assert_eq!(fake.quote_calls(), 1);
+
+    // The single-security refresh filter targets one listing.
+    let (status, body) = post(app.clone(), "/api/v1/owned/quotes/refresh?security=2").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["outcomes"].as_array().unwrap().len(), 0);
+
+    // History backfill through the same route (the canonical history
+    // is 5 points; the 06-30 one upserts over the refresh row).
+    let (status, body) = post_json(
+        app.clone(),
+        "/api/v1/owned/quotes/history",
+        serde_json::json!({"security_id": 1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["recorded"], 5);
+    assert_eq!(body["first"], "2026-06-26");
+    assert_eq!(body["last"], "2026-07-01");
+
+    // FX through the same provider; an unknown pair is null, not an
+    // error; a blank code is 400.
+    let (status, body) = get(app.clone(), "/api/v1/owned/quotes/fx?from=EUR&to=USD").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["rate"], 1.0677);
+    assert_eq!(body["provider"], "fake");
+    let (status, body) = get(app.clone(), "/api/v1/owned/quotes/fx?from=EUR&to=CHF").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["rate"].is_null());
+    let (status, _) = get(app.clone(), "/api/v1/owned/quotes/fx?from=&to=USD").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // PATCH: moving onto an identity another listing **of the same
+    // security** holds is 409 (the unique index is
+    // (security_id, provider, provider_key)); a free identity moves
+    // cleanly.
+    let (status, _) = post_json(
+        app.clone(),
+        "/api/v1/owned/listings",
+        serde_json::json!({"security_id": 1, "provider": "fake", "provider_key": "BTZ"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = send_json(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/owned/listings/{listing_id}"),
+        serde_json::json!({"security_id": 1, "provider": "fake", "provider_key": "BTZ"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, body) = send_json(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/owned/listings/{listing_id}"),
+        serde_json::json!({"security_id": 1, "provider": "fake", "provider_key": "A2AX", "mic": "MI"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["provider_key"], "A2AX");
+    assert_eq!(body["mic"], "MI");
+
+    // DELETE: 204, then the list shrinks (the observations stay).
+    let (status, _) = send_json(
+        app.clone(),
+        "DELETE",
+        &format!("/api/v1/owned/listings/{listing_id}"),
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, body) = get(app.clone(), "/api/v1/owned/listings").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 1);
+
+    // The recorded observations carry the provider routing (the
+    // refresh row + the backfill's five closes, 06-30 upserted).
+    let (status, body) = get(app.clone(), "/api/v1/owned/price-observations").await;
+    assert_eq!(status, StatusCode::OK);
+    let observations = body.as_array().unwrap();
+    assert_eq!(observations.len(), 5);
+    assert!(observations
+        .iter()
+        .all(|o| o["provider_key"] == "fake" && o["source_id"].is_null()));
+}
+
+#[tokio::test]
+async fn quote_reads_are_offline_without_a_provider() {
+    let owned = seeded_owned("quotes-offline");
+    let app = market_router(owned.clone(), QuoteRefreshService::unconfigured(owned));
+    let (status, _) = post_json(
+        app.clone(),
+        "/api/v1/owned/listings",
+        serde_json::json!({"security_id": 1, "provider": "fake", "provider_key": "A2A"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // The status endpoint keeps working: not configured, stale.
+    let (status, body) = get(app.clone(), "/api/v1/owned/quotes/status").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["provider"]["configured"], false);
+    assert!(body["provider"]["name"].is_null());
+    assert_eq!(body["quotes"][0]["stale"], true);
+
+    // The refresh answers `unconfigured` per listing — never an error.
+    let (status, body) = post(app.clone(), "/api/v1/owned/quotes/refresh").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["outcomes"][0]["kind"], "unconfigured");
+    assert!(body["outcomes"][0]["price"].is_null());
+
+    // The history backfill needs a provider: 409 source_missing.
+    let (status, body) = post_json(
+        app.clone(),
+        "/api/v1/owned/quotes/history",
+        serde_json::json!({"security_id": 1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"]["code"], "source_missing");
+
+    // FX degrades the same way: null rate, null provider.
+    let (status, body) = get(app.clone(), "/api/v1/owned/quotes/fx?from=EUR&to=USD").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["rate"].is_null());
+    assert!(body["provider"].is_null());
 }

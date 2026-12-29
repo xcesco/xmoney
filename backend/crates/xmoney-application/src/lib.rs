@@ -17,10 +17,12 @@ pub mod auth;
 pub mod backup;
 pub mod errors;
 pub mod import;
+pub mod quotes;
 pub mod state;
 
 pub use auth::{now_epoch, AuthConfig, SESSION_TTL_SECONDS};
 pub use backup::BackupConfig;
 pub use errors::ApiError;
 pub use import::{ImportConfig, ImportJobs};
+pub use quotes::{QuoteConfig, QuoteRefreshService};
 pub use state::{AppState, SourceSlot};

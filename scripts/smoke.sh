@@ -113,8 +113,8 @@ accounts_json="$(curl -fsS "${BASE}/api/v1/domain/accounts")"
 check "domain accounts carry computed balances" \
   sh -c "echo '$accounts_json' | grep -q '\"balance\":'"
 owned_json="$(curl -fsS "${BASE}/api/v1/owned/info")"
-check "owned database migrated to schema version 10 (import lineage)" \
-  sh -c "echo '$owned_json' | grep -q '\"schema_version\":10'"
+check "owned database migrated to schema version 11 (market data)" \
+  sh -c "echo '$owned_json' | grep -q '\"schema_version\":11'"
 check "owned database records the 0002_accounts_write migration" \
   sh -c "echo '$owned_json' | grep -q '\"name\":\"0002_accounts_write\"'"
 check "owned database records the 0003_transaction_status migration" \
@@ -133,6 +133,15 @@ check "owned database records the 0009_currencies_write migration" \
   sh -c "echo '$owned_json' | grep -q '\"name\":\"0009_currencies_write\"'"
 check "owned database records the 0010_import_lineage migration" \
   sh -c "echo '$owned_json' | grep -q '\"name\":\"0010_import_lineage\"'"
+check "owned database records the 0011_market_data migration" \
+  sh -c "echo '$owned_json' | grep -q '\"name\":\"0011_market_data\"'"
+# Market data (issue #7): the listings and the freshness report answer
+# without a provider round-trip — the offline reading the dashboard
+# relies on (`configured` reflects the wired provider).
+check "owned listings list answers (issue #7)" \
+  curl -fsS "${BASE}/api/v1/owned/listings"
+check "owned quotes status answers (issue #7)" \
+  curl -fsS "${BASE}/api/v1/owned/quotes/status"
 check "owned currencies list answers (issue #1)" \
   curl -fsS "${BASE}/api/v1/owned/currencies"
 check "owned database exposes the domain tables" \
