@@ -24,7 +24,7 @@ use crate::handlers::{
     __path_owned_occurrence_update, __path_owned_occurrences, __path_owned_payee_create,
     __path_owned_payee_remove, __path_owned_payee_update, __path_owned_payees,
     __path_owned_position_create, __path_owned_position_remove, __path_owned_position_update,
-    __path_owned_holdings, __path_owned_holdings_lots,
+    __path_owned_holdings, __path_owned_holdings_lots, __path_owned_portfolio_history,
     __path_owned_listing_create, __path_owned_listing_remove, __path_owned_listing_update,
     __path_owned_listings, __path_quote_fx, __path_quote_status, __path_refresh_quote_history,
     __path_refresh_quotes,
@@ -67,7 +67,8 @@ use xmoney_core::models::{
     Relationship, RelationshipKind, SchemaDump, TableSchema, TableSummary, ViewSchema,
 };
 use xmoney_core::portfolio::{
-    ConsolidatedHolding, HoldingLot, HoldingPosition, HoldingsReport, LotStatus, PortfolioTotals,
+    ConsolidatedHolding, HoldingLot, HoldingPosition, HoldingsReport, LotStatus, PortfolioHistory,
+    PortfolioHistoryPoint, PortfolioTotals,
 };
 
 /// The OpenAPI 3 document of the XMoney API.
@@ -169,6 +170,7 @@ use xmoney_core::portfolio::{
         owned_investment_transactions,
         owned_holdings,
         owned_holdings_lots,
+        owned_portfolio_history,
         owned_listings,
         owned_listing_create,
         owned_listing_update,
@@ -279,6 +281,8 @@ use xmoney_core::portfolio::{
         HoldingPosition,
         HoldingsReport,
         LotStatus,
+        PortfolioHistory,
+        PortfolioHistoryPoint,
         PortfolioTotals,
         EtlReport,
         EtlTableMigration,

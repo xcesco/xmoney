@@ -29,8 +29,9 @@ use xmoney_core::owned::{
     OwnedMigrationInfo, OwnedOccurrence, OwnedPayee, OwnedPosition, OwnedPriceObservation,
     OwnedQuoteStatus, OwnedListing, OwnedRecurrence, OwnedSecurity, OwnedTableInfo,
     OwnedTransaction, OwnedTransactionPage, ImportLineage, OwnedTransactionQuery,
-    OwnedTransferLink, PayeeInput, PortfolioGroup, PortfolioItem, PortfolioQuery,
-    PortfolioValuation, PositionInput, PriceObservationInput, PriceObservationQuery, QuoteStatus,
+    OwnedTransferLink, PayeeInput, PortfolioGroup, PortfolioHistoryQuery, PortfolioItem,
+    PortfolioQuery, PortfolioValuation, PositionInput, PriceObservationInput,
+    PriceObservationQuery, QuoteStatus,
     ProjectionItem, ProjectionQuery, RecordedQuote, RecurrenceFrequency, RecurrenceInput,
     SecurityQuote, SicMapping, SplitInput, STALE_QUOTE_DAYS, CurrencyInput, TransactionInput,
     TransactionSplit, TransactionStatus,
@@ -39,7 +40,7 @@ use xmoney_core::domain::Amount;
 use xmoney_core::market_data::{now_rfc3339, HistoryPoint};
 use xmoney_core::portfolio::{
     ConsolidatedHolding, HoldingLot, HoldingPosition, HoldingsReport, LotEvent, LotTxn,
-    PortfolioTotals, QTY_EPS, replay_lots,
+    PortfolioHistory, PortfolioHistoryPoint, PortfolioTotals, QTY_EPS, replay_lots,
 };
 use xmoney_core::repository::normalise_date;
 use xmoney_core::{Error, Result};
@@ -1899,6 +1900,146 @@ impl OwnedAccess for OwnedDatabase {
         })
     }
 
+    fn portfolio_history(&self, q: &PortfolioHistoryQuery) -> Result<PortfolioHistory> {
+        // 0. The "maximum" period (issue #9): a missing `from`
+        //    resolves to the earliest date the ledger covers — the
+        //    minimum of the security transaction dates and the price
+        //    observation dates; an uncovered ledger falls back to
+        //    `to` (an honest single-day series, never an invented
+        //    older date).
+        let from = match &q.from {
+            Some(from) => from.clone(),
+            None => {
+                let conn = self.connect()?;
+                let earliest: Option<String> = conn
+                    .query_row(
+                        "SELECT MIN(d) FROM ( \
+                           SELECT date AS d FROM transactions \
+                             WHERE security_id IS NOT NULL AND date IS NOT NULL \
+                           UNION ALL \
+                           SELECT date AS d FROM price_observations \
+                             WHERE date IS NOT NULL \
+                         )",
+                        [],
+                        |row| row.get::<_, Option<String>>(0),
+                    )
+                    .map_err(map_err)?;
+                earliest.unwrap_or_else(|| q.to.clone())
+            }
+        };
+        // 1. The grid (issue #9): the range endpoints, every
+        //    transaction date (they move the holdings) and every
+        //    observation date (they move the values). Transaction
+        //    dates are kept whole — they are few and they change the
+        //    reconstruction; observation dates are thinned evenly
+        //    (deterministically, the newest kept) when the total
+        //    exceeds the cap.
+        const MAX_POINTS: usize = 240;
+        let mut grid: BTreeSet<String> = BTreeSet::new();
+        grid.insert(from.clone());
+        grid.insert(q.to.clone());
+        {
+            let conn = self.connect()?;
+            let mut stmt = conn
+                .prepare(
+                    "SELECT DISTINCT date FROM transactions \
+                      WHERE security_id IS NOT NULL AND date IS NOT NULL \
+                        AND date >= ?1 AND date <= ?2",
+                )
+                .map_err(map_err)?;
+            let dates = stmt
+                .query_map(params![from.clone(), q.to.clone()], |row| {
+                    row.get::<_, String>(0)
+                })
+                .map_err(map_err)?;
+            for date in dates {
+                grid.insert(date.map_err(map_err)?);
+            }
+        }
+        let mut observations: BTreeSet<String> = BTreeSet::new();
+        {
+            let conn = self.connect()?;
+            let mut stmt = conn
+                .prepare(
+                    "SELECT DISTINCT date FROM price_observations \
+                      WHERE date >= ?1 AND date <= ?2",
+                )
+                .map_err(map_err)?;
+            let dates = stmt
+                .query_map(params![from.clone(), q.to.clone()], |row| {
+                    row.get::<_, String>(0)
+                })
+                .map_err(map_err)?;
+            for date in dates {
+                let d = date.map_err(map_err)?;
+                if !grid.contains(&d) {
+                    observations.insert(d);
+                }
+            }
+        }
+        if grid.len() < MAX_POINTS && !observations.is_empty() {
+            let budget = MAX_POINTS - grid.len();
+            let total = observations.len();
+            // ceil(total / budget): the thinned observation dates fit
+            // the remaining budget, endpoints of the observation set
+            // included (the newest price is the most relevant).
+            let stride = (total + budget - 1) / budget.max(1);
+            for (i, date) in observations.iter().enumerate() {
+                if grid.len() >= MAX_POINTS {
+                    break;
+                }
+                if i % stride == 0 || i == total - 1 {
+                    grid.insert(date.clone());
+                }
+            }
+        }
+        // 2. One replay per grid date — the same `holdings()` the
+        //    dashboard reads, struck at each date (the issue's
+        //    reconstruction rule: historical operations, never
+        //    today's quantities × old prices). An account filter
+        //    scopes the positions before the sums; the comparable
+        //    rule is `totals()`'s, and an empty portfolio is the
+        //    honest zero (the `None` figure means unvaluable, never
+        //    empty).
+        let mut points: Vec<PortfolioHistoryPoint> = Vec::new();
+        for date in grid {
+            let report = self.holdings(&PortfolioQuery { as_of: date.clone() })?;
+            let positions: Vec<&HoldingPosition> = report
+                .positions
+                .iter()
+                .filter(|p| q.account.map_or(true, |a| p.account_id == Some(a)))
+                .collect();
+            let comparable: Vec<&HoldingPosition> = positions
+                .iter()
+                .copied()
+                .filter(|p| p.value.is_some() && p.cost.is_some() && p.converted_value.is_some())
+                .collect();
+            let empty = positions.is_empty();
+            points.push(PortfolioHistoryPoint {
+                market_value: if empty {
+                    Some(Amount(0))
+                } else {
+                    sum_options(comparable.iter().map(|p| p.converted_value.clone()))
+                },
+                invested_cost: if empty {
+                    Some(Amount(0))
+                } else {
+                    sum_options(comparable.iter().map(|p| p.converted_cost.clone()))
+                },
+                positions: positions.len(),
+                comparable: comparable.len(),
+                complete: comparable.len() == positions.len(),
+                date,
+            });
+        }
+        Ok(PortfolioHistory {
+            from,
+            to: q.to.clone(),
+            account_id: q.account,
+            points,
+        })
+    }
+
     fn lot_history(&self, security_id: i64, q: &PortfolioQuery) -> Result<Vec<HoldingLot>> {
         let conn = self.connect()?;
         // The path id is the resource itself (the Task 012
@@ -2660,24 +2801,52 @@ fn fetch_observation(conn: &Connection, id: i64) -> Result<OwnedPriceObservation
 /// transaction's own ledger fields plus its `TRN_INV` details, the
 /// account currency resolved.
 const INVESTMENT_TRANSACTIONS_SELECT: &str = "SELECT t.id, t.source_id, t.date, t.memo, \
-       t.amount_minor, cr.iso_code, d.price_minor, d.quantity, d.commission_minor, d.lot \
+       t.amount_minor, cr.iso_code, d.price_minor, d.quantity, d.commission_minor, d.lot, \
+       (SELECT COUNT(*) \
+          FROM transfers x \
+          JOIN transactions t2 ON t2.id = x.to_transaction_id \
+          JOIN investment_details d2 ON d2.transaction_id = t2.id \
+         WHERE x.from_transaction_id = t.id \
+           AND t2.security_id = t.security_id) AS in_pair_ok, \
+       (SELECT COUNT(*) \
+          FROM transfers x \
+          JOIN transactions t2 ON t2.id = x.from_transaction_id \
+          JOIN investment_details d2 ON d2.transaction_id = t2.id \
+         WHERE x.to_transaction_id = t.id \
+           AND t2.security_id = t.security_id) AS out_pair_ok \
   FROM investment_details d \
   JOIN transactions t ON t.id = d.transaction_id \
   LEFT JOIN accounts acc ON acc.id = t.account_id \
   LEFT JOIN currencies cr ON cr.id = acc.currency_id";
 
 fn investment_tx_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OwnedInvestmentTransaction> {
+    let in_pair_ok: i64 = row.get(10)?;
+    let out_pair_ok: i64 = row.get(11)?;
+    let amount_minor: i64 = row.get(4)?;
+    // The replay's derivation (issue #9): the transfer pair wins over
+    // the amount sign, the sign wins over the buy default (a zero
+    // amount is a buy). Both legs of a pair are transfers — the pair
+    // moves the lots between accounts, it is neither purchase nor
+    // sale, and the history chart's markers key on the kind.
+    let kind = if in_pair_ok > 0 || out_pair_ok > 0 {
+        "transfer"
+    } else if amount_minor > 0 {
+        "sell"
+    } else {
+        "buy"
+    };
     Ok(OwnedInvestmentTransaction {
         transaction_id: row.get(0)?,
         source_id: row.get(1)?,
         date: row.get(2)?,
         memo: row.get(3)?,
-        amount: Amount(row.get(4)?),
+        amount: Amount(amount_minor),
         currency_iso: row.get(5)?,
         price: Amount(row.get(6)?),
         quantity: row.get(7)?,
         commission: row.get::<_, Option<i64>>(8)?.map(Amount),
         lot: row.get(9)?,
+        kind: kind.to_string(),
     })
 }
 
@@ -5457,6 +5626,359 @@ mod tests {
         // An unknown security is 404-shaped (not_found).
         let err = owned.lot_history(99, &q).expect_err("unknown security");
         assert!(matches!(err, Error::NotFound(_)), "{err:?}");
+        cleanup(&path);
+    }
+
+    // -- Portfolio history (EPIC #3 / issue #9) ------------------------------
+
+    /// The acceptance scenario (issue #9): a portfolio bought in two
+    /// tranches (10 @ 20.00 on 2026-01-01, 5 @ 30.00 on 2026-03-01)
+    /// and partially sold (4 @ 25.00 on 2026-05-01), with price
+    /// observations straddling the range (22.00 on 2026-02-01,
+    /// 25.00 on 2026-06-15). Every figure below is hand-computed.
+    fn seed_history(conn: &Connection) -> Result<()> {
+        conn.execute_batch(
+            "INSERT INTO currencies (id, source_id, name, iso_code)
+             VALUES (1, 43, 'Euro', 'EUR');
+             INSERT INTO accounts (id, source_id, name, currency_id, closed)
+             VALUES (1, 100, 'Conto test', 1, 0),
+                    (2, 101, 'Altro conto', 1, 0);
+             INSERT INTO securities (id, source_id, name, symbol, currency_id)
+             VALUES (1, 200, 'Test Alpha', '$T:ALPHA', 1);
+             INSERT INTO transactions (id, source_id, account_id, date, amount_minor, security_id)
+             VALUES (10, 1010, 1, '2026-01-01', -2000000, 1),
+                    (11, 1011, 1, '2026-03-01', -1500000, 1),
+                    (12, 1012, 1, '2026-05-01', 1000000, 1);
+             INSERT INTO investment_details (transaction_id, price_minor, quantity)
+             VALUES (10, 200000, 10.0),
+                    (11, 300000, 5.0),
+                    (12, 250000, 4.0);
+             INSERT INTO price_observations (id, source_id, security_id, date, price_minor)
+             VALUES (1, 3001, 1, '2026-02-01', 220000),
+                    (2, 3002, 1, '2026-06-15', 250000);",
+        )
+        .map_err(map_err)?;
+        Ok(())
+    }
+
+    /// Finds one grid point by date (the grid is deterministic, but
+    /// the lookup keeps the assertions readable).
+    fn point<'a>(history: &'a PortfolioHistory, date: &str) -> &'a PortfolioHistoryPoint {
+        history
+            .points
+            .iter()
+            .find(|p| p.date == date)
+            .unwrap_or_else(|| panic!("no point for {date}"))
+    }
+
+    #[test]
+    fn portfolio_history_reconstructs_bought_later_and_partially_sold() {
+        let path = temp_path("history-replay");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        let conn = owned.connect().expect("connect");
+        seed_history(&conn).expect("seed");
+        drop(conn);
+        let q = PortfolioHistoryQuery::new(
+            Some("2026-01-01".to_string()),
+            Some("2026-06-30".to_string()),
+            None,
+        )
+        .expect("query");
+        let history = owned.portfolio_history(&q).expect("history");
+        // The grid: the endpoints, every transaction date and every
+        // observation date — six points, chronologically ordered.
+        let dates: Vec<&str> = history.points.iter().map(|p| p.date.as_str()).collect();
+        assert_eq!(
+            dates,
+            vec![
+                "2026-01-01",
+                "2026-02-01",
+                "2026-03-01",
+                "2026-05-01",
+                "2026-06-15",
+                "2026-06-30"
+            ],
+            "the grid is endpoints ∪ transaction dates ∪ observation dates"
+        );
+        assert_eq!(history.from, "2026-01-01");
+        assert_eq!(history.to, "2026-06-30");
+        assert_eq!(history.account_id, None);
+
+        // Before the first observation the holdings exist but nothing
+        // is comparable: the figures stay None (unvaluable, never a
+        // zero) and `complete` labels the partial series.
+        let p = point(&history, "2026-01-01");
+        assert_eq!(p.positions, 1);
+        assert_eq!(p.comparable, 0);
+        assert_eq!(p.market_value, None);
+        assert_eq!(p.invested_cost, None);
+        assert!(!p.complete);
+
+        // At the first observation: 10 × 22.00 = 220.00, cost 200.00.
+        let p = point(&history, "2026-02-01");
+        assert_eq!(minor(&p.market_value), Some(2_200_000));
+        assert_eq!(minor(&p.invested_cost), Some(2_000_000));
+        assert_eq!(p.comparable, 1);
+        assert!(p.complete);
+
+        // The second tranche: 15 units, cost 350.00; the last-valid
+        // quote rule still prices at 22.00 → 330.00.
+        let p = point(&history, "2026-03-01");
+        assert_eq!(minor(&p.market_value), Some(3_300_000));
+        assert_eq!(minor(&p.invested_cost), Some(3_500_000));
+
+        // The FIFO sale: 4 of the 10 @ 20.00 lots go — 11 units
+        // remain, cost 6×20.00 + 5×30.00 = 270.00; valued at 22.00.
+        let p = point(&history, "2026-05-01");
+        assert_eq!(minor(&p.market_value), Some(2_420_000));
+        assert_eq!(minor(&p.invested_cost), Some(2_700_000));
+
+        // The new observation prices the remainder at 25.00; the
+        // endpoint re-uses the last-valid quote (no newer one).
+        let p = point(&history, "2026-06-15");
+        assert_eq!(minor(&p.market_value), Some(2_750_000));
+        assert_eq!(minor(&p.invested_cost), Some(2_700_000));
+        let p = point(&history, "2026-06-30");
+        assert_eq!(minor(&p.market_value), Some(2_750_000));
+        assert_eq!(minor(&p.invested_cost), Some(2_700_000));
+        assert!(p.complete);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn portfolio_history_empty_portfolio_is_the_honest_zero() {
+        let path = temp_path("history-empty");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        let conn = owned.connect().expect("connect");
+        seed_history(&conn).expect("seed");
+        drop(conn);
+        let q = PortfolioHistoryQuery::new(
+            Some("2025-12-01".to_string()),
+            Some("2026-01-15".to_string()),
+            None,
+        )
+        .expect("query");
+        let history = owned.portfolio_history(&q).expect("history");
+        let dates: Vec<&str> = history.points.iter().map(|p| p.date.as_str()).collect();
+        assert_eq!(dates, vec!["2025-12-01", "2026-01-01", "2026-01-15"]);
+        // Before the first purchase the portfolio is empty: the zero
+        // is the honest figure (`None` would mean "unvaluable").
+        let p = point(&history, "2025-12-01");
+        assert_eq!(p.positions, 0);
+        assert_eq!(p.comparable, 0);
+        assert_eq!(minor(&p.market_value), Some(0));
+        assert_eq!(minor(&p.invested_cost), Some(0));
+        assert!(p.complete);
+        // After the purchase but before any observation: held but
+        // unvaluable → None figures, complete false.
+        let p = point(&history, "2026-01-15");
+        assert_eq!(p.positions, 1);
+        assert_eq!(p.comparable, 0);
+        assert_eq!(p.market_value, None);
+        assert!(!p.complete);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn portfolio_history_account_filter_scopes_the_positions() {
+        let path = temp_path("history-filter");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        let conn = owned.connect().expect("connect");
+        seed_history(&conn).expect("seed");
+        conn.execute_batch(
+            "INSERT INTO transactions (id, source_id, account_id, date, amount_minor, security_id)
+             VALUES (13, 1013, 2, '2026-04-01', -900000, 1);
+             INSERT INTO investment_details (transaction_id, price_minor, quantity)
+             VALUES (13, 300000, 3.0);",
+        )
+        .map_err(map_err)
+        .expect("seed extra");
+        drop(conn);
+        // Unfiltered at the endpoint: both accounts' positions.
+        let q = PortfolioHistoryQuery::new(
+            Some("2026-01-01".to_string()),
+            Some("2026-06-30".to_string()),
+            None,
+        )
+        .expect("query");
+        let history = owned.portfolio_history(&q).expect("history");
+        assert_eq!(history.account_id, None);
+        let p = point(&history, "2026-06-30");
+        assert_eq!(p.positions, 2);
+        assert_eq!(p.comparable, 2);
+        // 11 × 25.00 + 3 × 25.00 = 350.00; costs 270.00 + 90.00.
+        assert_eq!(minor(&p.market_value), Some(3_500_000));
+        assert_eq!(minor(&p.invested_cost), Some(3_600_000));
+        // Scoped to account 1: the other account's rows vanish.
+        let q = PortfolioHistoryQuery::new(
+            Some("2026-01-01".to_string()),
+            Some("2026-06-30".to_string()),
+            Some(1),
+        )
+        .expect("query");
+        let history = owned.portfolio_history(&q).expect("history");
+        assert_eq!(history.account_id, Some(1));
+        let p = point(&history, "2026-06-30");
+        assert_eq!(p.positions, 1);
+        assert_eq!(p.comparable, 1);
+        assert_eq!(minor(&p.market_value), Some(2_750_000));
+        assert_eq!(minor(&p.invested_cost), Some(2_700_000));
+        cleanup(&path);
+    }
+
+    #[test]
+    fn portfolio_history_uses_the_historical_fx_rate() {
+        let path = temp_path("history-fx");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        let conn = owned.connect().expect("connect");
+        conn.execute_batch(
+            "INSERT INTO currencies (id, source_id, name, iso_code)
+             VALUES (1, 43, 'Euro', 'EUR'),
+                    (2, 24, 'Lira', 'ITL');
+             INSERT INTO accounts (id, source_id, name, currency_id, closed)
+             VALUES (1, 100, 'Conto test', 1, 0);
+             INSERT INTO securities (id, source_id, name, currency_id)
+             VALUES (1, 200, 'Test ITL', 2);
+             INSERT INTO transactions (id, source_id, account_id, date, amount_minor, security_id)
+             VALUES (10, 1010, 1, '2026-01-01', -5000000, 1);
+             INSERT INTO investment_details (transaction_id, price_minor, quantity)
+             VALUES (10, 500000, 10.0);
+             INSERT INTO price_observations (id, source_id, security_id, date, price_minor)
+             VALUES (1, 3001, 1, '2026-03-01', 500000),
+                    (2, 3002, 1, '2026-06-15', 500000);
+             -- The historical convention: each date's valuation uses
+             -- the rate effective at that date (fx_rate_map: effective
+             -- date <= as_of, the newest wins).
+             INSERT INTO fx_rates (id, from_currency_id, to_currency_id, rate, effective_date)
+             VALUES (1, 1, 2, 1000.0, '2026-01-01'),
+                    (2, 1, 2, 2000.0, '2026-05-01');",
+        )
+        .map_err(map_err)
+        .expect("seed");
+        drop(conn);
+        let q = PortfolioHistoryQuery::new(
+            Some("2026-01-01".to_string()),
+            Some("2026-06-30".to_string()),
+            None,
+        )
+        .expect("query");
+        let history = owned.portfolio_history(&q).expect("history");
+        // 10 × 50.00 ITL = 500.00 ITL; at 2026-03-01 the effective
+        // rate is 1000.0 → 0.50 EUR (5,000 minor units).
+        let p = point(&history, "2026-03-01");
+        assert_eq!(minor(&p.market_value), Some(5_000));
+        assert_eq!(minor(&p.invested_cost), Some(5_000));
+        // After 2026-05-01 the same holdings price at 2000.0 → 0.25
+        // EUR (2,500 minor units): the series follows the historical
+        // rates, never one current rate.
+        let p = point(&history, "2026-06-15");
+        assert_eq!(minor(&p.market_value), Some(2_500));
+        assert_eq!(minor(&p.invested_cost), Some(2_500));
+        cleanup(&path);
+    }
+
+    #[test]
+    fn investment_transactions_derive_buy_sell_transfer_kinds() {
+        let path = temp_path("history-kind");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        let conn = owned.connect().expect("connect");
+        conn.execute_batch(
+            "INSERT INTO currencies (id, source_id, name, iso_code)
+             VALUES (1, 43, 'Euro', 'EUR');
+             INSERT INTO accounts (id, source_id, name, currency_id, closed)
+             VALUES (1, 100, 'Conto test', 1, 0),
+                    (2, 101, 'Altro conto', 1, 0);
+             INSERT INTO securities (id, source_id, name, currency_id)
+             VALUES (1, 200, 'Test Alpha', 1);
+             -- a plain purchase (negative amount)
+             INSERT INTO transactions (id, source_id, account_id, date, amount_minor, security_id)
+             VALUES (10, 1010, 1, '2026-01-01', -2000000, 1);
+             INSERT INTO investment_details (transaction_id, price_minor, quantity)
+             VALUES (10, 200000, 10.0);
+             -- a transfer pair: both legs carry the security's details
+             INSERT INTO transactions (id, source_id, account_id, date, amount_minor, security_id)
+             VALUES (20, 1020, 1, '2026-02-01', -1000000, 1),
+                    (21, 1021, 2, '2026-02-01', 1000000, 1);
+             INSERT INTO investment_details (transaction_id, price_minor, quantity)
+             VALUES (20, 0, 10.0),
+                    (21, 0, 10.0);
+             INSERT INTO transfers (id, source_id, from_transaction_id, to_transaction_id)
+             VALUES (1, 600, 20, 21);
+             -- a plain sale (positive amount)
+             INSERT INTO transactions (id, source_id, account_id, date, amount_minor, security_id)
+             VALUES (30, 1030, 1, '2026-05-01', 1000000, 1);
+             INSERT INTO investment_details (transaction_id, price_minor, quantity)
+             VALUES (30, 250000, 4.0);",
+        )
+        .map_err(map_err)
+        .expect("seed");
+        drop(conn);
+        let rows = owned.investment_transactions(None).expect("rows");
+        // Newest first (the endpoint's ordering). The pair legs pin
+        // the precedence: the transfer pair wins over the amount
+        // sign (leg 21 is positive — a sale by sign alone).
+        let kinds: Vec<(&i64, &str)> = rows
+            .iter()
+            .map(|r| (&r.transaction_id, r.kind.as_str()))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![(&30, "sell"), (&21, "transfer"), (&20, "transfer"), (&10, "buy")]
+        );
+        cleanup(&path);
+    }
+
+    #[test]
+    fn portfolio_history_query_validates_the_range() {
+        // A missing `from` is the maximum period (issue #9): valid,
+        // the coverage start resolves in the persistence layer.
+        let q = PortfolioHistoryQuery::new(None, Some("2026-06-30".into()), None)
+            .expect("valid without from");
+        assert_eq!(q.from, None);
+        // `to` stays required, the direction rule holds when `from`
+        // is set.
+        assert!(matches!(
+            PortfolioHistoryQuery::new(None, None, None),
+            Err(Error::InvalidParameter(_))
+        ));
+        assert!(matches!(
+            PortfolioHistoryQuery::new(
+                Some("2026-06-30".into()),
+                Some("2026-01-01".into()),
+                None
+            ),
+            Err(Error::InvalidParameter(_))
+        ));
+        let q = PortfolioHistoryQuery::new(
+            Some("2026-01-01".into()),
+            Some("2026-06-30".into()),
+            None,
+        )
+        .expect("valid");
+        assert_eq!(q.from.as_deref(), Some("2026-01-01"));
+        assert_eq!(q.account, None);
+    }
+
+    /// The maximum period (issue #9): a missing `from` anchors the
+    /// series at the earliest date the ledger covers — the first
+    /// purchase here, not an invented older date.
+    #[test]
+    fn portfolio_history_maximum_period_anchors_at_the_coverage_start() {
+        let path = temp_path("history-max");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        let conn = owned.connect().expect("connect");
+        seed_history(&conn).expect("seed");
+        drop(conn);
+        let q = PortfolioHistoryQuery::new(None, Some("2026-06-30".to_string()), None)
+            .expect("query");
+        let history = owned.portfolio_history(&q).expect("history");
+        assert_eq!(history.from, "2026-01-01");
+        assert_eq!(history.to, "2026-06-30");
+        assert_eq!(history.points.first().map(|p| p.date.as_str()), Some("2026-01-01"));
+        // The full acceptance scenario still replays: the endpoint
+        // carries the final position value (11 × 25.00).
+        let last = point(&history, "2026-06-15");
+        assert_eq!(minor(&last.market_value), Some(2_750_000));
         cleanup(&path);
     }
 

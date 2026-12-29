@@ -1333,3 +1333,86 @@ warning line.
   edition (the key mechanism stays for the Twelve Data alternative).
   The registry is a point-in-time scrape (2026-12-29): new listings
   arrive via the manual mapping until the next regeneration.
+
+
+## ADR-032 — History charts: reconstructed point grid, honest gaps, buy/sell markers (EPIC #3, issue #9)
+
+- **Status**: accepted (2026-12-29, T06 implementation)
+- **Context**: EPIC #3's dashboard answers "where is the portfolio
+  *going*" — the T05 page shows today's holdings only. The issue asks
+  for a trend chart over a user-chosen period, an investments price
+  chart over the observation history, and both editions (REST +
+  Tauri) serving the same shapes. Two honesty traps shape every
+  decision below: a chart must not invent data where the ledger has
+  none (the real DB's zero-quantity SOQ rows and missing quotes), and
+  it must not plot today's quantities against old prices.
+- **Decision**:
+  - **One reconstruction endpoint**: `GET
+    /owned/portfolio/history?to=&from=&account=` (desktop:
+    `owned_portfolio_history`) replays the ADR-030 FIFO lots **at
+    every grid date** — the same `holdings()` the dashboard reads,
+    struck per date. `from` is optional: omitted, it resolves to the
+    earliest date the ledger covers (the maximum period — see the
+    scoping bullet below), never an invented older date. `PortfolioHistoryPoint { date,
+    market_value: number|null, invested_cost: number|null, positions,
+    comparable, complete }`: `null` means *unvaluable* (no quote, no
+    FX rate — never an invented zero), an **empty** portfolio at the
+    date is the honest `Some(0)`, and `complete` (`comparable ==
+    positions`) feeds the chart's coverage label ("n/m posizioni
+    valutabili"). The sums follow `PortfolioTotals`' comparable rule
+    (valued + costed + converted), keeping the series currency-safe.
+  - **The grid is event-driven**: range endpoints ∪ every
+    transaction date (they move the holdings) ∪ observation dates
+    (they move the values), thinned evenly — deterministic, the
+    newest observation kept — when the total exceeds `MAX_POINTS`
+    (240). Every plotted date is a date *something happened* or a
+    price was observed; non-trading days simply do not appear, so the
+    line never implies a valuation the ledger cannot support.
+  - **One generic chart component**: `xm-line-chart` (the UI kit)
+    owns the SVG rendering — tokens-only colours (`--xmoney-chart-1/
+    2`, `-grid`, `-baseline` in both themes, validated on the real
+    surfaces), 2 px round-join lines, ≥8 px markers with a 2 px
+    surface ring, hairline gridlines, crosshair + tooltip (mouse and
+    keyboard), a legend for ≥2 series with direct end-labels, and a
+    **table-view twin** (the accessible/non-canvas escape hatch). The
+    pages feed it series; it knows nothing of portfolios.
+  - **Gaps break the line**: a `null` value ends a path run and a new
+    `M` starts after it — never a straight interpolation across
+    unknown coverage. The investments price chart carries the standing
+    note («Le interruzioni della linea indicano date senza
+    osservazione di prezzo.») because its gaps are the common case.
+  - **Buy/sell markers ride the ledger**: the per-security
+    `investment_transactions` kinds (pair → `transfer`, else
+    amount > 0 → `sell` / `buy`) mark the price chart — triangles up
+    (buy) / down (sell) at the last valid value at or before the
+    marker date. Transfers moved a lot between accounts; they never
+    mark. A marker with no prior valid value is skipped.
+  - **Chart scoping is the page's, not the endpoint's**: the portfolio
+    chart period — the issue's full window set **1W/1M/3M/6M/YTD/
+    1Y/5Y/MAX** (`persistedSignal` with a membership validator) — and
+    its **own** account select live in the frontend: the range maths
+    (`periodRange`, day-clamped month shifts, YTD = January 1st) is
+    pure and spec-pinned, and the **maximum** period omits `from`
+    entirely — the persistence layer resolves it to the earliest date
+    the ledger covers (the minimum of the security transaction and
+    observation dates, falling back to `to` on an uncovered ledger),
+    so "maximum" never invents an older date. The endpoint expresses
+    "no account" as *omitted*, so the page keeps the `all` sentinel
+    and drops the param. The range is anchored to the page's **as-of**
+    date (the chart never runs ahead of the valuation date) and the
+    portfolio series carries `currency: null` (unconverted comparable
+    sums — the summary cards' precedent), the investments series the
+    security's quotation currency. The investments price chart stays
+    coverage-driven (the full observation history — the issue's period
+    set belongs to the portfolio trend; its axis ticks and the gaps
+    note expose the range).
+- **Consequences**: up to 240 lot replays per request (the grid cap
+  bounds the worst case; the endpoint stays synchronous in the
+  blocking pool like every other owned read). `PortfolioHistory`/
+  `PortfolioHistoryPoint` live in `xmoney_core::portfolio` (the
+  transport-neutral layer) and mirror by hand in `models.ts` — the
+  vitest/e2e pins hold both editions. The chart component is
+  dependency-free (no chart library): the bundle grows by ~6 kB raw,
+  and the same component serves the desktop edition through the DI
+  swap. Deferred: intraday granularity, benchmark overlays and
+  dual-currency comparison charts (the issue's stretch goals).

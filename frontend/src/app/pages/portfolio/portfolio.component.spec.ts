@@ -11,12 +11,14 @@ import {
   OwnedInvestmentTransaction,
   OwnedListing,
   OwnedSecurity,
+  PortfolioHistory,
   PortfolioTotals,
   QuoteRefreshOutcome,
   QuoteStatusReport,
   RefreshReport,
   SecurityQuote,
 } from '../../core/models';
+import { shiftDays, shiftMonths } from '../../core/period';
 import { PortfolioComponent } from './portfolio.component';
 
 // --- Fixtures (synthetic data only — no private figures) ----------------------
@@ -170,6 +172,7 @@ function investmentTx(
     quantity: 0,
     commission: null,
     lot: null,
+    kind: 'buy',
     ...overrides,
   };
 }
@@ -275,6 +278,35 @@ const REPORT = report({
   consolidated: [CONSOL_ENEL, CONSOL_BOND],
   totals: DEFAULT_TOTALS,
 });
+
+// --- The history chart (EPIC #3 / issue #9) -----------------------------------
+
+/** The endpoint's grid: two dates, the newest one only partially
+ * comparable (1/2) — the coverage note and the gap behaviour both
+ * key on it. */
+const HISTORY: PortfolioHistory = {
+  from: shiftMonths(TODAY, 6),
+  to: TODAY,
+  account_id: null,
+  points: [
+    {
+      date: shiftMonths(TODAY, 6),
+      market_value: 1000,
+      invested_cost: 900,
+      positions: 1,
+      comparable: 1,
+      complete: true,
+    },
+    {
+      date: TODAY,
+      market_value: 1500,
+      invested_cost: 1400,
+      positions: 2,
+      comparable: 1,
+      complete: false,
+    },
+  ],
+};
 
 const LOTS_ENEL = [
   lot({
@@ -410,6 +442,8 @@ interface PortfolioAccess {
   setTypeFilter(value: string): void;
   setCurrencyFilter(value: string): void;
   resetFilters(): void;
+  setChartAccount(value: string): void;
+  chartAccountOptions(): ReadonlyArray<{ value: string; label: string }>;
 }
 
 const access = (fixture: { componentInstance: unknown }): PortfolioAccess =>
@@ -436,14 +470,16 @@ describe('PortfolioComponent', () => {
 
   /** Grabs the four load() handles before flushing any (the
    * cancelled-sibling trap), then one lots request per distinct
-   * security. Returns the holdings request (its `as_of` param is the
-   * default-date assertion). */
+   * security and the chart's history request (load() fires it from
+   * the subscribe callback). Returns the holdings request (its
+   * `as_of` param is the default-date assertion). */
   function flushLoad(
     reportFixture: HoldingsReport = REPORT,
     quotesFixture: QuoteStatusReport = QUOTES,
     listingsFixture: OwnedListing[] = LISTINGS,
     securitiesFixture: OwnedSecurity[] = SECURITIES,
     lotsFixture: Record<number, HoldingLot[]> = LOTS,
+    historyFixture: PortfolioHistory = HISTORY,
   ) {
     const holdings = http.expectOne((r) => r.url === '/api/v1/owned/holdings');
     const quotes = http.expectOne('/api/v1/owned/quotes/status');
@@ -458,6 +494,9 @@ describe('PortfolioComponent', () => {
         .expectOne((r) => r.url === `/api/v1/owned/holdings/${id}/lots`)
         .flush(lotsFixture[+id]);
     }
+    http
+      .expectOne((r) => r.url === '/api/v1/owned/portfolio/history')
+      .flush(historyFixture);
     return holdings;
   }
 
@@ -778,6 +817,9 @@ describe('PortfolioComponent', () => {
     http
       .expectOne((r) => r.url === '/api/v1/owned/holdings/3/lots')
       .flush(null, { status: 404, statusText: 'Not Found' });
+    http
+      .expectOne((r) => r.url === '/api/v1/owned/portfolio/history')
+      .flush(HISTORY);
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
 
@@ -984,5 +1026,80 @@ describe('PortfolioComponent', () => {
     expect(detail.querySelector('[data-testid="detail-transactions"]')?.textContent).toContain(
       'Acquisto sintetico ENEL',
     );
+  });
+
+  // -- History chart (EPIC #3 / issue #9) --------------------------------------
+
+  it('renders the two-series chart with the legend and the coverage note', () => {
+    const { root } = render();
+    const chart = root.querySelector('[data-testid="portfolio-chart"]')!;
+    expect(chart).toBeTruthy();
+    // Two series → the legend and the direct end-labels.
+    expect(
+      chart.querySelectorAll('[data-testid="chart-legend"] .xm-chart__legend-item'),
+    ).toHaveLength(2);
+    expect(chart.querySelectorAll('path.xm-chart__line')).toHaveLength(2);
+    // The newest point is 1/2 comparable — the coverage note says so.
+    expect(chart.querySelector('[data-testid="chart-coverage"]')?.textContent).toContain('1/2');
+    // The chart view is the default (the table twin is opt-in).
+    expect(chart.querySelector('[data-testid="chart-table"]')).toBeNull();
+  });
+
+  it('re-requests the history when the period changes (and persists it)', () => {
+    const { fixture, root } = render();
+    const buttons = Array.from(
+      root.querySelectorAll<HTMLButtonElement>('[data-testid="chart-period"]'),
+    );
+    // The issue's window set: 1W / 1M / 3M / 6M / YTD / 1Y / 5Y / Max.
+    expect(buttons).toHaveLength(8);
+    // The persisted default is 6M.
+    expect(buttons[3].getAttribute('aria-pressed')).toBe('true');
+
+    buttons[0].click(); // 1W — a day window, not months.
+    fixture.detectChanges();
+    const request = http.expectOne((r) => r.url === '/api/v1/owned/portfolio/history');
+    expect(request.request.params.get('from')).toBe(shiftDays(TODAY, -7));
+    expect(request.request.params.get('to')).toBe(TODAY);
+    expect(request.request.params.get('account')).toBeNull();
+    request.flush(HISTORY);
+    fixture.detectChanges();
+    TestBed.flushEffects();
+    expect(localStorage.getItem('portfolio.chartPeriod')).toBe('"1w"');
+  });
+
+  it('omits the from parameter on the maximum period', () => {
+    const { fixture, root } = render();
+    const buttons = Array.from(
+      root.querySelectorAll<HTMLButtonElement>('[data-testid="chart-period"]'),
+    );
+    buttons[7].click(); // Max — the backend anchors the coverage start.
+    fixture.detectChanges();
+    const request = http.expectOne((r) => r.url === '/api/v1/owned/portfolio/history');
+    expect(request.request.params.get('from')).toBeNull();
+    expect(request.request.params.get('to')).toBe(TODAY);
+    request.flush(HISTORY);
+    fixture.detectChanges();
+    TestBed.flushEffects();
+    expect(localStorage.getItem('portfolio.chartPeriod')).toBe('"max"');
+  });
+
+  it('scopes the chart through its own account select (no account-less sentinel)', () => {
+    const { fixture, root } = render();
+    const api = access(fixture);
+    // "All" first, then the numeric account of the positions — the
+    // endpoint's `account` param cannot express the account-less
+    // sentinel, so the chart scope deliberately omits it.
+    expect(api.chartAccountOptions()).toEqual([
+      { value: 'all', label: 'Tutti i conti' },
+      { value: '10', label: 'Conto Sintetico' },
+    ]);
+
+    api.setChartAccount('10');
+    fixture.detectChanges();
+    const request = http.expectOne((r) => r.url === '/api/v1/owned/portfolio/history');
+    expect(request.request.params.get('account')).toBe('10');
+    request.flush(HISTORY);
+    fixture.detectChanges();
+    expect(root.querySelector('[data-testid="portfolio-line-chart"] svg')).toBeTruthy();
   });
 });

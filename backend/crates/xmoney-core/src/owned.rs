@@ -16,7 +16,7 @@ use utoipa::ToSchema;
 
 use crate::domain::Amount;
 use crate::market_data::HistoryPoint;
-use crate::portfolio::{HoldingLot, HoldingsReport};
+use crate::portfolio::{HoldingLot, HoldingsReport, PortfolioHistory};
 use crate::repository::{normalise_date, PageQuery};
 use crate::{Error, Result};
 
@@ -1264,6 +1264,50 @@ impl PortfolioQuery {
     }
 }
 
+/// Normalised, validated filters for the portfolio **history**
+/// (issue #9 / T06): the inclusive ISO range plus the optional
+/// account scope. `to` is required and `from <= to` is enforced when
+/// `from` is set (the projection idiom); a missing `from` is the
+/// "maximum" period — the series then starts at the earliest date
+/// the ledger covers (resolved by the persistence layer, never
+/// invented here). The UI's period selector computes the range
+/// client-side and omits `from` for the maximum window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortfolioHistoryQuery {
+    /// Inclusive start date (ISO); `None` = the earliest covered date.
+    pub from: Option<String>,
+    /// Inclusive end date (ISO).
+    pub to: String,
+    /// Restrict the series to one account, when set.
+    pub account: Option<i64>,
+}
+
+impl PortfolioHistoryQuery {
+    /// Builds a query from the raw client parameters, validating
+    /// dates and the range direction.
+    pub fn new(
+        from: Option<String>,
+        to: Option<String>,
+        account: Option<i64>,
+    ) -> Result<Self> {
+        let from = normalise_date(from, "from")?;
+        let to = normalise_date(to, "to")?
+            .ok_or_else(|| Error::InvalidParameter("'to' is required".into()))?;
+        if let Some(from) = &from {
+            if from > &to {
+                return Err(Error::InvalidParameter(format!(
+                    "'from' ({from}) must be <= 'to' ({to})"
+                )));
+            }
+        }
+        Ok(Self {
+            from,
+            to,
+            account,
+        })
+    }
+}
+
 /// One price observation (Task 012 / PRC-001): a quote of a security
 /// on a date, with its provider (`SP.src`) — or `None` on a manual
 /// entry. Observations are append-only history: the ETL re-syncs the
@@ -1662,6 +1706,13 @@ pub struct OwnedInvestmentTransaction {
     pub commission: Option<Amount>,
     /// The lot id (`TRN_INV.lott`), when set.
     pub lot: Option<i64>,
+    /// The event kind: `"buy"`, `"sell"` or `"transfer"` — the
+    /// replay's derivation (issue #9): the transfer pair wins over
+    /// the amount sign, the sign wins over the buy default, and both
+    /// legs of a pair are transfers. The history chart's markers key
+    /// on it (a transfer moves lots between accounts; it is neither
+    /// a purchase nor a sale).
+    pub kind: String,
 }
 
 /// Adds `months` calendar months to an ISO date, clamping the day of
@@ -1990,6 +2041,17 @@ pub trait OwnedAccess: Send + Sync {
     /// ledger cannot be replayed keep the positions-table fallback,
     /// flagged (`complete: false`).
     fn holdings(&self, query: &PortfolioQuery) -> Result<HoldingsReport>;
+
+    /// The portfolio **history** series (issue #9 / T06): the
+    /// cost-weighted totals replayed at every grid date of
+    /// `[from, to]`, optionally scoped to one account. The grid is
+    /// transaction dates ∪ observation dates ∪ the endpoints (capped
+    /// by even thinning of the observation dates) — every plotted
+    /// date is a date something happened or a price was observed, and
+    /// the chart never interpolates across unknown coverage. An empty
+    /// portfolio at a date is the honest zero; an unvaluable figure
+    /// stays `None` (the partial-coverage label).
+    fn portfolio_history(&self, query: &PortfolioHistoryQuery) -> Result<PortfolioHistory>;
 
     /// The lot history of one security at `query.as_of` (issue #6):
     /// every lot the replay touched — open, partially consumed **and

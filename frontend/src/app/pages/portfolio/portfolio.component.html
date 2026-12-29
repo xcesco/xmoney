@@ -143,6 +143,57 @@
       </div>
     </section>
 
+    <!-- --- History chart (EPIC #3 / issue #9) -------------------------------------- -->
+    <section class="chart-card" data-testid="portfolio-chart" aria-label="chart">
+      <mat-card>
+        <mat-card-content>
+          <div class="chart-card__head">
+            <div class="chart-card__titles">
+              <h2 class="chart-card__title">{{ settings.t('portfolio.chart.title') }}</h2>
+              @if (chartCoverage(); as coverage) {
+                <p class="chart-card__coverage" data-testid="chart-coverage">{{ coverage }}</p>
+              }
+            </div>
+            <div class="chart-card__controls">
+              <div class="chart-card__periods">
+                @for (key of periodKeys; track key) {
+                  <button
+                    type="button"
+                    class="chart-card__period"
+                    [class.chart-card__period--active]="chartPeriod() === key"
+                    [attr.aria-pressed]="chartPeriod() === key"
+                    data-testid="chart-period"
+                    (click)="setChartPeriod(key)"
+                  >
+                    {{ periodLabel(key) }}
+                  </button>
+                }
+              </div>
+              <mat-form-field class="chart-card__account">
+                <mat-label>{{ settings.t('portfolio.chart.account') }}</mat-label>
+                <mat-select
+                  [value]="chartAccount()"
+                  data-testid="chart-account"
+                  (selectionChange)="setChartAccount($event.value)"
+                >
+                  @for (option of chartAccountOptions(); track option.value) {
+                    <mat-option [value]="option.value">{{ option.label }}</mat-option>
+                  }
+                </mat-select>
+              </mat-form-field>
+            </div>
+          </div>
+          @if (chartLoading()) {
+            <div class="state-block" data-testid="chart-loading">
+              <mat-progress-spinner mode="indeterminate" diameter="36" />
+            </div>
+          } @else {
+            <xm-line-chart [series]="chartSeries()" [currency]="null" data-testid="portfolio-line-chart" />
+          }
+        </mat-card-content>
+      </mat-card>
+    </section>
+
     <!-- --- Toolbar: as-of, search, filters, show-all-fields ---------------------- -->
     <div class="toolbar" data-testid="portfolio-toolbar">
       <mat-form-field class="asof-field">

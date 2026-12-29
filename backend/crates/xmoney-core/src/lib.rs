@@ -26,7 +26,8 @@ pub use market_data::{
 };
 pub use portfolio::{
     ConsolidatedHolding, HoldingLot, HoldingPosition, HoldingsReport, Lot, LotEvent, LotReplay,
-    LotStatus, LotTxn, PortfolioTotals, QTY_EPS, replay_lots,
+    LotStatus, LotTxn, PortfolioHistory, PortfolioHistoryPoint, PortfolioTotals, QTY_EPS,
+    replay_lots,
 };
 pub use owned::{
     AccountInput, AccountKind, add_months, BudgetInput, BudgetItemInput, BudgetVariance,
@@ -34,8 +35,9 @@ pub use owned::{
     OccurrenceInput, OccurrenceQuery, OccurrenceStatus, OwnedAccess, OwnedAccount, OwnedBudget,
     OwnedBudgetItem, OwnedCategory, OwnedCurrency, OwnedInfo, OwnedInvestmentTransaction,
     OwnedOccurrence, OwnedPayee, OwnedPosition, OwnedPriceObservation, OwnedQuoteStatus,
-    OwnedRecurrence, OwnedSecurity, PortfolioGroup, PortfolioItem, PortfolioQuery,
-    PortfolioValuation, PositionInput, PriceObservationInput, PriceObservationQuery,
+    OwnedRecurrence, OwnedSecurity, PortfolioGroup, PortfolioHistoryQuery, PortfolioItem,
+    PortfolioQuery, PortfolioValuation, PositionInput, PriceObservationInput,
+    PriceObservationQuery,
     ProviderSummary, QuoteHistoryInput, QuoteHistoryReport, QuoteRefreshOutcome,
     QuoteStatus, QuoteStatusReport, RecordedQuote, RecurrenceFrequency, RecurrenceInput,
     RefreshReport, SecurityQuote, SicMapping, SplitInput, STALE_QUOTE_DAYS, TransactionInput,

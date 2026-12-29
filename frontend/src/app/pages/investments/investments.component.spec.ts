@@ -244,6 +244,52 @@ const TRANSACTIONS: OwnedInvestmentTransaction[] = [
     quantity: 10,
     commission: 0,
     lot: 1,
+    kind: 'buy',
+  },
+];
+
+/** The per-security ledger the history chart's markers key on (issue
+ * #9): a buy, a sell and a transfer — only the first two ever mark
+ * the line, and the marker dates fall inside the chart's observations. */
+const HISTORY_TXS: OwnedInvestmentTransaction[] = [
+  {
+    transaction_id: 2001,
+    source_id: 2001,
+    date: '2026-03-01',
+    memo: 'Acquisto titolo',
+    amount: -100,
+    currency_iso: 'EUR',
+    price: 20,
+    quantity: 5,
+    commission: 0,
+    lot: 2,
+    kind: 'buy',
+  },
+  {
+    transaction_id: 2002,
+    source_id: 2002,
+    date: '2026-05-01',
+    memo: 'Vendita titolo',
+    amount: 120,
+    currency_iso: 'EUR',
+    price: 24,
+    quantity: 5,
+    commission: 0,
+    lot: 1,
+    kind: 'sell',
+  },
+  {
+    transaction_id: 2003,
+    source_id: null,
+    date: '2026-06-01',
+    memo: 'Giroconto',
+    amount: 0,
+    currency_iso: 'EUR',
+    price: 0,
+    quantity: 0,
+    commission: null,
+    lot: null,
+    kind: 'transfer',
   },
 ];
 
@@ -264,13 +310,17 @@ describe('InvestmentsComponent', () => {
   afterEach(() => http.verify());
 
   /** Grabs the five load() handles before flushing any (the
-   * cancelled-sibling trap), then the history security's observations. */
+   * cancelled-sibling trap), then the history security's observations
+   * and its per-security ledger (loadObservations is a forkJoin — the
+   * url-only predicate matches the `?security=N` request because the
+   * parameterless one was already grabbed and consumed above). */
   function flushLoad(
     securities: OwnedSecurity[] = SECURITIES,
     positions: OwnedPosition[] = POSITIONS,
     portfolio: PortfolioValuation = PORTFOLIO,
     observations: OwnedPriceObservation[] | null = OBSERVATIONS,
     transactions: OwnedInvestmentTransaction[] = TRANSACTIONS,
+    historyTransactions: OwnedInvestmentTransaction[] = HISTORY_TXS,
   ) {
     const sec = http.expectOne('/api/v1/owned/securities');
     const pos = http.expectOne('/api/v1/owned/positions');
@@ -286,6 +336,9 @@ describe('InvestmentsComponent', () => {
       http
         .expectOne((request) => request.url === '/api/v1/owned/price-observations')
         .flush(observations);
+      http
+        .expectOne((request) => request.url === '/api/v1/owned/investment-transactions')
+        .flush(historyTransactions);
     }
     return pf;
   }
@@ -296,9 +349,10 @@ describe('InvestmentsComponent', () => {
     portfolio: PortfolioValuation = PORTFOLIO,
     observations: OwnedPriceObservation[] | null = OBSERVATIONS,
     transactions: OwnedInvestmentTransaction[] = TRANSACTIONS,
+    historyTransactions: OwnedInvestmentTransaction[] = HISTORY_TXS,
   ) {
     const fixture = TestBed.createComponent(InvestmentsComponent);
-    flushLoad(securities, positions, portfolio, observations, transactions);
+    flushLoad(securities, positions, portfolio, observations, transactions, historyTransactions);
     fixture.detectChanges();
     return { fixture, root: fixture.nativeElement as HTMLElement };
   }
@@ -508,6 +562,29 @@ describe('InvestmentsComponent', () => {
     expect(rows[0].querySelector('[data-testid="xm-badge"]')).toBeNull();
   });
 
+  it('charts the price history: one series, buy/sell markers, no transfer mark', () => {
+    // The observations arrive out of order — the series sorts them.
+    const { root } = render(SECURITIES, POSITIONS, PORTFOLIO, [
+      OBSERVATIONS[0],
+      { ...OBSERVATIONS[0], id: 100, source_id: 9, date: '2026-02-01', price: 20 },
+    ]);
+    const chart = root.querySelector('[data-testid="history-line-chart"]')!;
+    expect(chart).toBeTruthy();
+    // A single series never carries a legend; the line is there.
+    expect(chart.querySelector('path.xm-chart__line')).toBeTruthy();
+    expect(chart.querySelector('[data-testid="chart-legend"]')).toBeNull();
+    // The buy (2026-03-01) and the sell (2026-05-01) mark the line in
+    // ledger order; the giroconto never marks.
+    const markers = chart.querySelectorAll('path.xm-chart__marker');
+    expect(markers.length).toBe(2);
+    expect(Array.from(markers, (marker) => marker.getAttribute('data-kind'))).toEqual([
+      'buy',
+      'sell',
+    ]);
+    // The gaps note travels with the chart (investments.chart.gaps).
+    expect(chart.textContent).toContain('interruzioni');
+  });
+
   it('switching the history security refetches the observations', () => {
     const fixture = TestBed.createComponent(InvestmentsComponent);
     flushLoad();
@@ -520,6 +597,9 @@ describe('InvestmentsComponent', () => {
     http
       .expectOne((request) => request.url === '/api/v1/owned/price-observations')
       .flush([]);
+    http
+      .expectOne((request) => request.url === '/api/v1/owned/investment-transactions')
+      .flush(HISTORY_TXS);
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
     expect(root.querySelectorAll('[data-testid="observation-row"]').length).toBe(0);
@@ -582,6 +662,9 @@ describe('InvestmentsComponent', () => {
             source: null,
           },
         ]);
+      http
+        .expectOne((request) => request.url === '/api/v1/owned/investment-transactions')
+        .flush(HISTORY_TXS);
     });
     fixture.detectChanges();
     const rows = root.querySelectorAll('[data-testid="observation-row"]');
@@ -610,6 +693,9 @@ describe('InvestmentsComponent', () => {
       http
         .expectOne((request) => request.url === '/api/v1/owned/price-observations')
         .flush([]);
+      http
+        .expectOne((request) => request.url === '/api/v1/owned/investment-transactions')
+        .flush(HISTORY_TXS);
     });
     fixture.detectChanges();
     expect(root.querySelector('[data-testid="history-empty"]')).toBeTruthy();

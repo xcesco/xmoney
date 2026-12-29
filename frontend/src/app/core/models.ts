@@ -873,6 +873,13 @@ export interface PriceObservationInput {
   price: number;
 }
 
+/** The replay's derivation of a ledger transaction's kind (issue
+ * #9): a transfer-pair leg is `transfer` (the pair wins over the
+ * amount sign), a positive amount is `sell`, anything else `buy` (a
+ * zero amount defaults to buy). Mirrors the Rust mapper in
+ * `xmoney-persistence`. */
+export type InvestmentTransactionKind = 'buy' | 'sell' | 'transfer';
+
 /** One investment transaction (INV-001): a ledger transaction that
  * moved a security, with its `TRN_INV` details. Amount/currency are
  * the account ledger's own. */
@@ -893,6 +900,8 @@ export interface OwnedInvestmentTransaction {
   commission: number | null;
   /** `TRN_INV.lott`, when set. */
   lot: number | null;
+  /** The derivation above — the history chart's markers key on it. */
+  kind: InvestmentTransactionKind;
 }
 
 // -- Portfolio holdings (EPIC #3 / issue #6 — ADR-030) -------------------------
@@ -1063,6 +1072,47 @@ export interface HoldingsReport {
   positions: HoldingPosition[];
   consolidated: ConsolidatedHolding[];
   totals: PortfolioTotals;
+}
+
+// -- Portfolio history (EPIC #3 / issue #9) -----------------------------------
+
+/** One grid point of the history series: the holdings replayed at
+ * `date`. Mirrors the Rust `PortfolioHistoryPoint`. A figure is
+ * `null` when nothing was comparable at the date (unvaluable —
+ * never an invented zero); an empty portfolio is the honest `0`. */
+export interface PortfolioHistoryPoint {
+  /** ISO date the holdings were replayed at (a grid date). */
+  date: string;
+  /** Σ comparable converted market values (currency units). */
+  market_value: number | null;
+  /** Σ comparable converted remaining costs (currency units). */
+  invested_cost: number | null;
+  /** Position rows the replay held at the date (after the account
+   * filter, when the query scoped one). */
+  positions: number;
+  /** How many of them are comparable (feed the two sums). */
+  comparable: number;
+  /** `comparable === positions` — the partial-coverage label. */
+  complete: boolean;
+}
+
+/** The portfolio history series: one point per grid date over
+ * `[from, to]` (optionally scoped to one account). The grid is
+ * built by the backend — the endpoints, every transaction date and
+ * (thinned) every observation date — so every plotted date is a
+ * date something happened or a price was observed. Mirrors the Rust
+ * `PortfolioHistory`. */
+export interface PortfolioHistory {
+  /** Inclusive start of the series (ISO) — the requested `from`, or
+   * the earliest date the ledger covers when the request omitted it
+   * (the maximum period, issue #9). */
+  from: string;
+  /** Inclusive end of the requested range (ISO). */
+  to: string;
+  /** The account the series is scoped to, when filtered. */
+  account_id: number | null;
+  /** One point per grid date, chronologically ordered. */
+  points: PortfolioHistoryPoint[];
 }
 
 // -- Market data (EPIC #3 / issue #7 — ADR-031) --------------------------------

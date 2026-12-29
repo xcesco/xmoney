@@ -1,6 +1,6 @@
 //! The typed IPC command surface (issue #2, item 3).
 //!
-//! One `#[tauri::command]` per frontend API method — the same 85
+//! One `#[tauri::command]` per frontend API method — the same 86
 //! operations the REST handlers serve, calling the **same** core
 //! services and the **same** transport-neutral [`ApiError`] codes, so
 //! the frontend's error branches (`isSourceMissing`, the 409/404/422
@@ -49,11 +49,12 @@ use xmoney_core::owned::{
     OwnedCurrency, OwnedListing, OwnedInvestmentTransaction, OwnedOccurrence, OwnedPayee,
     OwnedPosition, OwnedPriceObservation, OwnedRecurrence, OwnedSecurity, OwnedTransaction,
     OwnedTransactionPage, OwnedTransactionQuery, QuoteHistoryInput, QuoteHistoryReport,
-    QuoteStatusReport, PayeeInput, PositionInput, PortfolioQuery, PortfolioValuation,
-    PriceObservationInput, PriceObservationQuery, ProjectionQuery, RecurrenceInput, RefreshReport,
-    SicMapping, SplitInput, TransactionInput, TransactionSplit, TransactionStatus,
+    QuoteStatusReport, PayeeInput, PositionInput, PortfolioHistoryQuery, PortfolioQuery,
+    PortfolioValuation, PriceObservationInput, PriceObservationQuery, ProjectionQuery,
+    RecurrenceInput, RefreshReport, SicMapping, SplitInput, TransactionInput, TransactionSplit,
+    TransactionStatus,
 };
-use xmoney_core::portfolio::{HoldingLot, HoldingsReport};
+use xmoney_core::portfolio::{HoldingLot, HoldingsReport, PortfolioHistory};
 
 /// A command's result: the same payload-or-`ApiError` pair the HTTP
 /// adapter answers with (its status map lives in `xmoney-api`).
@@ -716,6 +717,23 @@ pub async fn owned_holdings_lots(
     let owned = state.owned.clone();
     run(move || {
         PortfolioQuery::new(Some(as_of)).and_then(|query| owned.lot_history(security_id, &query))
+    })
+    .await
+}
+
+// -- Portfolio history (EPIC #3 / issue #9) ----------------------------------
+
+#[tauri::command]
+pub async fn owned_portfolio_history(
+    state: State<'_, AppState>,
+    from: Option<String>,
+    to: String,
+    account: Option<i64>,
+) -> CmdResult<PortfolioHistory> {
+    let owned = state.owned.clone();
+    run(move || {
+        PortfolioHistoryQuery::new(from, Some(to), account)
+            .and_then(|query| owned.portfolio_history(&query))
     })
     .await
 }

@@ -37,6 +37,9 @@ import { test, expect, type Page } from '@playwright/test';
  *     with expandable detail (registry identity, lots, transaction
  *     history), search/filters, the persisted view preferences and
  *     the manual refresh outcome.
+ * * 17. the EPIC #3 history charts (T06): the portfolio trend chart
+ *     (persisted period switch, account scope, table twin) and the
+ *     investments price chart (gaps note, table twin).
  *
  * Selectors are `data-testid` attributes so the suite is language-agnostic.
  *
@@ -1575,6 +1578,40 @@ test.describe('Investments (Task 012)', () => {
       .poll(async () => rows().count())
       .toBe(before);
   });
+
+  test('charts the price history: gaps note and the table twin (T06)', async ({
+    page,
+  }) => {
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/investments');
+    // A manual price makes the history deterministic: the real source's
+    // quote rows may be empty on a fresh volume, and the chart (and its
+    // gaps note) only render with observations.
+    await page.getByTestId('history-new-price').click();
+    await page.getByTestId('price-dialog-date').fill('2026-12-27');
+    await page.getByTestId('price-dialog-price').fill('99.9');
+    await page.getByTestId('price-dialog-save').click();
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+
+    const chart = page.getByTestId('history-chart');
+    await expect(chart).toBeVisible();
+    const line = chart.getByTestId('xm-line-chart');
+    await expect(line).toBeVisible();
+    // The gaps note travels with the chart (it/en).
+    await expect(chart.locator('.xm-chart__note')).toContainText(
+      /interruzioni|line breaks/i,
+    );
+    // The table twin lists the same observations; toggling back
+    // restores the plot.
+    await line.getByTestId('chart-view-toggle').click();
+    await expect(line.getByTestId('chart-table')).toBeVisible();
+    await line.getByTestId('chart-view-toggle').click();
+    await expect(line.getByTestId('chart-svg')).toBeVisible();
+  });
 });
 
 test.describe('Portfolio (EPIC #3 T05)', () => {
@@ -1734,6 +1771,46 @@ test.describe('Portfolio (EPIC #3 T05)', () => {
     await expect(page.locator('.table-scroll')).toBeVisible();
     const width = (await page.getByTestId('holdings-table').boundingBox())?.width ?? 0;
     expect(width).toBeGreaterThanOrEqual(700);
+  });
+
+  test('charts the history: period switch, account scope, table twin (T06)', async ({
+    page,
+  }) => {
+    await seed(page);
+
+    await page.goto('/portfolio');
+    const chart = page.getByTestId('portfolio-chart');
+    await expect(chart).toBeVisible();
+    // The history loads and the line chart replaces the spinner (the
+    // grid always carries points — the values may stay null, which is
+    // the honest shape, so the host renders either way).
+    await expect(page.getByTestId('portfolio-line-chart')).toBeVisible();
+
+    // Period switch: the active pill moves and the preference persists
+    // (ADR-017 write-back — poll the storage, it lags a frame). The
+    // window set is the issue's: 1W / 1M / 3M / 6M / YTD / 1Y / 5Y /
+    // Max — the first pill (1W) switches to a day window.
+    const periods = chart.getByTestId('chart-period');
+    await expect(periods).toHaveCount(8);
+    await periods.nth(0).click();
+    await expect(periods.nth(0)).toHaveAttribute('aria-pressed', 'true');
+    await expect
+      .poll(async () =>
+        page.evaluate(() => window.localStorage.getItem('portfolio.chartPeriod')),
+      )
+      .toBe('"1w"');
+
+    // The chart's own account scope (the "all" entry is the default).
+    await expect(chart.getByTestId('chart-account')).toBeVisible();
+
+    // The table twin lists the same dates; toggling back restores the
+    // plot (two series → the legend is there too).
+    const line = page.getByTestId('portfolio-line-chart');
+    await expect(line.getByTestId('chart-legend')).toBeVisible();
+    await line.getByTestId('chart-view-toggle').click();
+    await expect(line.getByTestId('chart-table')).toBeVisible();
+    await line.getByTestId('chart-view-toggle').click();
+    await expect(line.getByTestId('chart-svg')).toBeVisible();
   });
 });
 

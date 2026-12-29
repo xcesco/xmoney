@@ -393,6 +393,72 @@
   }
 }
 
+// --- History chart (EPIC #3 / issue #9) --------------------------------------------------
+
+.chart-card {
+  margin-top: var(--xmoney-space-3);
+
+  &__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--xmoney-space-3);
+    margin-bottom: var(--xmoney-space-2);
+  }
+
+  &__title {
+    margin: 0;
+    font-size: var(--xmoney-text-md-size);
+    font-weight: var(--xmoney-weight-semibold);
+  }
+
+  &__coverage {
+    margin: 0;
+    font-size: var(--xmoney-text-xs-size);
+    color: var(--xmoney-text-muted);
+  }
+
+  &__controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--xmoney-space-3);
+  }
+
+  &__periods {
+    display: inline-flex;
+    overflow: hidden;
+    border: 1px solid var(--xmoney-border);
+    border-radius: var(--xmoney-radius-full);
+  }
+
+  &__period {
+    padding: var(--xmoney-space-1) var(--xmoney-space-3);
+    border: 0;
+    background: var(--xmoney-surface);
+    color: var(--xmoney-text-muted);
+    font: inherit;
+    font-size: var(--xmoney-text-xs-size);
+    cursor: pointer;
+
+    & + & {
+      border-left: 1px solid var(--xmoney-border);
+    }
+
+    &--active {
+      background: var(--xmoney-primary);
+      color: var(--xmoney-surface);
+      font-weight: var(--xmoney-weight-medium);
+    }
+  }
+
+  &__account {
+    width: 13rem;
+    font-size: var(--xmoney-text-sm-size);
+  }
+}
+
 // --- Accessibility -------------------------------------------------------------------------
 
 .visually-hidden {

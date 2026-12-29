@@ -169,6 +169,21 @@ describe('TauriApiService (desktop transport)', () => {
     expect(ipc.argsOf('owned_transactions')).toEqual({ limit: 5, status: 'cleared' });
   });
 
+  it('omits the from argument on the maximum history period', async () => {
+    const ipc = setupIpc(() => ({
+      from: '2026-01-01',
+      to: '2026-12-29',
+      account_id: null,
+      points: [],
+    }));
+    const api = TestBed.inject(TauriApiService);
+    await firstValueFrom(api.portfolioHistory(null, '2026-12-29'));
+    // The maximum period sends only `to`: the Rust command's
+    // `from: Option<String>` arrives as None and the persistence
+    // layer anchors the earliest covered date (issue #9).
+    expect(ipc.argsOf('owned_portfolio_history')).toEqual({ to: '2026-12-29' });
+  });
+
   it('uploads the .mny file as base64 with its name and password', async () => {
     const ipc = setupIpc(() => ({ job_id: 'j1', status: 'previewed' }));
     const api = TestBed.inject(TauriApiService);

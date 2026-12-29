@@ -50,6 +50,7 @@ import {
   HealthResponse,
   HoldingLot,
   HoldingsReport,
+  PortfolioHistory,
   ImportConfirmOutput,
   ImportJobView,
   ImportLineage,
@@ -488,11 +489,22 @@ export class TauriApiService extends ApiService {
     return this.call<PortfolioValuation>('owned_portfolio', { asOf });
   }
 
-  override ownedPriceObservations(security?: number): Observable<OwnedPriceObservation[]> {
-    return this.call<OwnedPriceObservation[]>(
-      'owned_price_observations',
-      security !== undefined ? { security } : {},
-    );
+  override ownedPriceObservations(
+    security?: number,
+    from?: string,
+    to?: string,
+  ): Observable<OwnedPriceObservation[]> {
+    const args: Record<string, unknown> = {};
+    if (security !== undefined) {
+      args['security'] = security;
+    }
+    if (from !== undefined) {
+      args['from'] = from;
+    }
+    if (to !== undefined) {
+      args['to'] = to;
+    }
+    return this.call<OwnedPriceObservation[]>('owned_price_observations', args);
   }
 
   override createOwnedPriceObservation(
@@ -520,6 +532,23 @@ export class TauriApiService extends ApiService {
 
   override holdingLots(securityId: number, asOf: string): Observable<HoldingLot[]> {
     return this.call<HoldingLot[]>('owned_holdings_lots', { securityId, asOf });
+  }
+
+  // -- Portfolio history (EPIC #3 / issue #9) -------------------------------
+
+  override portfolioHistory(
+    from: string | null,
+    to: string,
+    account?: number,
+  ): Observable<PortfolioHistory> {
+    const args: Record<string, unknown> = { to };
+    if (from !== null) {
+      args['from'] = from;
+    }
+    if (account !== undefined) {
+      args['account'] = account;
+    }
+    return this.call<PortfolioHistory>('owned_portfolio_history', args);
   }
 
   // -- Market data (EPIC #3 / issue #7 — ADR-031) ----------------------------

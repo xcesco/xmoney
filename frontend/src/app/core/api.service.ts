@@ -59,6 +59,7 @@ import {
   PriceObservationInput,
   HoldingLot,
   HoldingsReport,
+  PortfolioHistory,
   FxQuote,
   ListingInput,
   OwnedListing,
@@ -476,13 +477,22 @@ export class ApiService {
     });
   }
 
-  /** The price history, ordered by date (optional security filter). */
+  /** The price history, ordered by date (optional security filter
+   * and date window). */
   ownedPriceObservations(
     security?: number,
+    from?: string,
+    to?: string,
   ): Observable<OwnedPriceObservation[]> {
     let params = new HttpParams();
     if (security !== undefined) {
       params = params.set('security', security);
+    }
+    if (from !== undefined) {
+      params = params.set('from', from);
+    }
+    if (to !== undefined) {
+      params = params.set('to', to);
     }
     return this.http.get<OwnedPriceObservation[]>(`${API_BASE}/owned/price-observations`, {
       params,
@@ -532,6 +542,27 @@ export class ApiService {
       `${API_BASE}/owned/holdings/${securityId}/lots`,
       { params: new HttpParams().set('as_of', asOf) },
     );
+  }
+
+  // -- Portfolio history (EPIC #3 / issue #9) -------------------------------
+
+  /** The portfolio history series over `[from, to]`: one point per
+   * grid date (the endpoints, every transaction date and the
+   * observation dates), each the holdings replayed **at** that date —
+   * historical operations, never today's quantities × old prices.
+   * `account` scopes the series to one account. */
+  /** The history series (issue #9). A `null` `from` is the maximum
+   * period: the parameter is omitted and the backend anchors the
+   * series at the earliest date the ledger covers. */
+  portfolioHistory(from: string | null, to: string, account?: number): Observable<PortfolioHistory> {
+    let params = new HttpParams().set('to', to);
+    if (from !== null) {
+      params = params.set('from', from);
+    }
+    if (account !== undefined) {
+      params = params.set('account', account);
+    }
+    return this.http.get<PortfolioHistory>(`${API_BASE}/owned/portfolio/history`, { params });
   }
 
   // -- Market data (EPIC #3 / issue #7 — ADR-031) ----------------------------

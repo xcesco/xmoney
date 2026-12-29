@@ -234,6 +234,20 @@ check "price observations carry the source and the price" \
 inv_txs_json="$(curl -fsS "${BASE}/api/v1/owned/investment-transactions")"
 check "investment transactions carry the ledger amount" \
   env DATA="$inv_txs_json" sh -c 'printf "%s" "$DATA" | grep -q "\"amount\":"'
+# Portfolio history (issue #9 / T06): the point grid answers with the
+# valuation shape — null market values are honest (never invented zero),
+# so the probes pin the keys, not the figures.
+history_json="$(curl -fsS "${BASE}/api/v1/owned/portfolio/history?from=$(date -d '6 months ago' +%F)&to=$(date +%F)")"
+check "portfolio history serves a point grid (issue #9)" \
+  env DATA="$history_json" sh -c 'printf "%s" "$DATA" | grep -q "\"points\":"'
+check "portfolio history points carry the valuation shape" \
+  env DATA="$history_json" sh -c 'printf "%s" "$DATA" | grep -q "\"comparable\":"'
+# The maximum period (issue #9): `from` omitted resolves to the
+# earliest covered date — the response echoes a resolved ISO date
+# (never null, never an invented older one).
+history_max_json="$(curl -fsS "${BASE}/api/v1/owned/portfolio/history?to=$(date +%F)")"
+check "portfolio history max period resolves the coverage start" \
+  env DATA="$history_max_json" sh -c 'printf "%s" "$DATA" | grep -q "\"from\":\"2"'
 # ETL (Task 004): the report is idempotent — run it and verify the
 # reconciliation verdict and the migrated transaction count. The verdict
 # is anchored to `],"ok":true` — the top-level field is the LAST one

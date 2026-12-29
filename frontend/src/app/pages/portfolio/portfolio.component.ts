@@ -30,6 +30,7 @@ import {
   OwnedInvestmentTransaction,
   OwnedListing,
   OwnedSecurity,
+  PortfolioHistory,
   PortfolioTotals,
   QuoteStatus,
   QuoteStatusReport,
@@ -40,6 +41,7 @@ import {
   MarketInstrumentIdentity,
   MarketRegistryService,
 } from '../../core/market-registry.service';
+import { PeriodKey, periodRange } from '../../core/period';
 import { SettingsService } from '../../core/settings.service';
 import { UiPreferencesService } from '../../core/ui-preferences.service';
 import { ConfirmService } from '../../ui/confirm.service';
@@ -47,6 +49,7 @@ import { AmountComponent } from '../../ui/amount.component';
 import { BadgeComponent } from '../../ui/badge.component';
 import { DeltaComponent } from '../../ui/delta.component';
 import { EmptyStateComponent } from '../../ui/empty-state.component';
+import { ChartSeries, LineChartComponent } from '../../ui/line-chart.component';
 import { XmTone } from '../../ui/tone';
 import { XMoneyIconComponent } from '../../ui/xmoney-icon.component';
 import {
@@ -76,6 +79,15 @@ type SortKey =
 
 /** The account-filter sentinel for account-less positions. */
 const NO_ACCOUNT = 'none';
+
+/** The history chart's period keys (issue #9: 1W, 1M, 3M, 6M, YTD,
+ * 1Y, 5Y and the maximum) and the persisted-value validator (a
+ * hand-written storage value must be one of them). */
+const PERIOD_KEYS: readonly PeriodKey[] = ['1w', '1m', '3m', '6m', 'ytd', '1y', '5y', 'max'];
+
+function isPeriodKey(value: unknown): value is PeriodKey {
+  return typeof value === 'string' && (PERIOD_KEYS as readonly string[]).includes(value);
+}
 
 /** One acquisition summary derived from a security's FIFO lots. */
 interface AcquisitionSummary {
@@ -115,6 +127,7 @@ interface FilterOption {
     BadgeComponent,
     DeltaComponent,
     EmptyStateComponent,
+    LineChartComponent,
     MatButton,
     MatCard,
     MatCardContent,
@@ -180,6 +193,18 @@ export class PortfolioComponent {
     'portfolio.autoRefresh',
     false,
   );
+  /** The chart's window (persisted, ADR-017). */
+  protected readonly chartPeriod = this.prefs.persistedSignal<PeriodKey>(
+    'portfolio.chartPeriod',
+    '6m',
+    { validate: isPeriodKey },
+  );
+  /** The chart's own account scope: `'all'` or a numeric id — the
+   * history endpoint has no account-less sentinel, so the chart scope
+   * deliberately omits it. */
+  protected readonly chartAccount = signal('all');
+  protected readonly chartHistory = signal<PortfolioHistory | null>(null);
+  protected readonly chartLoading = signal(false);
 
   private autoRefreshTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -483,6 +508,111 @@ export class PortfolioComponent {
       : this.settings.t('portfolio.quotes.lastRefresh', { at: formatStamp(at) });
   });
 
+  // -- History chart (EPIC #3 / issue #9) --------------------------------------------
+
+  protected readonly periodKeys = PERIOD_KEYS;
+
+  /** The chart's account select: "all" first, then the numeric
+   * accounts of the positions (sorted). Account-less positions have
+   * no entry here — the endpoint's `account` param cannot express
+   * the sentinel, so the chart scope simply omits them. */
+  protected readonly chartAccountOptions = computed<readonly FilterOption[]>(() => {
+    const seen = new Map<string, string>();
+    for (const position of this.positions()) {
+      if (position.account_id === null) continue;
+      const value = String(position.account_id);
+      if (!seen.has(value)) seen.set(value, position.account_name ?? value);
+    }
+    const accounts = [...seen.entries()]
+      .map(([value, label]) => ({ value, label }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+    return [{ value: 'all', label: this.settings.t('portfolio.chart.accountAll') }, ...accounts];
+  });
+
+  /** The two series of the history endpoint (market value / remaining
+   * cost). A `null` figure stays `null`: the chart breaks the line
+   * there instead of inventing a zero. */
+  protected readonly chartSeries = computed<readonly ChartSeries[]>(() => {
+    const history = this.chartHistory();
+    if (history === null) return [];
+    return [
+      {
+        label: this.settings.t('portfolio.chart.marketValue'),
+        color: 'chart-1',
+        points: history.points.map((point) => ({ date: point.date, value: point.market_value })),
+      },
+      {
+        label: this.settings.t('portfolio.chart.investedCost'),
+        color: 'chart-2',
+        points: history.points.map((point) => ({ date: point.date, value: point.invested_cost })),
+      },
+    ];
+  });
+
+  /** The newest point's coverage label ("n/m positions valued"). */
+  protected readonly chartCoverage = computed<string | null>(() => {
+    const last = this.chartHistory()?.points.at(-1);
+    if (last === undefined) return null;
+    return this.settings.t('portfolio.chart.coverage', {
+      n: last.comparable.toString(),
+      m: last.positions.toString(),
+    });
+  });
+
+  protected periodLabel(key: PeriodKey): string {
+    switch (key) {
+      case '1w':
+        return this.settings.t('portfolio.chart.period1w');
+      case '1m':
+        return this.settings.t('portfolio.chart.period1m');
+      case '3m':
+        return this.settings.t('portfolio.chart.period3m');
+      case '6m':
+        return this.settings.t('portfolio.chart.period6m');
+      case 'ytd':
+        return this.settings.t('portfolio.chart.periodytd');
+      case '1y':
+        return this.settings.t('portfolio.chart.period1y');
+      case '5y':
+        return this.settings.t('portfolio.chart.period5y');
+      case 'max':
+        return this.settings.t('portfolio.chart.periodmax');
+    }
+  }
+
+  protected setChartPeriod(key: PeriodKey): void {
+    this.chartPeriod.set(key);
+    this.loadChart();
+  }
+
+  protected setChartAccount(value: string): void {
+    this.chartAccount.set(value);
+    this.loadChart();
+  }
+
+  /** The history window: the period key measured back from the
+   * dashboard's as-of date — the chart never runs ahead of the
+   * valuation date. Re-runs with the page load and on any scope
+   * change. */
+  private loadChart(): void {
+    const range = periodRange(this.chartPeriod(), this.asOf());
+    const account = this.chartAccount();
+    this.chartLoading.set(true);
+    this.api
+      .portfolioHistory(range.from, range.to, account === 'all' ? undefined : Number(account))
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (history) => {
+          this.chartHistory.set(history);
+          this.chartLoading.set(false);
+        },
+        error: () => {
+          this.chartHistory.set(null);
+          this.chartLoading.set(false);
+        },
+      });
+  }
+
   // -- Loading ------------------------------------------------------------------------------
 
   constructor() {
@@ -518,6 +648,7 @@ export class PortfolioComponent {
           this.expanded.set({});
           this.loading.set(false);
           this.loadLots();
+          this.loadChart();
         },
         error: (err: unknown) => {
           this.errorMessage.set(err instanceof Error ? err.message : String(err));

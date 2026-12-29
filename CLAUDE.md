@@ -1044,6 +1044,68 @@ machine/session specifics learned while building Tasks 001–003.
   page (690 kB at issue #2) — the portfolio chunk is lazy; the
   1 MB error budget holds.
 
+## Frontend/backend pitfalls (EPIC #3 — T06 history charts, issue #9)
+
+- **The desktop command count is 86** (issue #9 added
+  `owned_portfolio_history`): the 86 `override` methods in
+  `tauri-api.service.ts` ↔ the 86 names in `commands.rs`
+  (`generate_handler!` in `lib.rs`) — the doc comments in
+  `commands.rs:3`/`lib.rs:27` and the T04 line above ("85") bump
+  together. A naive `grep -c "invoke("` reads 0 (the service uses
+  `this.call`) and a flat `generate_handler!` extraction overcounts
+  (multi-line call sites put the name on its own line).
+- **TS4111 (`noPropertyAccessFromIndexSignature`)**: building the
+  Tauri args object — `args.account` on a `Record<string, unknown>`
+  is a compile error; bracket access (`args['account'] = account;`)
+  is the pattern (the `private call` helper is untouched).
+- **The chart component's inputs are `readonly`**
+  (`input.required<readonly ChartSeries[]>()`,
+  `input<readonly ChartMarker[]>([])`) and `valueOf` must be
+  **protected** (the template reads it — TS2341 on private).
+- **`buildPath`'s gap rule needs the run reset**: after
+  `runs.push(d)` in the null branch, `d = ''` — without it the
+  pre-gap run duplicates into the post-gap run (the spec caught
+  three `M` commands where two were expected).
+- **The investments spec's reload sites all flush two requests**:
+  `loadObservations` is a forkJoin of the observations **and** the
+  per-security investment-transactions; every reload path (switch
+  security, price dialog, delete) flushes both. The url-only
+  predicate `(r) => r.url === '…'` matches the global **and** the
+  per-security request — `flushLoad` grabs the parameterless global
+  handle first, so a later predicate flush gets the per-security
+  one (the `expectOne`-consumes family).
+- **The period keys are i18n literals** (`period1w`…`periodmax`,
+  both dictionaries): `'portfolio.chart.period.' + key` in a
+  template is the TS2345 trap again. The labels are the compact
+  codes the issue itself uses (1W/1M/3M/6M/YTD/1Y/5Y/Max) — eight
+  word-form labels would wrap the pill row.
+- **The period set is eight keys** (`1w/1m/3m/6m/ytd/1y/5y/max`,
+  `PERIOD_KEYS` + `isPeriodKey` membership validator): the e2e
+  pins `toHaveCount(8)` and the first pill's persisted value
+  `'"1w"'`; the default `'6m'` stays valid across a storage written
+  by an older build (membership, not position).
+- **The maximum period omits `from` end-to-end**:
+  `PortfolioHistoryQuery.from` is `Option<String>` (None = the
+  coverage start, resolved in persistence as the MIN of the
+  security-transaction and observation dates, falling back to
+  `to`); the api handler's param and the desktop command's arg are
+  `Option<String>`; the frontend's `periodRange` returns
+  `from: null` for `'max'` and both services omit the key/param.
+  `PortfolioHistory.from` in the response is always the **resolved**
+  date.
+- **smoke.sh's probe tails**: the pattern's opening `"` must be
+  closed by a **bare** `"` before the closing `'` —
+  `sh -c '… grep -q "\"key\":` + `"` + `'`. An escaped `\"` right
+  before the `'` leaves the dash double-quote unterminated
+  ("Syntax error: Unterminated quoted string" — the `check` helper
+  swallows it into a FAIL). When the quoting looks right but the
+  probe fails, `od -c` the line.
+- **Budget state after T06**: the initial bundle warns at 707 kB
+  (pre-existing, the portfolio chunk is lazy) and
+  `portfolio.component.scss` at 7.63 kB compiled against the 4 kB
+  warn / 8 kB error — warning-only, accepted (the gallery precedent).
+  Vitest is at **319** tests (30 files).
+
 ## Git
 
 - Branch `master`; remote `origin` = `git@github.com:xcesco/xmoney.git`

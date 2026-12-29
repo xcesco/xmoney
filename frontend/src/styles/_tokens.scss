@@ -41,6 +41,15 @@ $light: (
   'negative': #be123c,           // rose-700
   'warning': #b45309,            // amber-700
   'glow-alpha': 22%,             // neon glow strength (light)
+  // Chart series palette (EPIC #3 / issue #9 — the dataviz method):
+  // validated with the skill's six checks on the light surface
+  // (#0d9488 teal-600 + #6d28d9 violet-700, ALL PASS on #ffffff).
+  // The chart chrome (grid/baseline) follows the reference palette's
+  // one-step-off-the-surface rule.
+  'chart-1': #0d9488,
+  'chart-2': #6d28d9,
+  'chart-grid': #e7e7e7,
+  'chart-baseline': #c2c2c2,
 );
 
 // --- Dark theme semantics ---------------------------------------------------
@@ -58,6 +67,13 @@ $dark: (
   'negative': #fb7185,
   'warning': #fbbf24,
   'glow-alpha': 38%,
+  // Dark steps selected against the dark surface (#182235), never an
+  // automatic flip: #0d9488 keeps its identity, the violet steps up to
+  // #8b5cf6 (ALL PASS on #182235 — #7c3aed failed the 3:1 contrast).
+  'chart-1': #0d9488,
+  'chart-2': #8b5cf6,
+  'chart-grid': #303030,
+  'chart-baseline': #474747,
 );
 
 // Tone → colour-token mapping shared by the generic UI components

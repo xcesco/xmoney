@@ -2227,6 +2227,120 @@ async fn owned_holdings_flow() {
 }
 
 // ---------------------------------------------------------------------------
+// Portfolio history (EPIC #3 / issue #9)
+// ---------------------------------------------------------------------------
+
+/// The history endpoint over the fixture: the grid anchors the
+/// requested endpoints and includes the buy's transaction date
+/// (2026-04-20) and the observation date (2026-06-15) — every plotted
+/// date is a date something happened; every point carries the
+/// contract's keys with the comparable/complete coherence; the
+/// account filter echoes; the range validation holds.
+#[tokio::test]
+async fn owned_portfolio_history_endpoint() {
+    let app = fresh_app("history");
+    let (status, _) = post(app.clone(), "/api/v1/owned/etl").await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = get(
+        app.clone(),
+        "/api/v1/owned/portfolio/history?from=2026-01-01&to=2026-06-30",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["from"], "2026-01-01");
+    assert_eq!(body["to"], "2026-06-30");
+    assert!(body["account_id"].is_null());
+    let points = body["points"].as_array().unwrap().clone();
+    assert!(!points.is_empty());
+    // The endpoints anchor the requested range, chronologically.
+    assert_eq!(points.first().unwrap()["date"], "2026-01-01");
+    assert_eq!(points.last().unwrap()["date"], "2026-06-30");
+    // The transaction date and the observation date join the grid.
+    assert!(
+        points.iter().any(|p| p["date"] == serde_json::json!("2026-04-20")),
+        "the transaction date joins the grid"
+    );
+    assert!(
+        points.iter().any(|p| p["date"] == serde_json::json!("2026-06-15")),
+        "the observation date joins the grid"
+    );
+    // Every point carries the contract's keys with a coherent verdict.
+    for p in &points {
+        assert!(p["date"].is_string());
+        assert!(p["market_value"].is_number() || p["market_value"].is_null());
+        assert!(
+            p["invested_cost"].is_number() || p["invested_cost"].is_null()
+        );
+        let pos = p["positions"].as_i64().expect("positions is an integer");
+        let cmp = p["comparable"].as_i64().expect("comparable is an integer");
+        assert!(cmp <= pos, "comparable <= positions");
+        assert_eq!(
+            p["complete"].as_bool().expect("complete is a boolean"),
+            cmp == pos,
+            "complete == (comparable == positions)"
+        );
+    }
+    // At the endpoint the fixture's ledger position is valued by the
+    // fresh 2026-06-15 quote — the series carries a comparable
+    // figure there (the three fallback positions stay non-comparable:
+    // no cost basis / no quote, so `complete` is false, exactly like
+    // the holdings totals).
+    let last = points.last().unwrap();
+    assert!(last["comparable"].as_i64().unwrap() >= 1);
+    assert!(last["market_value"].is_number());
+    assert!(!last["complete"].as_bool().unwrap());
+
+    // -- The account filter echoes and scopes.
+    let (_, accounts) = get(app.clone(), "/api/v1/owned/accounts").await;
+    let acc_id = accounts[0]["id"].as_i64().expect("account id");
+    let (status, body) = get(
+        app.clone(),
+        &format!(
+            "/api/v1/owned/portfolio/history?from=2026-01-01&to=2026-06-30&account={acc_id}"
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["account_id"], acc_id);
+    let scoped = body["points"].as_array().unwrap();
+    let scoped_last = scoped.last().unwrap();
+    assert!(scoped_last["positions"].as_i64().unwrap() <= last["positions"].as_i64().unwrap());
+
+    // -- The range validation: `to` required, from <= to, ISO.
+    let (status, _) = get(app.clone(), "/api/v1/owned/portfolio/history").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = get(app.clone(), "/api/v1/owned/portfolio/history?from=2026-01-01").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = get(
+        app.clone(),
+        "/api/v1/owned/portfolio/history?from=2026-06-30&to=2026-01-01",
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = get(
+        app.clone(),
+        "/api/v1/owned/portfolio/history?from=31/12/2025&to=2026-06-30",
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // -- The maximum period (issue #9): a missing `from` anchors the
+    //    series at the earliest date the ledger covers — at or below
+    //    the buy's transaction date (2026-04-20), never above the
+    //    requested `to`, and the first point carries it.
+    let (status, body) = get(app.clone(), "/api/v1/owned/portfolio/history?to=2026-06-30").await;
+    assert_eq!(status, StatusCode::OK);
+    let from = body["from"].as_str().expect("from is a string");
+    assert!(from <= "2026-04-20", "coverage anchors at/below the first buy");
+    assert!(from <= "2026-06-30");
+    let points = body["points"].as_array().unwrap().clone();
+    assert!(!points.is_empty());
+    assert_eq!(points.first().unwrap()["date"], serde_json::json!(from));
+    assert_eq!(points.last().unwrap()["date"], serde_json::json!("2026-06-30"));
+}
+
+// ---------------------------------------------------------------------------
 // Authentication (Task 013)
 // ---------------------------------------------------------------------------
 

@@ -37,6 +37,7 @@ import { ConfirmService } from '../../ui/confirm.service';
 import { BadgeComponent } from '../../ui/badge.component';
 import { EmptyStateComponent } from '../../ui/empty-state.component';
 import { AmountComponent } from '../../ui/amount.component';
+import { ChartMarker, ChartSeries, LineChartComponent } from '../../ui/line-chart.component';
 import { XMoneyIconComponent } from '../../ui/xmoney-icon.component';
 import { XmTone } from '../../ui/tone';
 import {
@@ -68,6 +69,7 @@ const todayIso = (): string => new Date().toISOString().slice(0, 10);
     AmountComponent,
     BadgeComponent,
     EmptyStateComponent,
+    LineChartComponent,
     MatButton,
     MatCard,
     MatCardContent,
@@ -109,6 +111,12 @@ export class InvestmentsComponent {
 
   /** The security whose price history is shown; `null` = none. */
   protected readonly historySecurityId = signal<number | null>(null);
+
+  /** The buy/sell markers of the selected security's chart (issue
+   * #9): the ledger transactions of *that* security — the global
+   * list carries no `security_id`, so they come from the per-security
+   * endpoint alongside the observations. */
+  protected readonly historyMarkers = signal<ChartMarker[]>([]);
 
   /** The registry search query (name or symbol, case-insensitive). */
   protected readonly search = signal('');
@@ -211,16 +219,56 @@ export class InvestmentsComponent {
     const securityId = this.historySecurityId();
     if (securityId === null) {
       this.observations.set([]);
+      this.historyMarkers.set([]);
       return;
     }
-    this.api
-      .ownedPriceObservations(securityId)
+    forkJoin({
+      observations: this.api.ownedPriceObservations(securityId),
+      transactions: this.api.ownedInvestmentTransactions(securityId),
+    })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (observations) => this.observations.set(observations),
-        error: () => this.observations.set([]),
+        next: ({ observations, transactions }) => {
+          this.observations.set(observations);
+          // Transfers moved a lot between accounts, they did not
+          // open or close a position: the chart marks buys and sells.
+          const markers: ChartMarker[] = [];
+          for (const transaction of transactions) {
+            if (transaction.kind === 'transfer' || transaction.date === null) continue;
+            markers.push({ date: transaction.date, kind: transaction.kind });
+          }
+          this.historyMarkers.set(markers);
+        },
+        error: () => {
+          this.observations.set([]);
+          this.historyMarkers.set([]);
+        },
       });
   }
+
+  // -- Price chart (EPIC #3 / issue #9) --------------------------------------------
+
+  /** The chart's single series: one point per observation, sorted by
+   * date (the table twin below stays the full record). */
+  protected readonly historySeries = computed<readonly ChartSeries[]>(() => {
+    if (this.historySecurityId() === null) return [];
+    return [
+      {
+        label: this.settings.t('investments.chart.price'),
+        color: 'chart-1',
+        points: [...this.observations()]
+          .sort((a, b) => a.date.localeCompare(b.date))
+          .map((observation) => ({ date: observation.date, value: observation.price })),
+      },
+    ];
+  });
+
+  /** The observations' currency (the security's quotation currency);
+   * `null` renders plain decimals. */
+  protected readonly historyCurrency = computed<string | null>(() => {
+    const securityId = this.historySecurityId();
+    return securityId === null ? null : this.currencyOf(securityId);
+  });
 
   /** Re-values the portfolio at a new date (empty keeps the old one —
    * the backend 400s on a missing as_of). */

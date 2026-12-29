@@ -24,7 +24,7 @@ use tauri::Manager as _;
 /// a failing start with the message kept intact.
 ///
 /// The handler list is the whole command surface: one entry per
-/// frontend API method — exactly the 85 `invoke()` names in
+/// frontend API method — exactly the 86 `invoke()` names in
 /// `core/tauri-api.service.ts`.
 pub fn run() {
     tauri::Builder::default()
@@ -113,6 +113,8 @@ pub fn run() {
             // Portfolio holdings (issue #6).
             commands::owned_holdings,
             commands::owned_holdings_lots,
+            // Portfolio history (issue #9).
+            commands::owned_portfolio_history,
             // Market data (EPIC #3 / issue #7).
             commands::owned_listings,
             commands::create_owned_listing,

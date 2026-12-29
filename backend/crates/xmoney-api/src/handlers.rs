@@ -18,14 +18,15 @@ use xmoney_core::owned::{
     OwnedAccess, OwnedAccount, OwnedBudget, OwnedBudgetItem, OwnedCategory, OwnedCurrency,
     OwnedInfo, OwnedInvestmentTransaction, OwnedOccurrence, OwnedPayee, OwnedPosition,
     OwnedPriceObservation, OwnedRecurrence, OwnedSecurity, OwnedListing, OwnedTransaction,
-    OwnedTransactionPage, OwnedTransactionQuery, PayeeInput, PositionInput, PortfolioQuery,
-    PortfolioValuation, PriceObservationInput, PriceObservationQuery, ProjectionQuery,
+    OwnedTransactionPage, OwnedTransactionQuery, PayeeInput, PositionInput, PortfolioHistoryQuery,
+    PortfolioQuery, PortfolioValuation, PriceObservationInput, PriceObservationQuery,
+    ProjectionQuery,
     QuoteHistoryInput, QuoteHistoryReport, QuoteStatusReport, RecurrenceInput, RefreshReport,
     SicMapping, SplitInput,
     TransactionInput, TransactionSplit, TransactionStatus,
 };
 use xmoney_core::EtlReport;
-use xmoney_core::portfolio::{HoldingLot, HoldingsReport};
+use xmoney_core::portfolio::{HoldingLot, HoldingsReport, PortfolioHistory};
 use xmoney_core::models::{
     DatabaseInfo, HealthCheck, HealthResponse, RecordPage, Relationship, SchemaDump, TableSchema,
     TableSummary,
@@ -1784,6 +1785,52 @@ pub async fn owned_portfolio(
     Ok(Json(
         blocking(move || {
             PortfolioQuery::new(params.as_of).and_then(|query| owned.portfolio(&query))
+        })
+        .await
+        .map_err(api_error)?,
+    ))
+}
+
+/// Query parameters of `GET /owned/portfolio/history`.
+#[derive(Deserialize, IntoParams)]
+pub struct PortfolioHistoryParams {
+    /// Inclusive start date, ISO `YYYY-MM-DD` (omitted: the series
+    /// starts at the earliest date the ledger covers — the maximum
+    /// period, issue #9).
+    pub from: Option<String>,
+    /// Inclusive end date, ISO `YYYY-MM-DD` (required).
+    pub to: Option<String>,
+    /// Restrict the series to one account (owned handle).
+    pub account: Option<i64>,
+}
+
+/// `GET /api/v1/owned/portfolio/history?from=&to=&account=` — the
+/// portfolio history series (issue #9 / T06): the cost-weighted
+/// totals **replayed at every grid date** of the range (transaction
+/// dates ∪ observation dates ∪ the endpoints, capped), optionally
+/// scoped to one account. An empty portfolio at a date is the honest
+/// zero; an unvaluable figure stays `None` (the partial-coverage
+/// label) — the chart never interpolates across unknown coverage.
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/portfolio/history",
+    tag = "owned",
+    params(PortfolioHistoryParams),
+    responses(
+        (status = 200, description = "The portfolio history series, one point per grid date", body = PortfolioHistory),
+        (status = 400, description = "Invalid input (missing/malformed dates or a reversed range)", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_portfolio_history(
+    State(state): State<AppState>,
+    Query(params): Query<PortfolioHistoryParams>,
+) -> Result<Json<PortfolioHistory>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(
+        blocking(move || {
+            PortfolioHistoryQuery::new(params.from, params.to, params.account)
+                .and_then(|query| owned.portfolio_history(&query))
         })
         .await
         .map_err(api_error)?,

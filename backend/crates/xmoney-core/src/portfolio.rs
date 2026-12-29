@@ -555,6 +555,56 @@ pub struct HoldingsReport {
     pub totals: PortfolioTotals,
 }
 
+// -- The portfolio history series (issue #9 / T06) ----------------------------
+
+/// One date of the portfolio history (issue #9): the cost-weighted
+/// totals of the holdings **replayed at that date** — never today's
+/// quantities multiplied by old prices (the issue's reconstruction
+/// rule). `market_value` / `invested_cost` sum the *comparable* rows
+/// (valued, costed and converted — the [`PortfolioTotals`] rule), so
+/// they stay currency-safe within one reporting currency. An **empty**
+/// portfolio at the date is the honest `Some(0)`; a figure the replay
+/// could not value (no quote, no rate) stays `None` — the chart breaks
+/// the line there instead of interpolating across unknown coverage.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct PortfolioHistoryPoint {
+    /// ISO date the holdings were replayed at (a grid date).
+    pub date: String,
+    /// Σ comparable converted market values; `Some(0)` on an empty
+    /// portfolio, `None` when nothing was comparable.
+    pub market_value: Option<Amount>,
+    /// Σ comparable converted remaining costs (same rule).
+    pub invested_cost: Option<Amount>,
+    /// How many position rows the replay held at the date (after the
+    /// account filter, when the query scoped one).
+    pub positions: usize,
+    /// How many of them are comparable (feed the two sums).
+    pub comparable: usize,
+    /// `comparable == positions` — the partial-coverage label the
+    /// chart renders next to the series (the `complete` spelling).
+    pub complete: bool,
+}
+
+/// The portfolio history series (issue #9 / T06): one point per grid
+/// date over `[from, to]` (optionally scoped to one account), the
+/// chart's payload. The grid is built by the persistence layer —
+/// transaction dates ∪ observation dates ∪ the endpoints, capped —
+/// so every plotted date is a date something happened or a date a
+/// price was observed; the endpoints anchor the requested range.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct PortfolioHistory {
+    /// Inclusive start of the series (ISO) — the requested `from`,
+    /// or the earliest date the ledger covers when the request
+    /// omitted it (the maximum period, issue #9).
+    pub from: String,
+    /// Inclusive end of the requested range (ISO).
+    pub to: String,
+    /// The account the series is scoped to, when filtered.
+    pub account_id: Option<i64>,
+    /// One point per grid date, chronologically ordered.
+    pub points: Vec<PortfolioHistoryPoint>,
+}
+
 // -- Tests (the issue #6 acceptance fixtures) --------------------------------
 
 #[cfg(test)]

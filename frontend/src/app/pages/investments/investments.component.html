@@ -253,6 +253,15 @@
           data-testid="history-empty"
         />
       } @else {
+        <div class="history-chart" data-testid="history-chart">
+          <xm-line-chart
+            [series]="historySeries()"
+            [markers]="historyMarkers()"
+            [currency]="historyCurrency()"
+            [note]="'investments.chart.gaps'"
+            data-testid="history-line-chart"
+          />
+        </div>
         <div class="table-scroll">
           <table class="row-table" data-testid="history-table">
             <tr class="head-row">

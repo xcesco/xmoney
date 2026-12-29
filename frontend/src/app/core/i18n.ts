@@ -901,6 +901,41 @@ export const it = {
   'gallery.tone.neutral': 'Neutro',
   'gallery.tone.info': 'Info',
   'gallery.tone.warning': 'Attenzione',
+
+  // -- Charts (EPIC #3 / issue #9) --------------------------------------------
+  // Generic chart-kit labels plus the two pages' chart cards. The
+  // period keys are literals (period1w…periodmax, the issue's window
+  // set): concatenating `'portfolio.chart.period.' + key` in a
+  // template is the TS2345 trap, and the literal keys need no cast.
+  // The labels are the compact codes the issue itself uses (1W, 1M,
+  // 3M, …) — eight word-form labels would wrap the pill row.
+
+  'charts.date': 'Data',
+  'charts.empty': 'Nessun dato da rappresentare.',
+  'charts.tableView': 'Tabella',
+  'charts.chartView': 'Grafico',
+  'charts.markerBuy': 'Acquisto',
+  'charts.markerSell': 'Vendita',
+
+  'portfolio.chart.title': 'Andamento del portafoglio',
+  'portfolio.chart.period1w': '1S',
+  'portfolio.chart.period1m': '1M',
+  'portfolio.chart.period3m': '3M',
+  'portfolio.chart.period6m': '6M',
+  'portfolio.chart.periodytd': 'YTD',
+  'portfolio.chart.period1y': '1A',
+  'portfolio.chart.period5y': '5A',
+  'portfolio.chart.periodmax': 'Max',
+  'portfolio.chart.account': 'Conto',
+  'portfolio.chart.accountAll': 'Tutti i conti',
+  'portfolio.chart.marketValue': 'Valore di mercato',
+  'portfolio.chart.investedCost': 'Costo investito',
+  'portfolio.chart.coverage': '{n}/{m} posizioni valutabili',
+
+  'investments.chart.title': 'Andamento del prezzo',
+  'investments.chart.price': 'Prezzo',
+  'investments.chart.gaps':
+    'Le interruzioni della linea indicano date senza osservazione di prezzo.',
 } as const;
 
 export type TranslationKey = keyof typeof it;
@@ -1792,6 +1827,33 @@ export const en: Record<TranslationKey, string> = {
   'gallery.tone.neutral': 'Neutral',
   'gallery.tone.info': 'Info',
   'gallery.tone.warning': 'Warning',
+
+  'charts.date': 'Date',
+  'charts.empty': 'No data to plot.',
+  'charts.tableView': 'Table',
+  'charts.chartView': 'Chart',
+  'charts.markerBuy': 'Buy',
+  'charts.markerSell': 'Sell',
+
+  'portfolio.chart.title': 'Portfolio trend',
+  'portfolio.chart.period1w': '1W',
+  'portfolio.chart.period1m': '1M',
+  'portfolio.chart.period3m': '3M',
+  'portfolio.chart.period6m': '6M',
+  'portfolio.chart.periodytd': 'YTD',
+  'portfolio.chart.period1y': '1Y',
+  'portfolio.chart.period5y': '5Y',
+  'portfolio.chart.periodmax': 'Max',
+  'portfolio.chart.account': 'Account',
+  'portfolio.chart.accountAll': 'All accounts',
+  'portfolio.chart.marketValue': 'Market value',
+  'portfolio.chart.investedCost': 'Invested cost',
+  'portfolio.chart.coverage': '{n}/{m} positions valued',
+
+  'investments.chart.title': 'Price trend',
+  'investments.chart.price': 'Price',
+  'investments.chart.gaps':
+    'Line breaks mark dates without a price observation.',
 };
 
 /**

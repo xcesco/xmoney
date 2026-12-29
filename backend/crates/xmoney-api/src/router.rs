@@ -172,6 +172,12 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/owned/positions/{id}", delete(handlers::owned_position_remove))
         .route("/owned/portfolio", get(handlers::owned_portfolio))
+        // Portfolio history (EPIC #3 / issue #9): the holdings
+        // replayed at every grid date of a range.
+        .route(
+            "/owned/portfolio/history",
+            get(handlers::owned_portfolio_history),
+        )
         .route(
             "/owned/price-observations",
             get(handlers::owned_price_observations),

@@ -118,6 +118,12 @@
   font-weight: var(--xmoney-weight-semibold);
 }
 
+// --- Price chart (EPIC #3 / issue #9) ------------------------------------------------------
+
+.history-chart {
+  margin-bottom: var(--xmoney-space-3);
+}
+
 // --- Row table ----------------------------------------------------------------------------
 
 .table-scroll {
