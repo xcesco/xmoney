@@ -1223,3 +1223,113 @@ warning line.
   metadata in the web bundle and a second Cargo workspace whose
   compile time CI pays once (cached). Desktop users get no HTTP
   surface — the OpenAPI document describes the web edition only.
+
+
+## ADR-030 — Cost basis: FIFO lots replayed from the ledger; transfers preserve lot cost; fees in basis (EPIC #3, issue #6)
+
+- **Status**: accepted (2026-12-29, audit approval — issue #4)
+- **Context**: Task 012's portfolio valuation (`PORTFOLIO_SELECT` in
+  `xmoney-persistence/src/owned.rs`) allocates cost **proportionally**
+  across a position's lots — an average-cost simplification that
+  cannot answer EPIC #3's questions: per-lot acquisition detail,
+  realised vs unrealised gains, and what a partial sale actually
+  consumed. The real database's `SOQ` rows are all zero-quantity, so
+  the ledger (`investment_details`, TRN-shaped transactions) is the
+  only honest source of holdings.
+- **Decision**:
+  - **FIFO lots**: `xmoney-core/src/portfolio.rs` gains a pure,
+    deterministic engine — `Lot { security_id, account_id, opened_on,
+    quantity, cost_minor, source_transaction }` and `replay_lots()`
+    consuming the oldest lot first on every sell. No SQL, no Axum, no
+    clock: the persistence layer feeds it ordered inputs and it
+    returns the lot state as of a date.
+  - **Transfers preserve lot cost**: a transfer between accounts
+    *moves* the lot (same `opened_on`, same cost) instead of closing
+    and reopening it — the cost basis of a lot never depends on which
+    account holds it.
+  - **Fees in basis**: a buy's `commission_minor` is folded into the
+    lot's cost (the documented convention — realised/unrealised gains
+    are net of acquisition costs).
+  - **Proportional split demoted to fallback**: securities whose
+    ledger cannot be replayed (missing `investment_details`) keep the
+    Task 012 proportional allocation, **flagged** (`complete: false`),
+    never silently mixed with replayed lots.
+  - **Pinned example** (T02 acceptance): buy A 10 @ 20, price 25 →
+    +50 (+25%); buy B 20 @ 40, price 36 → −80 (−10%); portfolio
+    total −30 = **−3% cost-weighted** (never the +7.5% simple mean).
+- **Consequences**: `PORTFOLIO_SELECT` keeps its contract (regression
+  pinned in smoke/e2e); the holdings endpoints (`GET /owned/holdings`,
+  `/owned/holdings/{id}/lots`) replace its cost CTE for the new
+  dashboard. Realised gains surface in the lot history (T02) and the
+  historical valuation (T06) reuses the same replay as-of any date.
+  Partial-sale correctness lives in one pure module — testable without
+  a database.
+
+
+## ADR-031 — Market data: Milano Finanza keyless endpoints + bundled listings registry; Frankfurter for FX (EPIC #3, issue #5)
+
+- **Status**: accepted (2026-12-29, user approval of the §5 evaluation
+  in `docs/plans/issue-3-plan.md`)
+- **Context**: EPIC #3 needs fresh quotes, historical series,
+  ISIN/ticker/MIC identification, multicalurrency support and
+  configurable refresh — preferably free, with Borsa Italiana first
+  among markets, behind a provider-independent abstraction and usable
+  offline. Candidates PoC'd from this machine: Twelve Data (official
+  API, key, 800 req/day free), Stooq (JS challenge), Alpha Vantage
+  (25/day), EODHD (paid), Yahoo (unlicensed), Frankfurter (ECB FX).
+  The user directed a Milano Finanza evaluation; probes ran through
+  2026-12-29 (Playwright for the challenged HTML, plain curl for the
+  chart JSON).
+- **Decision**:
+  - **Primary provider: Milano Finanza** (Class Editori). Its chart
+    endpoints answer **plain HTTP, no key, no cookies**:
+    `GET /Grafici/GraficoIntraday?stockCodeRT={rt}&codiceStrumento={cs}`
+    → `[[name],[prev_close],[epoch_ms,price],…]` (current quote,
+    previous close, session series) and
+    `GET /Grafici/GraficoStorico?…&datadal={dd/mm/yyyy|empty}` →
+    `[[name],[epoch_ms,open,high,low,close,volume],…]` — **1300 daily
+    bars (~5 years)** verified for stocks (A2A, Apple) and indices.
+    Cloudflare guards only the HTML pages; the `/Grafici/*` JSON is
+    open (the `*WS` variants also answer but their `datadal` format
+    stayed unresolved — the non-WS endpoints are the contract).
+  - **Instrument identity**: the detail-page slug suffix is
+    `codiceStrumento(3) + stockCodeRT(4)` (e.g. `a2a-2ae00c0` →
+    `2ae`/`00c0`), verified against both endpoints for stocks *and*
+    indices. Coverage verified: the 399-stock Borsa Italiana listino
+    (MTA, Milano MTF After Hours, Euronext Growth Milan), the
+    `/mercati/indici` index set (FTSE MIB, Dow Jones IA, NASDAQ
+    Composite, S&P 500, DAX, CAC 40, AEX, BEL 20, IBEX 35, SMI,
+    Nikkei, Hang Seng, NASDAQ 100, BTP–Bund spread, DJES sectors) and
+    US/CH large caps (Apple, Microsoft, Tesla, Nestlé, Dow Inc,
+    Nasdaq Inc) with full histories.
+  - **Resolution**: MF search is browser-only HTML (name/ISIN, never
+    ticker) → the app ships a **bundled listings registry**
+    (`market-listings.json`, `include_str!`: the scraped 399-stock
+    listino + the 22 indices + the verified international stocks;
+    provenance copy under `docs/reference/` — the bank-icon registry
+    pattern). Anything the registry misses (the real DB's MIBTEL/
+    MIB30 positions are old Money names absent from MF) maps through
+    the manual `security_listings` CRUD.
+  - **FX**: MF has none (Dollaro/USD/cambio searches → no results) →
+    **Frankfurter** (ECB daily rates, keyless) implements the port's
+    `fx()`.
+  - **Currency**: the quote JSON carries no currency → `Quote.currency`
+    comes from the listing configuration
+    (`security_listings.currency_iso`, defaulting to the security's
+    `currency_iso`).
+  - **Alternative documented**: **Twelve Data** (official REST API,
+    key, 800 credits/day, global coverage, server-side ISIN search,
+    FX) stays the swap-in second adapter should MF's internal
+    endpoints ever break.
+- **Consequences**: MF's endpoints are internal and unversioned → the
+  `MarketDataProvider` port + `FakeProvider` pin the contract in tests
+  (the adapter parses two JSON shapes and nothing else). No documented
+  rate limit → the `QuoteRefreshService` TTL cache (15 min default,
+  `XMONEY_QUOTE_TTL_MINUTES`), per-listing dedupe, exponential backoff
+  (2 s/4 s/8 s, max 2 retries) and stale passthrough apply anyway;
+  quotes are cached in `price_observations` with `observed_at`/
+  `retrieved_at`, so the dashboard works offline showing the last
+  quote's date and validity. **No credentials** are needed in either
+  edition (the key mechanism stays for the Twelve Data alternative).
+  The registry is a point-in-time scrape (2026-12-29): new listings
+  arrive via the manual mapping until the next regeneration.
