@@ -117,6 +117,17 @@ jobs:
             Add-Content $env:GITHUB_STEP_SUMMARY
           Write-Host "installer: $exe ($sizeMiB MiB, sha256 $hash)"
 
+      - name: Verify global stylesheet and local fonts in the desktop bundle
+        shell: pwsh
+        run: |
+          $root = "frontend/dist/frontend/browser"
+          $html = Get-Content "$root/index.html" -Raw
+          $link = [regex]::Match($html, '<link\b[^>]*href="(styles[^"]*\.css)"[^>]*>')
+          if (!$link.Success -or $link.Value -match 'onload=|media="print"') { throw "Missing or deferred global stylesheet" }
+          foreach ($file in @($link.Groups[1].Value, "fonts/material-symbols-outlined.woff2", "fonts/roboto-latin.woff2")) {
+            if (!(Test-Path "$root/$file") -or !(Get-Item "$root/$file").Length) { throw "Missing or empty $file" }
+          }
+
       # Issue #12 / #11's scenario: the *installed* app on the runner
       # VM. No Java runtime is required since #36. The standard setup
       # uses the normal installed-runtime path; on the offline runner
