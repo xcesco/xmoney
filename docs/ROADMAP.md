@@ -5,7 +5,11 @@ the functional coverage analysis (see
 [functional-coverage.md](functional-coverage.md)). **Tasks 001–016
 are all implemented**. The list will be refined as the
 behaviour of the original Microsoft Money application is fully
-understood. Task 005 (UI Design System & Application Shell) was
+understood. The post-EPIC #3 batch (GitHub issues #11–#40: Windows
+platform, Categories, Reports and Home epics, Schedule) is planned in
+[plans/issues-11-40-plan.md](plans/issues-11-40-plan.md); new
+ROADMAP rows are added as each wave is approved. Task 005 (UI Design
+System & Application Shell) was
 **inserted** between Tasks 004 and the feature tasks — every financial
 page needs the shell and the design system it delivers — and the
 former Tasks 005–013 were renumbered 006–014 accordingly. Tasks 015

@@ -1129,6 +1129,24 @@ machine/session specifics learned while building Tasks 001–003.
   chart, but the e2e volume keeps accumulating (shape-based assertions
   everywhere, as always).
 
+## Issues #11–#40 batch (post-EPIC #3)
+
+- Master plan: `docs/plans/issues-11-40-plan.md` — wave order,
+  dependency analysis and per-issue notes. New labels: `p0`/`p1`/`p2`
+  (priority), `epic`, `windows`, on top of the `ai:*` workflow states
+  (no auto-close protocol: #1–#10 stay open as registry).
+- Probed source facts (2026-12-29): `CT` = **1 row** (`hct = 0`),
+  `PMT`/`AUTO`/`TAXLINE` **empty**, `CAT.hct` constant `0`,
+  `CAT.lConcept` 35 distinct / `CAT.lType` 5 distinct values —
+  candidates for #28 (groups) and #30 (classification), unconfirmed.
+- `POST /owned/securities` does **not exist** yet (#38 needs the
+  write path + an ETL check that wholesale re-sync spares
+  `source_id IS NULL` rows).
+- Account currency resolution (`owned.rs` create/update):
+  `WHERE source_id = ? OR id = ? ORDER BY (source_id = ?) DESC` —
+  **handle wins ties**; the account dialog sends the owned id
+  (#37 hypothesis territory — reproduce before theorising).
+
 ## Git
 
 - Branch `master`; remote `origin` = `git@github.com:xcesco/xmoney.git`

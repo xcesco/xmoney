@@ -1,0 +1,397 @@
+# Overall plan — issues #11–#40 (the post-EPIC #3 batch)
+
+Written 2026-12-29 after triaging the 30 open issues. It is the single
+plan this batch is executed against; the wave checklists below grow
+from it, one issue at a time, following the `ai:*` workflow protocol
+(`ai:planned` → `ai:ready` → `ai:in-progress` → `ai:completed` →
+`ai:verified`, no auto-close — the protocol #2's evidence comment
+established).
+
+## 1. Baseline (verified 2026-12-29)
+
+- Roadmap Tasks 001–016 **and** EPIC #3 (issues #3–#10) are complete
+  and `ai:verified`; issues #1–#10 stay open by protocol (registry).
+- Owned schema **version 11** (`0011_market_data`); the append-only
+  migration catalogue is the only schema surface — every wave that
+  touches the owned DB adds `0012_*` and up.
+- Desktop command table: **86** commands in lockstep
+  (`commands.rs` ↔ `tauri-api.service.ts`); version pinned across
+  four manifests (`scripts/check-version.sh`).
+- Test pyramid at batch start (per `docs/reports/issue-3-portfolio.md`):
+  Rust workspace green, vitest **319**, e2e **57/57** on clean volumes,
+  smoke **97/97**, web + desktop production builds green.
+- Source DB facts probed for this plan: `CAT` has 20 columns
+  (`hcat`, `hct`, `nLevel`, `hcatParent`, `szFull`, `fTax`,
+  `lConcept`, `lType`, …); `CT` holds **1 row** (`hct = 0`);
+  `PMT`/`AUTO`/`TAXLINE` are **empty**; `CAT.hct` is constant `0`;
+  `CAT.lConcept` has 35 distinct values, `CAT.lType` 5.
+
+## 2. Label scheme
+
+New labels created for this batch (the `ai:*` workflow labels are
+unchanged):
+
+| Label | Colour | Meaning |
+| --- | --- | --- |
+| `p0` | red | Reported bug or blocker — fix first. |
+| `p1` | light orange | Next wave — epic tasks and platform work. |
+| `p2` | light blue | Later wave — polish, verification, evaluations. |
+| `epic` | purple | Epic umbrella issue with child tasks (#3 retro-registry, #17, #27). |
+| `windows` | blue | Windows/Tauri-desktop specific (#11, #12, #39, #36). |
+
+Assignments:
+
+| Issue | Extra labels | Rationale |
+| --- | --- | --- |
+| #11 | `p0` `windows` | Reported bug: import fails in the installed EXE. |
+| #12 | `p1` `windows` | Installer size — measured, partly subsumed by #36. |
+| #13–#16 | `p1` | EPIC Home #17 tasks. |
+| #17 | `epic` `p1` | Home epic. |
+| #18–#26 | `p1` | EPIC Reports #27 tasks. |
+| #27 | `epic` `p1` | Reports epic. |
+| #28 | `p1` | Feeds #19/#22 grouped totals — do before Reports. |
+| #29–#31 | `p2` | Categories polish; #29 reuses #26, so it lands late anyway. |
+| #32 | `p1` | Schedule agenda — reuses #15's status rules. |
+| #33, #34 | `p2` | Calendar and one-off edits build on #32. |
+| #35 | `p1` | Import-fidelity verification, coordinates with #36. |
+| #36 | `p1` `windows` | Native Rust reader — retires Java, drives #12. |
+| #37 | `p0` | Reported bug: currency create/assign in the account dialog. |
+| #38 | `p0` | Reported gap: no way to create the first security on a clean ledger. |
+| #39 | `p2` `windows` | Evaluation-first (context menu). |
+| #40 | `p2` | Badge UX polish. |
+
+## 3. Dependency analysis (the couplings that set the order)
+
+1. **#19 (Reports T02) is the calculation foundation** — #20–#26 and
+   Home #16 all consume it. It must land before any report view.
+2. **#28 (category groups) and #30 (classification dimensions) feed
+   #19/#22** ("expose the group to #19 and #22"). Doing them before
+   the Reports epic avoids building grouped totals twice.
+3. **#18 (report catalog) provides the deep-link targets** #13
+   (quick action «spending-by-category») and #16 (link to detailed
+   reports) need. #13 may ship earlier with an explicit "missing
+   destination" per its own acceptance, but the catalog first is cleaner.
+4. **#16 and #20 share the net-worth valuation** (#20: "the same
+   valuations as #16"). Implement #20 (Reports) first; #16 reuses the
+   service and adds the dashboard surface — one calculation core,
+   two consumers (the `ANNUAL_AGGREGATES_SQL` precedent).
+5. **#15 (Home reminders) defines the pending/status rules** #32
+   ("same pending items and status rules as #15") and #33 reuse, and
+   #34's edits reflect in #15. Schedule tasks land after Home.
+6. **#26 (Elenco operazioni detail panel) is reused** by #22, #24,
+   #25 and #29 («Vai alla categoria»). #29 therefore lands after the
+   Reports epic even though it is a Categories issue.
+7. **#11's diagnosis feeds #36**: the Windows import failure is
+   "unconfirmed" and #36 says explicitly "do not close #11 merely
+   because the implementation changed". Diagnose first, port second,
+   re-verify the #11 scenario inside #36's acceptance.
+8. **#36 largely subsumes #12**: removing the JRE + helper + JARs is
+   the biggest installer lever; #12 keeps the residual work
+   (WebView2 measurement, stripping, NSIS compression) and the
+   before/after reporting contract. #36 → #12.
+9. **#35 coordinates with #36** (schedule fidelity runs through the
+   same converter), and **#32 needs #15**. The Schedule epic is last.
+10. **#37, #38, #40 are independent** of everything above — small,
+    user-reported friction, ideal first session.
+
+## 4. Wave plan
+
+Six waves, in order. Within a wave, issues are independent unless a
+coupling above says otherwise. The waves are sized so each ends on a
+green pyramid (section 6) and a shippable `master`.
+
+### Wave 0 — quick wins (reported friction)
+
+**#37 → #38 → #40 → #11** (diagnosis only; the fix may be here or in
+#36 — the issue decides).
+
+Rationale: three small user-reported gaps plus the one Windows bug.
+All are frontend/persistence-local, none blocks a wave. #11's
+reproduction (installed EXE on a clean Windows VM, `windows.yml` is
+dispatch-only) doubles as the evidence base for #36.
+
+### Wave 1 — Windows platform track
+
+**#36 → #12 → #39.**
+
+#36 is the batch's biggest item: port `tools/mny-helper/MnyHelper.java`
+to a shared Rust reader (the `xmoney-import` crate already owns the
+JSON export contract and the golden-export fixture — the Rust reader
+replaces the *process invocation*, not the ETL), then retire the JRE
+from the Windows bundle and the backend image (ADR-026 superseded).
+#12 then measures the residual (WebView2 offline installer dominates;
+document the online-installer option separately). #39 is evaluation-
+first: a documented recommendation before any rollout, starting with
+Accounts and Transactions per its scope.
+
+This track touches desktop/packaging only — it can interleave with
+Waves 2–5 in separate sessions without conflicts (single-agent
+default stays sequential).
+
+### Wave 2 — Categories foundation
+
+**#28 → #30 → #31.**
+
+#28 (Raggruppamento) needs a schema change (groups + assignment on
+`categories`, migration `0012_*`) and converter coverage — do it
+first so #19/#22 consume the real field. #30 (Classificazione 1/2) is
+semantics-establishment first (candidates in the source: `CAT.lConcept`
+35 distinct / `CAT.lType` 5 distinct — unconfirmed; `CAT.hct` is dead,
+constant 0). #31 (tax view) is the smallest: a filter/review surface
+over the existing `fTax` flag.
+
+### Wave 3 — EPIC Reports #27
+
+**#18 ∥ #19 → #20 → #21 → #24 → #25 → #26 → #22 → #23**
+(the epic's own suggested order: catalog + calculations in parallel,
+then the position reports, then the monthly journey with its detail
+panel, then the spending reports last — they reuse #26).
+
+#19 is the keystone: shared Rust services + REST/Tauri contracts for
+filtered aggregates, classification of transfers/opening balances/
+splits/refunds, dated FX conversion (the `fx_rates` table from
+`0008` exists), synthetic fixtures reconciled against the annual
+figures. Everything downstream is presentation over it.
+
+### Wave 4 — EPIC Home #17
+
+**#14 → #13 → #15 → #16.**
+
+#14 (favorite accounts) is independent and smallest. #13 (quick
+actions) after #18/#22 exist so its deep links are real (its own
+acceptance allows explicit "missing destination" flags if not). #15
+(reminders) reuses the scheduler occurrences — defines the status
+rules #32/#33 inherit. #16 (financial position + chart) reuses #20's
+valuation core (coupling 4) and the EPIC #3 history-grid machinery.
+
+### Wave 5 — Categories finish + EPIC Schedule
+
+**#29 → #35 → #32 → #33 → #34.**
+
+#29 lands here because it reuses #26's detail view. #35 (schedule
+import fidelity) audits the `upsert_recurrences` grouping fallback
+(`etl.rs`: groups `TRN` by `(hacct, hcat, hpay, frq)`, last row as
+anchor — `PMT`/`AUTO` are empty, the fallback is the only source);
+it coordinates with #36's converter work. Then #32 (agenda, after
+#15's rules), #33 (calendar), #34 (one-off payments and occurrence
+edits) in the issues' own order.
+
+## 5. Per-issue implementation notes
+
+Grounded facts probed on 2026-12-29; traps are the CLAUDE.md/AGENTS.md
+families.
+
+- **#37 (currency in the account dialog).** The dialog already uses
+  the owned-id vocabulary (`account-dialog.component.ts`:
+  `currency_owned_id`, `createCurrency` → `created.id`), and the
+  desktop commands exist (`commands.rs:276/282`). Resolution SQL is
+  `WHERE source_id = ? OR id = ? ORDER BY (source_id = ?) DESC`
+  (`owned.rs:529/555`) — **handle wins ties**: a user-created
+  currency whose owned id numerically equals a source handle would
+  resolve to the handle's currency. On the real DB the ETL makes
+  owned id == handle (1..N) and user-created ids exceed N, so the
+  tie should be unreachable — reproduce first (Windows EXE, then
+  Web) and check `CurrencyInput`/`OwnedCurrency` DTO parity across
+  transports before theorising. Acceptance wants the cause documented.
+- **#38 (create a security manually).** `GET /owned/securities`
+  exists but there is **no POST** — a new write endpoint (shared Rust
+  + REST + Tauri, command-count bump), a «Nuovo titolo» dialog in
+  Investments and in `PositionDialogComponent`'s empty state, and a
+  check that the ETL's wholesale re-sync (`upsert_securities`,
+  `ON CONFLICT(source_id) DO UPDATE`) never clobbers user-created
+  rows (`source_id IS NULL` — the accounts/categories precedent).
+  Offline-capable: no quote provider required.
+- **#40 (origin badges).** Pure frontend: `source_id !== null` →
+  «Importato da Money», `null` → no badge (not «Creato in XMoney»).
+  Three templates: `categories.component.html`,
+  `accounts.component.html`, `budget.component.html`. Keep tax/status
+  indicators; update vitest + e2e assertions and both dictionaries.
+- **#11 (Windows import fails).** Reproduce the dispatch-built EXE
+  on a clean Windows x64 (no system Java): file selection → Tauri IPC
+  → bundled JRE → helper JAR → preview → commit. Known trap family:
+  resource paths with spaces/non-ASCII, case-insensitive password
+  comparison, stale `Table.getRowCount()`, `/tmp` loss on container
+  recreation. Whatever the cause, #36 must re-verify this scenario —
+  do not close #11 on implementation change alone.
+- **#12 (installer size).** Measure component contributions first
+  (WebView2 offline installer vs Temurin JRE vs helper JARs vs the
+  app itself) with controlled comparison builds; record the size in
+  CI. After #36 removes Java, the residual levers are stripping,
+  NSIS compression and the documented online-installer option.
+- **#36 (native Rust reader).** Source of truth
+  `tools/mny-helper/MnyHelper.java` (modes `inspect`/`export`/`make`;
+  password = first stdin line; JSON facts on stdout). The Rust side
+  already consumes the export contract (`xmoney-import` +
+  `tests/fixtures/money_test_export/` golden). Port stage by stage
+  against the Java reference on the synthetic fixtures, keep the
+  Java path reproducible until parity, then remove: the JRE from the
+  Windows resources, the `eclipse-temurin:17-jdk` build stage and the
+  jars under `/opt/xmoney` in the backend image. Document licenses;
+  supersede ADR-026. MSISAM **and** Jet 4 variants, wrong/missing
+  password, corrupt files, repeat import, Unicode paths.
+- **#35 (schedule import fidelity).** `etl.rs:727-807`: the fallback
+  groups dated `TRN` rows by `(hacct, hcat, hpay, frq)` with the last
+  transaction as anchor. `PMT`/`AUTO` are empty in the real source —
+  verify whether any supported variant carries explicit schedule
+  identifiers/next dates/estimates; flag ambiguous inferences for
+  review instead of inventing certainty.
+- **#28 (category groups).** The ETL reads `hcat, szFull,
+  hcatParent, nLevel, fTax` (`etl.rs:193`). No dedicated group table
+  exists in the source (`CT` = 1 row, `CAT.hct` constant 0) — the
+  mapping must be identified from the Money variants or documented as
+  absent (the issue allows "document missing source information").
+  Owned side: migration `0012_*` (groups table + `categories.group_id`
+  nullable), write path, tree UI column, group filter, ETL
+  re-import preservation. Never infer a group from name/parent/SIC/tax.
+- **#30 (classification 1/2).** Establish semantics from the source
+  schema + synthetic fixtures first (candidates: `CAT.lConcept`
+  35 distinct, `CAT.lType` 5 distinct — values include `-1` sentinels;
+  unconfirmed). Two dimensions, distinct from hierarchy/groups/payees/
+  SIC; owned persistence + repeat-import preservation; expose to
+  #19/#22 filters once confirmed.
+- **#31 (tax view).** Reuses the existing `fTax` flag and edit path —
+  a review/filter surface, no new storage unless Money carries more
+  than the flag (verify). Changes must not propagate to children.
+- **#29 (activity + move).** «Vai alla categoria» = the register
+  filtered by stable category id (the accounts→register deep link
+  pattern), count-matched by default with an explicit
+  include-descendants option; «Sposta» reuses the parent-picker logic
+  (cycle guard + level recompute already exist); reuses #26's panel
+  where appropriate.
+- **#18 (catalog).** Extends `ReportsComponent`: groups under
+  Spese personali / Disponibilità / Rendiconti mensili / Preferiti;
+  period controls per report; named favorites with filters persisted
+  (the ADR-017 `persistedSignal` port — validate on load, the
+  register-columns pattern); relative dates roll forward; missing
+  accounts on ledger switch handled.
+- **#19 (shared calculations).** Transport-neutral Rust services +
+  REST/Tauri contracts; flow reports vs position reports kept
+  distinct; reuse EPIC #3's portfolio history and `fx_rates`
+  (dated rates, never future quotes); classification doc for
+  transfers/opening balances/splits/refunds/voided/undated; reconcile
+  months against the annual figures under matching filters; identical
+  REST and IPC results.
+- **#20 (net worth).** Two reports (as-of snapshot; monthly history
+  bars) over #19 + the same valuations #16 reuses; month-end balances
+  capped at the selected end date; no backfill from current balances;
+  flag missing prices/rates.
+- **#21 (account reports).** Saldo conti (grouped, subtotals, net
+  worth), andamento storico (per-account series + dated table,
+  register deep link), dettagli conto (owned-model extension for
+  institution/customer reference/limit/opening balance — check which
+  fields survive import; missing ≠ zero).
+- **#22 (spending reports).** Five entries over #19 with shared
+  filters; percentages with a defined denominator; direction-aware
+  payee views; transfers identified separately; each overview opens
+  its exact detail via #26.
+- **#23 (cash flow + budget reports).** Monthly actuals (chart +
+  table, inactive months, incomplete periods); income vs expenses
+  reconciled to #19 and the annual report; the two budget entries
+  reuse `BudgetComponent` + the variance service (positive =
+  within budget, plan-only when unbounded).
+- **#24–#26 (monthly journey).** Reverse-chronological archive with
+  «in corso» marking; adjacent-month comparison with meaningful
+  percentages (zero/negative baselines guarded); two side-by-side
+  pies with stable category colours, «Altre» grouping with
+  inspectable membership, deterministic localized observations;
+  #26's reusable detail panel (scope-titled, sorted/paged, subtotal
+  independent of paging, focus/scroll restoration) is the shared
+  component #22/#24/#25/#29 consume.
+- **#13 (quick actions).** Shortcuts to record a transaction,
+  reconcile, scheduled payment, spending-by-category report; user-
+  addable/removable from a supported-action list, persisted
+  (`persistedSignal`); a shortcut never posts by itself; explicit
+  missing-destination flags until #18/#22 land.
+- **#14 (favorite accounts).** Mark/unmark from Accounts, persisted
+  by stable account id (owned ledger, survives ledger replacement);
+  same balance definition as the accounts page; row → register deep
+  link; favorites never affect totals.
+- **#15 (reminders).** Overdue group first (explicit text + count),
+  then today, then upcoming; excludes settled/cancelled occurrences;
+  same status rules the Schedule epic inherits; local-date boundary
+  tested.
+- **#16 (financial position).** Assets/liabilities/net worth +
+  valuation date over **all** accounts; historical net-worth line
+  with an accessible table equivalent; reuse #20's valuations and the
+  EPIC #3 history grid; reconcile the latest chart point with the
+  displayed total; no double counting of securities/cash/transfers.
+- **#32 (agenda).** Chronological agenda with selectable horizon
+  («entro 1 mese»), overdue group for older unpaid items, today/
+  upcoming/recorded/skipped distinction; per-item account balance +
+  links (forecast, payee, ledger entry when recorded); reuses the
+  occurrence query filters and #15's status rules.
+- **#33 (calendar).** List/Calendar switch over the same occurrence
+  ids, account filter and actions; localized 7-day grid (Monday
+  first for Italian); fetch the full visible range; day panel with
+  all distinct entries, prefill actions, overflow exposure; not
+  restricted to the agenda horizon; 900×600 verified.
+- **#34 (one-off + edits).** Standalone scheduled items (no repeats);
+  review/adjust a pending occurrence (date/amount/account/payee/
+  category/memo) with explicit estimated markers and a confirm-
+  before-recording step; overrides persist across regeneration;
+  record creates exactly one linked transaction even on double
+  click (idempotency pin).
+- **#39 (context menu).** Evaluation-first: document what WebView2
+  presents on rows/empty space/text/fields in release builds, then a
+  recommendation + trade-offs; implementation (if approved) reuses
+  the existing Angular action handlers, gated on `__XMY_DESKTOP__`,
+  CDK/Material shared accessible menu, Shift+F10/Menu-key/arrow/
+  Escape with focus restoration; Web keeps the browser menu.
+
+## 6. Definition of done (every issue, every wave)
+
+The repo's existing contract, unchanged:
+
+1. Rust workspace `cargo test --workspace` green **and** the desktop
+   workspace tests green (both in Docker — AGENTS.md toolchain).
+2. Vitest green (currently 319), `ng build` **and**
+   `ng build --configuration desktop` green.
+3. Clean-install e2e (`bash scripts/e2e.sh`) + `bash scripts/smoke.sh`
+   green; new specs follow the `workers: 1` and volume-accumulation
+   rules (shape assertions, `.last()`/`.first()` filters).
+4. Every new endpoint: REST **and** Tauri IPC in lockstep — the
+   command count (86) and the `commands.rs`/`lib.rs` doc comments
+   bump together with `tauri-api.service.ts`.
+5. Every migration: append-only `00XX_*`, the four schema-version
+   probes bumped together (`owned.rs` tests, `api.rs`
+   `owned_info_endpoint`, `smoke.sh`, `tests/e2e/app.spec.ts`), and
+   the ETL policy stated (seed-once / wholesale re-sync /
+   untouched-user-rows) per the ADR-016/018/022 precedents.
+6. IT/EN in both dictionaries (no template key concatenation — the
+   TS2345 family), light/dark themes, synthetic data only, no
+   personal financial data in git.
+7. Docker image rebuilds after Rust changes; frontend image rebuilds
+   after `frontend/` changes (the stale-image trap).
+8. `scripts/check-version.sh` green; wave end = a report appended to
+   the issue + `ai:completed` → `ai:verified` per protocol.
+
+## 7. Risks and open questions
+
+**Risks**
+
+- **#36 is the batch's largest item** (~2000-line MSISAM reader was
+  the spike's estimate when `jetdb`/`datacraft-jet` were rejected —
+  ADR-026's fallback; the port re-proves format edge cases the
+  Jackcess pipeline already proved). Mitigation: stage-by-stage port
+  against the Java reference on the golden fixtures, Java kept
+  reproducible until parity.
+- **Windows reproduction needs a dispatch build** (`windows.yml` is
+  dispatch-only) and a clean VM for the release gates — #11 and #12
+  both depend on that evidence loop.
+- **Migration pressure**: waves 2–3 add `0012_*` (categories groups)
+  and possibly more; every one bumps the four probes and the ETL
+  policy matrix.
+- **Command-count drift**: the Reports/Home waves add endpoints
+  steadily; the lockstep contract has caught drift twice already.
+
+**Open questions for the user**
+
+1. Approve the wave order — in particular **Categories (#28/#30)
+   before Reports** and the Schedule epic last?
+2. Is #36's scope approved as written (full Java retirement), or
+   should the Rust reader be gated behind a size measurement from
+   #12 first?
+3. Push authorization for this batch (the issues #1–#2 work order
+   authorized that batch's pushes)?
+4. Close issues #1–#10 now that they are `ai:verified`, or keep the
+   registry-open convention?
