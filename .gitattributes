@@ -1,0 +1,7 @@
+# The golden export is the byte-identity contract of the Money reader
+# (issue #36): the Rust and Java writers emit `\n`, but the GitHub
+# Windows runner checks out with `core.autocrlf=true` — a CRLF flip of
+# these files broke both golden tests on windows-latest (build #5).
+# Pin LF for the whole golden directory; the `.mny` fixtures are
+# already binary (-text) and need nothing.
+tests/fixtures/money_test_export/** text eol=lf
