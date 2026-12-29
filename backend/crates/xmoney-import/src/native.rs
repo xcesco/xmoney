@@ -742,6 +742,31 @@ mod tests {
         v
     }
 
+    /// The Java reference, gated like `helper.rs`'s: `Some` when the
+    /// helper jar is built and a Java runtime answers (a JRE inside
+    /// the container), `None` on the plain `rust:1-bookworm` run —
+    /// the parity test then returns early (never claim an unrun test
+    /// passed).
+    fn java_helper() -> Option<crate::helper::MnyHelper> {
+        let root = repo_root();
+        let jar = root.join("tools/mny-helper/build/mny-helper.jar");
+        let lib = root.join("tools/lib");
+        if !jar.exists() || !lib.join("jackcess-5.0.4.jar").exists() {
+            return None;
+        }
+        let java = std::env::var("XMONEY_JAVA_BIN").unwrap_or_else(|_| "java".to_string());
+        let ok = std::process::Command::new(&java)
+            .arg("-version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        ok.then(|| {
+            crate::helper::MnyHelper::new(crate::helper::HelperConfig::with_paths(
+                java, jar, lib,
+            ))
+        })
+    }
+
     #[test]
     fn family_of_matches_the_helper() {
         assert_eq!(family_of("MSISAM"), "MSISAM");
@@ -871,6 +896,49 @@ mod tests {
             "{schema}"
         );
         assert!(schema.contains("\"bytes\": 475136"), "{schema}");
+    }
+
+    #[test]
+    fn the_native_and_java_readers_agree_on_the_fixtures() {
+        // Issue #36's parity gate (stage 2c): run BOTH readers over
+        // the committed fixtures and compare every fact — the
+        // facts structs are the Java helper's own (`InspectFacts` /
+        // `ExportFacts`, both `PartialEq`), so equality is the whole
+        // contract: format, family, product, password need, per-table
+        // rows/system/hidden, warnings, export sources and counts.
+        let Some(helper) = java_helper() else {
+            eprintln!("skipping: helper jar or JRE absent");
+            return;
+        };
+        let fixtures = repo_root().join("tests/fixtures");
+        let plain = fixtures.join("money_test.mny");
+        let native = JetDb::open(&plain, None).expect("open plain");
+        assert_eq!(native.inspect().expect("native inspect"), helper.inspect(&plain, None).expect("java inspect"), "plain inspect");
+        let n_exp = native.export(&temp_out("parity-native")).expect("native export");
+        let j_exp = helper.export(&plain, &temp_out("parity-java"), None).expect("java export");
+        assert_eq!(n_exp, j_exp, "plain export facts");
+
+        let pw = fixtures.join("money_test_pw.mny");
+        // The ladder agrees too: the same code, the same message.
+        assert_eq!(
+            JetDb::open(&pw, None).err(),
+            helper.inspect(&pw, None).err()
+        );
+        assert_eq!(
+            JetDb::open(&pw, Some("GDIF")).err(),
+            helper.inspect(&pw, Some("GDIF")).err()
+        );
+        let native_pw = JetDb::open(&pw, Some("money-test")).expect("open pw");
+        assert_eq!(
+            native_pw.inspect().expect("native inspect pw"),
+            helper.inspect(&pw, Some("money-test")).expect("java inspect pw"),
+            "pw inspect"
+        );
+        let n_pw = native_pw.export(&temp_out("parity-native-pw")).expect("native export pw");
+        let j_pw = helper
+            .export(&pw, &temp_out("parity-java-pw"), Some("money-test"))
+            .expect("java export pw");
+        assert_eq!(n_pw, j_pw, "pw export facts");
     }
 
     #[test]

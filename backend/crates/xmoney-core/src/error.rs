@@ -6,7 +6,11 @@ use std::fmt;
 ///
 /// Each variant maps to a well-known HTTP status in the API adapter and
 /// carries a machine-readable `code` used by clients.
-#[derive(Debug)]
+///
+/// `PartialEq` exists so the readers of issue #36 can compare a native
+/// error against the Java reference's error (the parity gate in
+/// `xmoney-import`): every variant carries plain strings.
+#[derive(Debug, PartialEq)]
 pub enum Error {
     /// The configured SQLite database file does not exist (or is not readable).
     DatabaseNotFound(String),
