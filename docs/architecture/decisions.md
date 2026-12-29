@@ -1507,3 +1507,23 @@ warning line.
   adapter. Supersedes ADR-026's *reader* decision; ADR-026's other
   decisions (import lineage ADR-027, job lifecycle ADR-028, optional
   source) are untouched.
+
+**Completion note (issue #36, stages 2–4, 2026-12-29)**: the port
+landed as `eec5dab` (contract layer) → `6a17caf` (JetDbAdapter +
+golden byte-parity) → `baa0a91` (inspect parity gate) → `9ebab85`
+(MSISAM engine, papa parity) → `620b2f8` (service swap) → `57b24a0`
+(retirement). The Java reference is `tools/mny-helper/MnyHelper.java`
+at revision `77ed02e` (845 lines, unchanged since the issue #1
+spike) with Jackcess 5.0.4 / jackcess-encrypt 5.0.2 /
+bcprov-jdk18on-1.78 (tools/lib) and jetdb 0.4.0 (MIT OR Apache-2.0).
+Two contract deviations are documented in the code: relocated rows
+(traversal order — the papa gate compares sorted-line multisets;
+`schema.json` is byte-identical) and Jackcess-exact timestamp
+truncation / signed TDEF `col_size`. The backend image lost the
+JRE + jars at retirement (387 MB → 179 MB, −53.7%); `windows.yml`'s
+packaged-import regression is now `cargo test -p xmoney-import --lib`
+from the desktop workspace. `helper.rs`, `tools/mny-helper/` and
+`scripts/build-helper.sh` (incl. its `make` fixture target) stay as
+the dev-only parity reference. The size acceptance (setup EXE,
+application binary, installed footprint, backend image, before/after
+in MiB and %) is measured in issue #12.

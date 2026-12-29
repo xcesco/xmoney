@@ -1486,3 +1486,51 @@ stay deferred).
   `build/windows-cb79c79a` (that branch's windows.yml briefly carried
   a push trigger — master's is dispatch-only); #11 stays open until
   #36 re-verifies the installed-app scenario.
+
+## Backend/desktop pitfalls (issue #36 — native Money reader, ADR-033)
+
+- **The parity gates are JRE-gated**: `native.rs`'s `java_helper()`
+  returns `None` when the jar (`tools/mny-helper/build/`, gitignored)
+  or `java -version` fails — the gated test prints `skipping:` and
+  returns (never claim an unrun test passed). Plain `rust:1-bookworm`
+  runs skip; the JRE-augmented run
+  (`apt-get update -qq; apt-get install -y -qq openjdk-17-jre-headless`)
+  executes them. Both must stay green (workspace = 246 tests). The
+  api import suite no longer gates at all: since the 2e swap it runs
+  the native path in a plain container.
+- **The traversal-order deviation (papa gate)**: Jackcess emits a
+  relocated row at the original slot (overflow-pointer follow, skips
+  only DELETED 0x8000); jetdb emits it at the destination. The papa
+  parity gate compares the JSONL as **sorted-line multisets**;
+  `schema.json` is byte-identical and both fixtures byte-identical.
+- **Jackcess-exact contract rules the adapter reproduces**:
+  `timestamp_parts` truncates the sub-second fraction (a
+  bump-to-next-second survives only at exactly 1e9 rounded nanos);
+  TDEF `col_size` is a **signed** short (Access stores −1/0xFFFF for
+  papa's MEMO columns) — the adapter sign-extends jetdb's u16 and
+  `column_json` takes `i16`.
+- **The 2e swap is transport-neutral**: `preview_upload` calls
+  `native::open_mny(&mny, password.as_deref())` then the trait's
+  default `inspect()`/`export()` (the Java helper's fact shapes,
+  `InspectFacts`/`ExportFacts` in `helper.rs`). The desktop shares
+  the same service functions — the swap needed no desktop change;
+  its `HelperLocations`/resources were retirement-only dead weight.
+- **Retirement (stage 4, `57b24a0`)**: `ImportConfig.helper` and
+  `HelperLocations` are gone (the desktop setup tests 8 → 6);
+  `tauri.conf.json` carries no `bundle.resources`; the Dockerfile
+  has no helper stage/JRE/jars (image **387 MB → 179 MB**, −53.7%,
+  `java` gone from PATH, `/opt` empty); `windows.yml`'s packaged-import
+  regression is now `cargo test -p xmoney-import --lib` from
+  `desktop/src-tauri` — the desktop workspace auto-members its path
+  deps, so the probe runs the native fixture tests on the runner and
+  the Java gates self-skip on a fresh checkout. `helper.rs`,
+  `tools/mny-helper/` and `scripts/build-helper.sh` (incl. its `make`
+  fixture target) stay dev-only. The `helper_failed` error code
+  survives (the native reader maps a missing file to it; the frontend
+  mapping `import.err.helperFailed` is untouched).
+- **The desktop `Cargo.lock` was stale since T04**: jetdb + the
+  crypto deps (aes/md-5/sha1/cipher/…) entered the lock only at
+  retirement, when a desktop `cargo test` regenerated it — the
+  lockfile rule (re-run the check once so the lock normalises before
+  committing) is what caught it. The Windows CI had worked because
+  cargo updates the lock at build time and never commits it.
