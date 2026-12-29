@@ -1,10 +1,9 @@
-# XMoney Windows EXE (issue #2, items 5 & 7): the offline single-file
-# installer, built manually (`workflow_dispatch`) on a Windows x64 MSVC
-# runner. The job produces the artefacts of the release gate —
-# `XMoney-<version>-x64-setup.exe` + `SHA256SUMS.txt` — and uploads
-# them as a workflow artefact. It does **not** publish anything and
-# moves no tags (the issue's release rule); publishing waits for an
-# explicit authorization.
+# XMoney Windows EXE (issues #2 and #12): both NSIS installers are
+# built manually (`workflow_dispatch`) on independent Windows x64 MSVC
+# runners. The standard setup downloads WebView2 only if needed; the
+# offline setup includes the runtime. Each job uploads its installer,
+# SHA256SUMS.txt and size.txt. No releases or tags are published;
+# publishing waits for explicit authorization.
 #
 # The importer is pure Rust (issue #36 / ADR-033): no jar, no JRE, no
 # resources — the native reader is compiled into the binary. A Rust
@@ -18,8 +17,18 @@ on:
 
 jobs:
   exe:
-    name: XMoney Windows x64 setup.exe
+    name: XMoney Windows x64 (${{ matrix.variant }})
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: standard
+            webview_mode: downloadBootstrapper
+            suffix: ""
+          - variant: offline
+            webview_mode: offlineInstaller
+            suffix: "-offline"
     steps:
       - uses: actions/checkout@v4
 
@@ -62,12 +71,22 @@ jobs:
         working-directory: desktop/src-tauri
         run: cargo test
 
-      - name: Tauri build (NSIS, offline WebView2 installer)
+      - name: Tauri build (NSIS, ${{ matrix.webview_mode }})
         working-directory: desktop/src-tauri
         shell: pwsh
         run: |
           $env:Path = "$(Resolve-Path ..\..\frontend\node_modules\.bin);$env:Path"
+          # Change only the WebView2 mode in this job's disposable checkout.
+          # The repository config retains its offline default for local builds.
+          $config = Get-Content tauri.conf.json -Raw | ConvertFrom-Json
+          $config.bundle.windows.webviewInstallMode.type = "${{ matrix.webview_mode }}"
+          $config | ConvertTo-Json -Depth 100 | Set-Content tauri.conf.json -Encoding utf8NoBOM
+          # Discard any bundle output restored by the Rust cache.
+          if (Test-Path target/release/bundle/nsis) {
+            Remove-Item target/release/bundle/nsis -Recurse -Force
+          }
           tauri build
+          if ($LASTEXITCODE -ne 0) { throw "Tauri build exit $LASTEXITCODE" }
 
       - name: Collect the installer + SHA256SUMS
         shell: pwsh
@@ -85,28 +104,26 @@ jobs:
             if (-not $setup) { throw "no setup exe inside $($zip.Name)" }
           }
           New-Item -ItemType Directory -Force dist | Out-Null
-          $exe = "dist/XMoney-$v-x64-setup.exe"
+          $filename = "XMoney-$v-x64${{ matrix.suffix }}-setup.exe"
+          $exe = "dist/$filename"
           Copy-Item $setup.FullName $exe -Force
           $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
-          "$hash  XMoney-$v-x64-setup.exe" | Set-Content dist/SHA256SUMS.txt -Encoding ascii
+          "$hash  $filename" | Set-Content dist/SHA256SUMS.txt -Encoding ascii
           # Issue #12: record the installer size in CI for future
           # comparisons (step summary + an artefact file).
           $sizeMiB = [math]::Round((Get-Item $exe).Length / 1MB, 1)
           "$sizeMiB MiB" | Set-Content dist/size.txt -Encoding ascii
-          "# Installer size (issue #12)`n`nXMoney-$v-x64-setup.exe: **$sizeMiB MiB** (sha256 $hash)" |
+          "# Installer size (issue #12)`n`n$filename (${{ matrix.variant }}): **$sizeMiB MiB** (sha256 $hash)" |
             Add-Content $env:GITHUB_STEP_SUMMARY
           Write-Host "installer: $exe ($sizeMiB MiB, sha256 $hash)"
 
       # Issue #12 / #11's scenario: the *installed* app on the runner
-      # VM. No system Java exists anywhere since #36; the offline
-      # installer carries the WebView2 runtime. Clean-VM simulation:
-      # webview2.nsh skips its whole section when the runtime's `pv`
-      # marker is readable (HKLM, then the HKCU fallback), and
-      # windows-latest ships the Evergreen runtime — which would make
-      # the embedded 281.5 MiB redist (96.9% of the installer)
-      # carry-only. The step blanks the marker so the installer
-      # actually runs the embedded redist, then requires the app alive
-      # and the bootstrapped owned database on disk.
+      # VM. No Java runtime is required since #36. The standard setup
+      # uses the normal installed-runtime path; on the offline runner
+      # retain the existing clean-VM simulation by blanking the runtime
+      # markers so NSIS attempts its embedded redist. Neither test is
+      # a substitute for a genuinely WebView2-free Windows VM.
+      # Both variants must launch and bootstrap their owned database.
       # The installed binary keeps its Cargo bin name: tauri-bundler's
       # installer.nsi copies MAINBINARYSRCPATH verbatim (`File` with no
       # /oname), so the exe is xmoney-desktop.exe — only old tauri
@@ -116,36 +133,32 @@ jobs:
         shell: pwsh
         run: |
           $v = "${{ steps.version.outputs.version }}"
-          $setup = "dist/XMoney-$v-x64-setup.exe"
+          $setup = "dist/XMoney-$v-x64${{ matrix.suffix }}-setup.exe"
+          $variant = "${{ matrix.variant }}"
           $wv2Guid = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
           $wv2Key = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$wv2Guid"
           $wv2CuKey = "HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$wv2Guid"
           $wv2 = Get-ItemProperty $wv2Key -ErrorAction SilentlyContinue
           $wv2Pv = if ($wv2) { $wv2.pv } else { "" }
-          if ($wv2Pv) {
-            # Blank the marker (and the HKCU fallback webview2.nsh
-            # would read) so its section runs the embedded redist.
-            try {
-              Set-ItemProperty $wv2Key -Name pv -Value ""
-              $wv2Cu = Get-ItemProperty $wv2CuKey -ErrorAction SilentlyContinue
-              if ($wv2Cu) { Set-ItemProperty $wv2CuKey -Name pv -Value "" }
-            } catch { "marker blank failed: $_" | Add-Content $env:GITHUB_STEP_SUMMARY }
-          }
-          "WebView2 runtime on runner: $(if ($wv2Pv) { "present ($wv2Pv) — marker blanked, the embedded offline redist runs during install" } else { "ABSENT — a literal clean VM" })" |
+          $wv2Cu = Get-ItemProperty $wv2CuKey -ErrorAction SilentlyContinue
+          $wv2CuPv = if ($wv2Cu) { $wv2Cu.pv } else { "" }
+          "WebView2 markers before installation: HKLM=$wv2Pv, HKCU=$wv2CuPv (variant: $variant)" |
             Add-Content $env:GITHUB_STEP_SUMMARY
+          if ($variant -eq "offline") {
+            # Preserve the offline clean-VM simulation (not an actual
+            # removal of WebView2). Fail if a present marker cannot be
+            # cleared rather than claim this path was exercised.
+            if ($wv2Pv) { Set-ItemProperty $wv2Key -Name pv -Value "" -ErrorAction Stop }
+            if ($wv2CuPv) { Set-ItemProperty $wv2CuKey -Name pv -Value "" -ErrorAction Stop }
+            "Offline runtime detection simulation: existing pv markers cleared." |
+              Add-Content $env:GITHUB_STEP_SUMMARY
+          }
           $installer = Start-Process -FilePath $setup -ArgumentList "/S" -Wait -PassThru
           if ($installer.ExitCode -ne 0) { throw "silent install exit $($installer.ExitCode)" }
-          # Lenient evidence of the redist run: the standalone
-          # installer normally rewrites `pv`; against an already-present
-          # runtime it may exit 0 without touching it — report either.
           $after = Get-ItemProperty $wv2Key -ErrorAction SilentlyContinue
-          if ($after -and $after.pv) {
-            "The embedded offline redist re-established the WebView2 runtime marker (pv $($after.pv))." |
-              Add-Content $env:GITHUB_STEP_SUMMARY
-          } elseif ($wv2Pv) {
-            "The redist section ran (install exit 0) against the existing runtime without rewriting the marker." |
-              Add-Content $env:GITHUB_STEP_SUMMARY
-          }
+          $afterCu = Get-ItemProperty $wv2CuKey -ErrorAction SilentlyContinue
+          "WebView2 markers after installation: HKLM=$($after.pv), HKCU=$($afterCu.pv)." |
+            Add-Content $env:GITHUB_STEP_SUMMARY
           # tauri-bundler's currentUser mode installs to
           # $LOCALAPPDATA\{productName} (installer.nsi:
           # `StrCpy $INSTDIR "$LOCALAPPDATA\${PRODUCTNAME}"` — no
@@ -182,9 +195,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
-          name: xmoney-windows-${{ steps.version.outputs.version }}
+          name: xmoney-windows-${{ steps.version.outputs.version }}${{ matrix.suffix }}
           path: |
-            dist/XMoney-${{ steps.version.outputs.version }}-x64-setup.exe
+            dist/XMoney-${{ steps.version.outputs.version }}-x64${{ matrix.suffix }}-setup.exe
             dist/SHA256SUMS.txt
             dist/size.txt
           if-no-files-found: error
