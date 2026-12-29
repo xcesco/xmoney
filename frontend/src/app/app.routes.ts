@@ -53,6 +53,13 @@ export const routes: Routes = [
       import('./pages/investments/investments.component').then((m) => m.InvestmentsComponent),
   },
   {
+    path: 'portfolio',
+    title: 'XMoney — Portafoglio / Portfolio',
+    canActivate: [authGuard],
+    loadComponent: () =>
+      import('./pages/portfolio/portfolio.component').then((m) => m.PortfolioComponent),
+  },
+  {
     path: 'schedule',
     canActivate: [authGuard],
     title: 'XMoney — Scadenzario / Schedule',

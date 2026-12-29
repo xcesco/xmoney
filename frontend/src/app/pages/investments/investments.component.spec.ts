@@ -1,6 +1,7 @@
 import { HttpClientTestingModule, HttpTestingController } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { provideZonelessChangeDetection } from '@angular/core';
+import { provideRouter } from '@angular/router';
 import {
   MAT_DIALOG_DATA,
   MatDialogRef,
@@ -255,7 +256,7 @@ describe('InvestmentsComponent', () => {
     localStorage.clear();
     TestBed.configureTestingModule({
       imports: [InvestmentsComponent, HttpClientTestingModule],
-      providers: [provideZonelessChangeDetection()],
+      providers: [provideZonelessChangeDetection(), provideRouter([])],
     });
     http = TestBed.inject(HttpTestingController);
   });

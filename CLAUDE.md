@@ -1000,6 +1000,50 @@ machine/session specifics learned while building Tasks 001–003.
   market-data commands; `generate_handler!` lives in `lib.rs`, whose
   doc comment said a stale 75 — bumped together with commands.rs).
 
+## Frontend pitfalls (EPIC #3 — T05 portfolio dashboard, issue #8)
+
+- **Angular 21 `expectOne('/url')` does NOT match a URL with query
+  params**: a request `GET …/holdings/1/lots?as_of=…` is "found
+  none" against the bare string. Use a predicate matcher —
+  `http.expectOne((r) => r.url === '…')` (`TestRequest.url` excludes
+  the params; the string form compares url + serialised params).
+- **forkJoin error-state tests**: grab every handle before flushing
+  and flush the **error last** — a cancelled sibling can never be
+  flushed ("Cannot flush a cancelled request").
+- **`translate()` in i18n.ts substitutes single-brace `{name}`** (the
+  repo-wide convention): a new key written `{{n}}` leaves the outer
+  braces in the output (`{2}` instead of `2`) — the portfolio keys
+  were rewritten to the `{n}` style. New page keys must land in
+  **both** dictionaries anyway (the `portfolio.dialog.*` block was
+  initially missing → TS2345 on the template).
+- **The NG5002 missing-brace pattern**: an unclosed control-flow
+  `@else` chain at EOF makes the parser report "Unexpected closing
+  tag div" at the final `</div>` while an HTML tag-balance checker
+  says the file is fine — the missing `}` is the bug.
+  `parseTemplate(tpl, {url: 't.html'})` surfaces `ast.errors`; a
+  **string** second argument (`parseTemplate(tpl, 'x.html')`)
+  silently returns an empty AST (Angular 21 signature change).
+- **The refresh snackbar is `count + fixed label`** (`1 aggiornate ·
+  1 fallite`) — the labels are plural forms; assert the rendered
+  string, never a singular guess.
+- **e2e holdings are empty on the real source**: the real export's
+  SOQ *and* TRN_INV quantities are all zero, and the ledger replays
+  the zero-quantity keys that hide the positions fallback rows — the
+  Portfolio describe seeds with `POST /owned/positions` (walking the
+  securities until one sticks; `account_id` omitted is fine, serde
+  treats the missing `Option` as null). Assertions are shape-based:
+  the e2e volume accumulates the recorded positions.
+- The nav item moved the counts together (the three-count trap):
+  `nav-items.ts`, the e2e sidebar count (11 → 12) and the vitest
+  shell count (12 → 13).
+- `portfolio.component.scss` sits at 6.5 kB against the 4 kB
+  component-style **warn** / 8 kB error budget — warning-only,
+  accepted (gallery precedent); the table scaffolding deliberately
+  mirrors `investments.component.scss` (component-scoped copies).
+- The initial bundle warning (705 kB > 600 kB) **predates** the
+  page (690 kB at issue #2) — the portfolio chunk is lazy; the
+  1 MB error budget holds.
+
 ## Git
 
 - Branch `master`; remote `origin` = `git@github.com:xcesco/xmoney.git`
@@ -1133,11 +1177,14 @@ complete.**
 **EPIC #3 (portfolio, quotes, history) progress**: T01 audit +
 plan (`4fb4a97`, approved), T02 FIFO lots + holdings
 (`c5bd4e3`, issue #6 ai:completed), T03 market-data port +
-adapters (`113bb9e`, issue #5 ai:completed), **T04 (issue #7 —
-migration `0011_market_data`, the transport-neutral
-`QuoteRefreshService` + 8 REST/Tauri commands + frontend mirrors,
-schema version 11) complete**; then T05 (#8 dashboard page),
-T06 (#9 charts), T07 (#10 collaudo + report).
+adapters (`113bb9e`, issue #5 ai:completed), T04 market-data
+persistence + refresh service (`f3587d7`, issue #7 ai:completed —
+migration `0011_market_data`, schema version 11), T05 portfolio
+dashboard (issue #8 ai:completed — the `/portfolio` page:
+holdings table with expandable detail rows, bundled market-registry
+identity, lots + transaction history, filters and persisted view
+preferences, manual/60 s refresh); then T06 (#9 charts), T07 (#10
+collaudo + report).
 
 ## Backend pitfalls (issue #1 — import crate & lineage, commit D)
 

@@ -35,9 +35,9 @@ describe('App shell', () => {
   it('renders the sidebar with the full navigation', () => {
     const { root, fixture } = render();
     expect(root.querySelector('[data-testid="sidebar"]')).toBeTruthy();
-    // 9 main sections + import (issue #1) + database explorer + UI
-    // gallery (dev mode).
-    expect(root.querySelectorAll('.nav-item').length).toBe(12);
+    // 9 main sections (EPIC #3 T05 added the portfolio dashboard) +
+    // import (issue #1) + database explorer + UI gallery (dev mode).
+    expect(root.querySelectorAll('.nav-item').length).toBe(13);
   });
 
   it('carries no global search in the top bar', () => {

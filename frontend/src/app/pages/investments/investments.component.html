@@ -2,6 +2,15 @@
   <header class="page-header">
     <h1>{{ settings.t('investments.title') }}</h1>
     <p>{{ settings.t('investments.subtitle') }}</p>
+    <a
+      class="header-link"
+      mat-stroked-button
+      routerLink="/portfolio"
+      data-testid="portfolio-link"
+    >
+      <xm-icon icon="investment:portfolio" [size]="20" [decorative]="true" />
+      {{ settings.t('investments.plancia') }}
+    </a>
   </header>
 
   @if (loading()) {

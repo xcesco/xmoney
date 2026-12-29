@@ -6,6 +6,14 @@
   display: block;
 }
 
+// Deep link to the portfolio dashboard (EPIC #3 / T05).
+.header-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--xmoney-space-1);
+  margin-top: var(--xmoney-space-2);
+}
+
 // --- Sections (portfolio, history, watchlist, registry, transactions) ---------
 
 .section {

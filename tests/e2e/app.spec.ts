@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 
 /**
  * XMoney end-to-end flows (Tasks 001–005):
@@ -32,6 +32,11 @@ import { test, expect } from '@playwright/test';
  *     wrong/correct passwords behave, and the shell logs out.
  * * 15. the Task 014 backup card: the settings page runs an owned-
  *     database backup and restores it through the D11 confirm.
+ * * 16. the EPIC #3 portfolio dashboard (T05): the cost-weighted
+ *     summary, the quote strip (offline-safe), the holdings table
+ *     with expandable detail (registry identity, lots, transaction
+ *     history), search/filters, the persisted view preferences and
+ *     the manual refresh outcome.
  *
  * Selectors are `data-testid` attributes so the suite is language-agnostic.
  *
@@ -215,10 +220,11 @@ test.describe('Shell (Task 005)', () => {
     await page.goto('/');
     await expect(page.getByTestId('sidebar')).toBeVisible();
     await expect(page.getByTestId('shell-content')).toBeVisible();
-    // 9 main sections (Task 008 added categories) + import (issue #1)
-    // + explorer; the gallery *link* is dev-only (the route always
-    // exists), so the production sidebar carries 11 items.
-    await expect(page.locator('a.nav-item')).toHaveCount(11);
+    // 9 main sections (EPIC #3 T05 added the portfolio dashboard) +
+    // import (issue #1) + categories (Task 008) + explorer; the
+    // gallery *link* is dev-only (the route always exists), so the
+    // production sidebar carries 12 items.
+    await expect(page.locator('a.nav-item')).toHaveCount(12);
 
     await page.locator('a[href="/accounts"]').first().click();
     await expect(page).toHaveURL(/\/accounts$/);
@@ -1568,6 +1574,166 @@ test.describe('Investments (Task 012)', () => {
     await expect
       .poll(async () => rows().count())
       .toBe(before);
+  });
+});
+
+test.describe('Portfolio (EPIC #3 T05)', () => {
+  /** ETL-seeds the owned database and records a position, so the
+   * dashboard holds a row on every source: the real export's SOQ and
+   * TRN_INV quantities are all zero, and recording a position is the
+   * acceptance criterion's "after recording" flow. The real ledger
+   * replays zero-quantity keys that hide the fallback rows, so the
+   * seed walks the securities until one sticks. The e2e volume
+   * accumulates these rows across runs — every assertion below is
+   * shape-based, never a count. */
+  const seed = async (page: Page) => {
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+    const list = await page.request.get('/api/v1/owned/securities', authHeaders());
+    expect(list.ok()).toBeTruthy();
+    const securities = (await list.json()) as Array<{ id: number }>;
+    const asOf = new Date().toISOString().slice(0, 10);
+    for (const security of securities) {
+      const created = await page.request.post('/api/v1/owned/positions', {
+        ...authHeaders(),
+        data: { security_id: security.id, quantity: 2.5 },
+      });
+      expect(created.ok()).toBeTruthy();
+      const report = (await (
+        await page.request.get(`/api/v1/owned/holdings?as_of=${asOf}`, authHeaders())
+      ).json()) as { positions: Array<{ security_id: number }> };
+      if (report.positions.some((position) => position.security_id === security.id)) {
+        return;
+      }
+    }
+    throw new Error('no security produced a held position');
+  };
+
+  test('renders the dashboard: summary, quote strip, holdings and totals', async ({
+    page,
+  }) => {
+    await seed(page);
+
+    await page.goto('/portfolio');
+    await expect(page.getByTestId('portfolio-page')).toBeVisible();
+
+    // Summary cards over the held position.
+    await expect(page.getByTestId('portfolio-summary')).toBeVisible();
+    await expect(page.getByTestId('summary-value')).toBeVisible();
+    await expect(page.getByTestId('summary-cost')).toBeVisible();
+    await expect(page.getByTestId('summary-gain')).toBeVisible();
+
+    // Quote strip: this stack carries no provider env, so the offline
+    // note shows (a configured stack names the provider instead).
+    await expect(page.getByTestId('quote-strip')).toBeVisible();
+    await expect(
+      page.getByTestId('quote-offline').or(page.getByTestId('quote-provider')).first(),
+    ).toBeVisible();
+
+    // Holdings: the recorded position renders as a row plus the
+    // cost-weighted totals row.
+    await expect(page.getByTestId('holdings-table')).toBeVisible();
+    const rows = page.getByTestId('holding-row');
+    await expect(rows.first()).toBeVisible();
+    expect(await rows.count()).toBeGreaterThan(0);
+    await expect(page.getByTestId('totals-row')).toBeVisible();
+    await expect(page.getByTestId('totals-value')).toBeVisible();
+  });
+
+  test('expands a row: identity, lots and transaction history', async ({ page }) => {
+    await seed(page);
+
+    await page.goto('/portfolio');
+    const row = page.getByTestId('holding-row').first();
+    await row.getByTestId('expand-button').click();
+
+    await expect(page.getByTestId('detail-row').first()).toBeVisible();
+    await expect(page.getByTestId('detail-metadata').first()).toBeVisible();
+    // The registry identity: ISIN/MIC when the bundled catalogue
+    // resolves the security, the explicit "none" otherwise — never a
+    // guess, so all three shapes are valid answers.
+    await expect(
+      page
+        .getByTestId('detail-identity')
+        .first()
+        .getByTestId('identity-isin')
+        .or(page.getByTestId('identity-mic'))
+        .or(page.getByTestId('identity-none'))
+        .first(),
+    ).toBeVisible();
+    // Lots and transactions: rows or their empty states, both valid.
+    await expect(page.getByTestId('detail-lots').first()).toBeVisible();
+    await expect(
+      page.getByTestId('lot-row').or(page.getByTestId('lots-empty')).first(),
+    ).toBeVisible();
+    await expect(page.getByTestId('detail-transactions').first()).toBeVisible();
+    await expect(
+      page.getByTestId('tx-row').or(page.getByTestId('tx-empty')).first(),
+    ).toBeVisible();
+    // The deep link into the investments history.
+    await expect(page.getByTestId('history-link').first()).toBeVisible();
+  });
+
+  test('searches, resets and persists the view preferences', async ({ page }) => {
+    await seed(page);
+
+    await page.goto('/portfolio');
+    const rows = page.getByTestId('holding-row');
+    await expect(rows.first()).toBeVisible();
+    const before = await rows.count();
+
+    // Search narrows to the no-results state; the reset restores.
+    await page.getByTestId('portfolio-search').fill('zzz-no-match');
+    await expect(page.getByTestId('portfolio-no-results')).toBeVisible();
+    await page.getByTestId('no-results-reset').click();
+    await expect(rows).toHaveCount(before);
+
+    // Show-all-fields: the extra columns appear and the preference
+    // survives (ADR-017 write-back — poll the storage, it lags a frame).
+    await page.locator('[data-testid="show-all-fields"] input').check();
+    await expect(page.getByTestId('sort-cost')).toBeVisible();
+    await expect
+      .poll(async () =>
+        page.evaluate(() => window.localStorage.getItem('portfolio.showAllFields')),
+      )
+      .toBe('true');
+
+    // The auto-refresh toggle persists too.
+    await page.locator('[data-testid="auto-refresh"] input').check();
+    await expect
+      .poll(async () =>
+        page.evaluate(() => window.localStorage.getItem('portfolio.autoRefresh')),
+      )
+      .toBe('true');
+  });
+
+  test('refreshes quotes and reports the outcome', async ({ page }) => {
+    await seed(page);
+
+    await page.goto('/portfolio');
+    await page.getByTestId('refresh-button').click();
+    // A fresh volume carries no provider mapping → the "nothing to
+    // refresh" snackbar (it/en); a mapped stack reports outcome counts.
+    await expect(
+      page
+        .locator('mat-snack-bar-container')
+        .filter({ hasText: /aggiornare|refresh/i })
+        .first(),
+    ).toBeVisible();
+  });
+
+  test('adapts to a phone viewport', async ({ page }) => {
+    await seed(page);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/portfolio');
+    await expect(page.getByTestId('portfolio-page')).toBeVisible();
+    await expect(page.getByTestId('holdings-table')).toBeVisible();
+    // The scroll wrapper keeps the table usable on narrow viewports:
+    // the table keeps its min-width instead of squashing the columns.
+    await expect(page.locator('.table-scroll')).toBeVisible();
+    const width = (await page.getByTestId('holdings-table').boundingBox())?.width ?? 0;
+    expect(width).toBeGreaterThanOrEqual(700);
   });
 });
 

@@ -16,6 +16,7 @@ import { MatInput } from '@angular/material/input';
 import { MatOption, MatSelect } from '@angular/material/select';
 import { MatProgressSpinner } from '@angular/material/progress-spinner';
 import { MatTooltip } from '@angular/material/tooltip';
+import { RouterLink } from '@angular/router';
 import { forkJoin } from 'rxjs';
 
 import { ApiService } from '../../core/api.service';
@@ -78,6 +79,7 @@ const todayIso = (): string => new Date().toISOString().slice(0, 10);
     MatProgressSpinner,
     MatSelect,
     MatTooltip,
+    RouterLink,
     XMoneyIconComponent,
   ],
   templateUrl: './investments.component.html',

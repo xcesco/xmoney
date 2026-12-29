@@ -1,0 +1,769 @@
+<div class="portfolio-page" data-testid="portfolio-page">
+  <header class="page-header">
+    <h1>{{ settings.t('portfolio.title') }}</h1>
+    <p>{{ settings.t('portfolio.subtitle') }}</p>
+  </header>
+
+  @if (loading()) {
+    <div class="state-block" data-testid="portfolio-loading">
+      <mat-progress-spinner mode="indeterminate" diameter="36" />
+    </div>
+  } @else if (errorMessage(); as message) {
+    <mat-card class="error-card" data-testid="portfolio-error">
+      <mat-card-content>
+        <p class="error-card__title">{{ settings.t('common.error') }}</p>
+        <p class="error-card__detail">{{ message }}</p>
+        <button mat-stroked-button type="button" (click)="load()">
+          {{ settings.t('common.retry') }}
+        </button>
+      </mat-card-content>
+    </mat-card>
+  } @else {
+    <!-- --- Summary cards (the issue's summary block) --------------------------- -->
+    <section class="summary" data-testid="portfolio-summary" aria-label="summary">
+      <mat-card class="summary-card">
+        <mat-card-content>
+          <p class="summary-card__label">{{ settings.t('portfolio.summary.marketValue') }}</p>
+          <p class="summary-card__value" data-testid="summary-value">
+            <xm-amount [value]="totals()?.market_value ?? null" [currency]="null" />
+          </p>
+          @if (totals()?.complete === false) {
+            <xm-badge
+              class="summary-card__badge"
+              data-testid="summary-partial"
+              [label]="
+                settings.t('portfolio.summary.partial', {
+                  n: (totals()?.comparable ?? 0).toString(),
+                  m: (totals()?.positions ?? 0).toString()
+                })
+              "
+              tone="warning"
+            />
+          }
+        </mat-card-content>
+      </mat-card>
+
+      <mat-card class="summary-card">
+        <mat-card-content>
+          <p class="summary-card__label">{{ settings.t('portfolio.summary.investedCost') }}</p>
+          <p class="summary-card__value" data-testid="summary-cost">
+            <xm-amount [value]="totals()?.invested_cost ?? null" [currency]="null" />
+          </p>
+        </mat-card-content>
+      </mat-card>
+
+      <mat-card class="summary-card">
+        <mat-card-content>
+          <p class="summary-card__label" data-testid="summary-gain-label">{{ gainTitle() }}</p>
+          <p class="summary-card__value" data-testid="summary-gain">
+            <xm-amount [value]="totals()?.unrealised ?? null" [currency]="null" tone="auto" />
+            @if (totals(); as report) {
+              @if (report.unrealised_pct !== null) {
+                <xm-delta [value]="report.unrealised_pct" unit="percent" />
+              }
+            }
+          </p>
+        </mat-card-content>
+      </mat-card>
+
+      <mat-card class="summary-card">
+        <mat-card-content>
+          <p class="summary-card__label">{{ settings.t('portfolio.summary.daily') }}</p>
+          <p class="summary-card__value" data-testid="summary-daily">
+            <xm-amount [value]="dailyChange()" [currency]="null" tone="auto" />
+          </p>
+          <p class="summary-card__note">
+            {{ settings.t('portfolio.summary.dailyNote') }}
+            <a class="summary-card__link" routerLink="/investments" data-testid="daily-history-link">
+              {{ settings.t('portfolio.summary.dailyHistory') }}
+            </a>
+          </p>
+        </mat-card-content>
+      </mat-card>
+    </section>
+
+    <!-- --- Quote strip: source, freshness, manual + automatic refresh ------------ -->
+    <section class="quote-strip" data-testid="quote-strip">
+      <div class="quote-strip__status">
+        <span class="quote-strip__heading">{{ settings.t('portfolio.quotes.title') }}</span>
+        @if (providerConfigured()) {
+          <span class="quote-strip__provider" data-testid="quote-provider">
+            {{ settings.t('portfolio.quotes.provider', { name: providerName() ?? '' }) }}
+          </span>
+        } @else {
+          <span class="quote-strip__offline" data-testid="quote-offline">
+            {{ settings.t('portfolio.quotes.offline') }}
+          </span>
+        }
+        <span class="quote-strip__counts" data-testid="quote-counts">
+          <xm-badge
+            [label]="settings.t('portfolio.quotes.freshCount', { n: quoteCounts().fresh.toString() })"
+            tone="positive"
+          />
+          <xm-badge
+            [label]="settings.t('portfolio.quotes.staleCount', { n: quoteCounts().stale.toString() })"
+            tone="warning"
+          />
+          <xm-badge
+            [label]="settings.t('portfolio.quotes.missingCount', { n: quoteCounts().missing.toString() })"
+            tone="neutral"
+          />
+        </span>
+      </div>
+      <div class="quote-strip__actions">
+        <span class="quote-strip__updated" data-testid="last-refreshed">
+          {{ lastRefreshedLabel() }}
+        </span>
+        <mat-checkbox
+          data-testid="auto-refresh"
+          [checked]="autoRefresh()"
+          (change)="autoRefresh.set($event.checked)"
+        >
+          {{ settings.t('portfolio.quotes.autoRefresh') }}
+        </mat-checkbox>
+        <button
+          mat-stroked-button
+          type="button"
+          data-testid="refresh-button"
+          [disabled]="refreshing()"
+          (click)="refresh()"
+        >
+          @if (refreshing()) {
+            <mat-progress-spinner
+              class="refresh-spinner"
+              mode="indeterminate"
+              diameter="16"
+              data-testid="refresh-spinner"
+            />
+          } @else {
+            <xm-icon icon="navigation:refresh" [size]="20" [decorative]="true" />
+          }
+          {{ settings.t('portfolio.quotes.refresh') }}
+        </button>
+      </div>
+    </section>
+
+    <!-- --- Toolbar: as-of, search, filters, show-all-fields ---------------------- -->
+    <div class="toolbar" data-testid="portfolio-toolbar">
+      <mat-form-field class="asof-field">
+        <mat-label>{{ settings.t('portfolio.asOf') }}</mat-label>
+        <input
+          matInput
+          type="date"
+          [value]="asOf()"
+          data-testid="portfolio-asof"
+          (input)="setAsOf($any($event.target).value)"
+        />
+      </mat-form-field>
+      <mat-form-field class="search-field">
+        <mat-label>{{ settings.t('portfolio.search') }}</mat-label>
+        <input
+          matInput
+          type="search"
+          [value]="search()"
+          data-testid="portfolio-search"
+          (input)="setSearch($any($event.target).value)"
+        />
+      </mat-form-field>
+      <mat-form-field class="filter-field">
+        <mat-label>{{ settings.t('portfolio.filter.account') }}</mat-label>
+        <mat-select
+          [value]="accountFilter()"
+          data-testid="filter-account"
+          (selectionChange)="setAccountFilter($event.value)"
+        >
+          <mat-option value="">{{ settings.t('portfolio.filter.all') }}</mat-option>
+          @for (option of accountOptions(); track option.value) {
+            <mat-option [value]="option.value">{{ option.label }}</mat-option>
+          }
+        </mat-select>
+      </mat-form-field>
+      <mat-form-field class="filter-field">
+        <mat-label>{{ settings.t('portfolio.filter.market') }}</mat-label>
+        <mat-select
+          [value]="marketFilter()"
+          data-testid="filter-market"
+          (selectionChange)="setMarketFilter($event.value)"
+        >
+          <mat-option value="">{{ settings.t('portfolio.filter.all') }}</mat-option>
+          @for (option of marketOptions(); track option.value) {
+            <mat-option [value]="option.value">{{ option.label }}</mat-option>
+          }
+        </mat-select>
+      </mat-form-field>
+      <mat-form-field class="filter-field">
+        <mat-label>{{ settings.t('portfolio.filter.type') }}</mat-label>
+        <mat-select
+          [value]="typeFilter()"
+          data-testid="filter-type"
+          (selectionChange)="setTypeFilter($event.value)"
+        >
+          @for (option of typeOptions(); track option.value) {
+            <mat-option [value]="option.value">{{ option.label }}</mat-option>
+          }
+        </mat-select>
+      </mat-form-field>
+      <mat-form-field class="filter-field">
+        <mat-label>{{ settings.t('portfolio.filter.currency') }}</mat-label>
+        <mat-select
+          [value]="currencyFilter()"
+          data-testid="filter-currency"
+          (selectionChange)="setCurrencyFilter($event.value)"
+        >
+          <mat-option value="">{{ settings.t('portfolio.filter.all') }}</mat-option>
+          @for (option of currencyOptions(); track option.value) {
+            <mat-option [value]="option.value">{{ option.label }}</mat-option>
+          }
+        </mat-select>
+      </mat-form-field>
+      <button
+        mat-stroked-button
+        type="button"
+        data-testid="filter-reset"
+        [disabled]="!hasActiveFilters()"
+        (click)="resetFilters()"
+      >
+        <xm-icon icon="navigation:filter" [size]="20" [decorative]="true" />
+        {{ settings.t('portfolio.filter.reset') }}
+      </button>
+      <mat-checkbox
+        class="toolbar__toggle"
+        data-testid="show-all-fields"
+        [checked]="showAllFields()"
+        (change)="showAllFields.set($event.checked)"
+      >
+        {{ settings.t('portfolio.showAllFields') }}
+      </mat-checkbox>
+    </div>
+
+    <!-- --- Empty ledger / no results / table -------------------------------------- -->
+    @if (positions().length === 0) {
+      <xm-empty-state
+        class="empty-block"
+        icon="trending_up"
+        data-testid="portfolio-empty"
+        [title]="settings.t('portfolio.empty.title')"
+        [message]="settings.t('portfolio.empty.message')"
+      >
+        <a mat-stroked-button routerLink="/investments" data-testid="empty-history-link">
+          {{ settings.t('portfolio.empty.action') }}
+        </a>
+      </xm-empty-state>
+    } @else if (sortedRows().length === 0) {
+      <xm-empty-state
+        class="empty-block"
+        icon="filter_alt_off"
+        data-testid="portfolio-no-results"
+        [title]="settings.t('portfolio.noResults.title')"
+        [message]="settings.t('portfolio.noResults.message')"
+      >
+        <button mat-stroked-button type="button" data-testid="no-results-reset" (click)="resetFilters()">
+          {{ settings.t('portfolio.filter.reset') }}
+        </button>
+      </xm-empty-state>
+    } @else {
+      <div class="table-scroll">
+        <table class="row-table" data-testid="holdings-table">
+          <tr class="head-row">
+            <th scope="col" class="expand-col">
+              <span class="visually-hidden">{{ settings.t('portfolio.expand') }}</span>
+            </th>
+            <th scope="col" [attr.aria-sort]="ariaSort('name')">
+              <button type="button" class="sort-button" data-testid="sort-name" (click)="toggleSort('name')">
+                {{ settings.t('portfolio.col.name') }}
+                <span class="sort-arrow" aria-hidden="true">{{ sortArrow('name') }}</span>
+              </button>
+            </th>
+            <th scope="col" [attr.aria-sort]="ariaSort('account')">
+              <button type="button" class="sort-button" data-testid="sort-account" (click)="toggleSort('account')">
+                {{ settings.t('portfolio.col.account') }}
+                <span class="sort-arrow" aria-hidden="true">{{ sortArrow('account') }}</span>
+              </button>
+            </th>
+            <th scope="col" class="num" [attr.aria-sort]="ariaSort('quantity')">
+              <button type="button" class="sort-button" data-testid="sort-quantity" (click)="toggleSort('quantity')">
+                {{ settings.t('portfolio.col.quantity') }}
+                <span class="sort-arrow" aria-hidden="true">{{ sortArrow('quantity') }}</span>
+              </button>
+            </th>
+            <th scope="col" class="num" [attr.aria-sort]="ariaSort('avgCost')">
+              <button type="button" class="sort-button" data-testid="sort-avgcost" (click)="toggleSort('avgCost')">
+                {{ settings.t('portfolio.col.avgCost') }}
+                <span class="sort-arrow" aria-hidden="true">{{ sortArrow('avgCost') }}</span>
+              </button>
+            </th>
+            <th scope="col" class="num" [attr.aria-sort]="ariaSort('price')">
+              <button type="button" class="sort-button" data-testid="sort-price" (click)="toggleSort('price')">
+                {{ settings.t('portfolio.col.price') }}
+                <span class="sort-arrow" aria-hidden="true">{{ sortArrow('price') }}</span>
+              </button>
+            </th>
+            <th scope="col" class="num" [attr.aria-sort]="ariaSort('dailyPct')">
+              <button type="button" class="sort-button" data-testid="sort-daily" (click)="toggleSort('dailyPct')">
+                {{ settings.t('portfolio.col.daily') }}
+                <span class="sort-arrow" aria-hidden="true">{{ sortArrow('dailyPct') }}</span>
+              </button>
+            </th>
+            <th scope="col" class="num" [attr.aria-sort]="ariaSort('value')">
+              <button type="button" class="sort-button" data-testid="sort-value" (click)="toggleSort('value')">
+                {{ settings.t('portfolio.col.value') }}
+                <span class="sort-arrow" aria-hidden="true">{{ sortArrow('value') }}</span>
+              </button>
+            </th>
+            <th scope="col" class="num" [attr.aria-sort]="ariaSort('gainPct')">
+              <button type="button" class="sort-button" data-testid="sort-gainpct" (click)="toggleSort('gainPct')">
+                {{ settings.t('portfolio.col.gainPct') }}
+                <span class="sort-arrow" aria-hidden="true">{{ sortArrow('gainPct') }}</span>
+              </button>
+            </th>
+            <th scope="col" class="num" [attr.aria-sort]="ariaSort('gainAbs')">
+              <button type="button" class="sort-button" data-testid="sort-gainabs" (click)="toggleSort('gainAbs')">
+                {{ settings.t('portfolio.col.gainAbs') }}
+                <span class="sort-arrow" aria-hidden="true">{{ sortArrow('gainAbs') }}</span>
+              </button>
+            </th>
+            @if (showAllFields()) {
+              <th scope="col">{{ settings.t('portfolio.col.currency') }}</th>
+              <th scope="col" class="num" [attr.aria-sort]="ariaSort('cost')">
+                <button type="button" class="sort-button" data-testid="sort-cost" (click)="toggleSort('cost')">
+                  {{ settings.t('portfolio.col.cost') }}
+                  <span class="sort-arrow" aria-hidden="true">{{ sortArrow('cost') }}</span>
+                </button>
+              </th>
+              <th scope="col">{{ settings.t('portfolio.col.acquisition') }}</th>
+              <th scope="col" class="num">{{ settings.t('portfolio.col.realised') }}</th>
+              <th scope="col" class="num">{{ settings.t('portfolio.col.income') }}</th>
+              <th scope="col">{{ settings.t('portfolio.col.mapping') }}</th>
+            }
+          </tr>
+
+          @for (position of sortedRows(); track rowKey(position)) {
+            <tr class="data-row" data-testid="holding-row" [attr.data-key]="rowKey(position)">
+              <td class="expand-col">
+                <button
+                  mat-icon-button
+                  type="button"
+                  class="expand-button"
+                  data-testid="expand-button"
+                  [attr.aria-expanded]="isExpanded(rowKey(position))"
+                  [attr.aria-label]="
+                    settings.t(isExpanded(rowKey(position)) ? 'portfolio.collapse' : 'portfolio.expand')
+                  "
+                  (click)="toggleExpand(rowKey(position), position.security_id)"
+                >
+                  <span class="material-symbols-outlined" aria-hidden="true">
+                    {{ isExpanded(rowKey(position)) ? 'expand_less' : 'expand_more' }}
+                  </span>
+                </button>
+              </td>
+              <td>
+                <div class="name-cell">
+                  <span class="name">{{ position.security_name }}</span>
+                  @if (position.symbol) {
+                    <span class="symbol">({{ position.symbol }})</span>
+                  }
+                </div>
+              </td>
+              <td>
+                {{
+                  position.account_name === null
+                    ? settings.t('portfolio.filter.noAccount')
+                    : position.account_name
+                }}
+              </td>
+              <td class="num qty">{{ position.quantity }}</td>
+              <td class="num">
+                <xm-amount [value]="avgCostOf(position)" [currency]="position.currency_iso" />
+              </td>
+              <td class="num">
+                <div class="quote-cell">
+                  <xm-amount [value]="position.quote?.price ?? null" [currency]="position.currency_iso" />
+                  @if (position.quote) {
+                    <span class="quote-date">{{ position.quote.date }}</span>
+                  }
+                  <xm-badge
+                    data-testid="quote-badge"
+                    [label]="quoteLabel(position.quote_status)"
+                    [tone]="quoteTone(position.quote_status)"
+                  />
+                </div>
+              </td>
+              <td class="num">
+                @if (position.daily_change_pct !== null) {
+                  <xm-delta [value]="position.daily_change_pct" unit="percent" />
+                } @else {
+                  <span class="dash">—</span>
+                }
+              </td>
+              <td class="num">
+                <xm-amount [value]="position.value" [currency]="position.currency_iso" />
+              </td>
+              <td class="num">
+                @if (position.unrealised_pct !== null) {
+                  <xm-delta [value]="position.unrealised_pct" unit="percent" />
+                } @else {
+                  <span class="dash">—</span>
+                }
+              </td>
+              <td class="num">
+                <xm-amount
+                  [value]="gainAbsOf(position)"
+                  [currency]="position.account_currency_iso"
+                  tone="auto"
+                />
+                @if (position.fx_missing) {
+                  <span
+                    class="fx-warn"
+                    [matTooltip]="settings.t('portfolio.fxMissing')"
+                  >
+                    <span class="material-symbols-outlined" aria-hidden="true">warning</span>
+                  </span>
+                }
+              </td>
+              @if (showAllFields()) {
+                <td>{{ position.currency_iso ?? '—' }}</td>
+                <td class="num">
+                  <xm-amount [value]="position.cost" [currency]="position.currency_iso" />
+                </td>
+                <td>
+                  @if (acquisitionOf(position.security_id); as acq) {
+                    @if (acq.lots > 1) {
+                      <button
+                        type="button"
+                        class="link-button"
+                        data-testid="acquisition-multi"
+                        (click)="toggleExpand(rowKey(position), position.security_id)"
+                      >
+                        {{
+                          settings.t('portfolio.acquisition.multiple', {
+                            n: acq.lots.toString(),
+                            first: acq.first,
+                            last: acq.last
+                          })
+                        }}
+                      </button>
+                    } @else {
+                      <span>{{ acq.first }}</span>
+                    }
+                  } @else {
+                    <span class="dash">—</span>
+                  }
+                </td>
+                <td class="num">
+                  <xm-amount [value]="position.realised" [currency]="position.account_currency_iso" />
+                </td>
+                <td class="num">
+                  <xm-amount [value]="position.income" [currency]="position.account_currency_iso" />
+                </td>
+                <td>
+                  @if (listingOf(position.security_id); as listing) {
+                    <span class="mapping-cell">
+                      {{ listing.provider }} · {{ listing.provider_key
+                      }}{{ listing.provider_key2 ? '/' + listing.provider_key2 : '' }}
+                    </span>
+                  } @else {
+                    <span class="dash">—</span>
+                  }
+                </td>
+              }
+            </tr>
+
+            @if (isExpanded(rowKey(position))) {
+              <tr class="detail-row" data-testid="detail-row">
+                <td [attr.colspan]="showAllFields() ? 16 : 10">
+                  <div class="detail">
+                    <!-- Metadata -->
+                    <div class="detail__card" data-testid="detail-metadata">
+                      <h3>{{ settings.t('portfolio.detail.metadata') }}</h3>
+                      <dl class="detail__facts">
+                        <div>
+                          <dt>{{ settings.t('portfolio.detail.name') }}</dt>
+                          <dd>{{ position.security_name }}</dd>
+                        </div>
+                        <div>
+                          <dt>{{ settings.t('portfolio.detail.symbol') }}</dt>
+                          <dd>{{ position.symbol ?? '—' }}</dd>
+                        </div>
+                        @if (securityOf(position.security_id); as security) {
+                          <div>
+                            <dt>{{ settings.t('portfolio.detail.country') }}</dt>
+                            <dd>{{ security.country ?? '—' }}</dd>
+                          </div>
+                          <div>
+                            <dt>{{ settings.t('portfolio.detail.maturity') }}</dt>
+                            <dd>{{ security.maturity_date ?? '—' }}</dd>
+                          </div>
+                          <div>
+                            <dt>{{ settings.t('portfolio.detail.coupon') }}</dt>
+                            <dd>{{ security.coupon_rate ?? '—' }}</dd>
+                          </div>
+                          @if (security.watchlist) {
+                            <div>
+                              <dt>{{ settings.t('portfolio.detail.watchlist') }}</dt>
+                              <dd>
+                                <xm-badge [label]="settings.t('portfolio.detail.watchlistBadge')" tone="info" />
+                              </dd>
+                            </div>
+                          }
+                        }
+                        <div>
+                          <dt>{{ settings.t('portfolio.detail.completeness') }}</dt>
+                          <dd>
+                            <xm-badge
+                              [label]="consolidationLabel(position)"
+                              [tone]="position.complete ? 'positive' : 'warning'"
+                            />
+                            @if (consolidatedOf(position.security_id); as consolidated) {
+                              @if (consolidated.accounts > 1) {
+                                <span class="detail__note">
+                                  {{
+                                    settings.t('portfolio.detail.accountsCount', {
+                                      n: consolidated.accounts.toString()
+                                    })
+                                  }}
+                                </span>
+                              }
+                            }
+                          </dd>
+                        </div>
+                      </dl>
+                    </div>
+
+                    <!-- Registry identity + provider mapping -->
+                    <div class="detail__card" data-testid="detail-identity">
+                      <h3>{{ settings.t('portfolio.detail.identity') }}</h3>
+                      @if (identityOf(position.security_id); as identity) {
+                        <dl class="detail__facts">
+                          <div>
+                            <dt>{{ settings.t('portfolio.detail.isin') }}</dt>
+                            <dd data-testid="identity-isin">{{ identity.isin ?? '—' }}</dd>
+                          </div>
+                          <div>
+                            <dt>{{ settings.t('portfolio.detail.exchange') }}</dt>
+                            <dd data-testid="identity-mic">{{ identity.mic ?? '—' }}</dd>
+                          </div>
+                          <div>
+                            <dt>{{ settings.t('portfolio.detail.kind') }}</dt>
+                            <dd>{{ settings.t(typeLabelKey(identity.type)) }}</dd>
+                          </div>
+                        </dl>
+                      } @else {
+                        <p class="detail__note" data-testid="identity-none">
+                          {{ settings.t('portfolio.detail.identityNone') }}
+                        </p>
+                      }
+                      <h3 class="detail__subhead">{{ settings.t('portfolio.detail.mapping') }}</h3>
+                      @if (listingOf(position.security_id); as listing) {
+                        <dl class="detail__facts" data-testid="mapping-facts">
+                          <div>
+                            <dt>{{ settings.t('portfolio.dialog.provider') }}</dt>
+                            <dd>
+                              {{ listing.provider }}
+                              @if (listing.manual) {
+                                <xm-badge
+                                  [label]="settings.t('portfolio.detail.manualBadge')"
+                                  tone="info"
+                                />
+                              }
+                            </dd>
+                          </div>
+                          <div>
+                            <dt>{{ settings.t('portfolio.dialog.providerKey') }}</dt>
+                            <dd>{{ listing.provider_key }}</dd>
+                          </div>
+                          <div>
+                            <dt>{{ settings.t('portfolio.dialog.providerKey2') }}</dt>
+                            <dd>{{ listing.provider_key2 ?? '—' }}</dd>
+                          </div>
+                          <div>
+                            <dt>{{ settings.t('portfolio.dialog.mic') }}</dt>
+                            <dd>{{ listing.mic ?? '—' }}</dd>
+                          </div>
+                          <div>
+                            <dt>{{ settings.t('portfolio.dialog.currency') }}</dt>
+                            <dd>{{ listing.currency_iso ?? '—' }}</dd>
+                          </div>
+                        </dl>
+                        <div class="detail__actions">
+                          <button
+                            mat-stroked-button
+                            type="button"
+                            data-testid="edit-mapping"
+                            (click)="openListingDialog(listing, position.security_id)"
+                          >
+                            <xm-icon icon="navigation:edit" [size]="20" [decorative]="true" />
+                            {{ settings.t('portfolio.detail.editMapping') }}
+                          </button>
+                          <button
+                            mat-stroked-button
+                            type="button"
+                            data-testid="delete-mapping"
+                            (click)="deleteListing(listing)"
+                          >
+                            <xm-icon icon="navigation:delete" [size]="20" [decorative]="true" />
+                            {{ settings.t('portfolio.detail.deleteMapping') }}
+                          </button>
+                        </div>
+                      } @else {
+                        <p class="detail__note" data-testid="mapping-none">
+                          {{ settings.t('portfolio.detail.noMapping') }}
+                        </p>
+                        <div class="detail__actions">
+                          <button
+                            mat-stroked-button
+                            type="button"
+                            data-testid="assign-mapping"
+                            (click)="openListingDialog(null, position.security_id)"
+                          >
+                            <xm-icon icon="navigation:add" [size]="20" [decorative]="true" />
+                            {{ settings.t('portfolio.detail.assignMapping') }}
+                          </button>
+                        </div>
+                      }
+                    </div>
+
+                    <!-- FIFO lots -->
+                    <div class="detail__card" data-testid="detail-lots">
+                      <h3>{{ settings.t('portfolio.detail.lots') }}</h3>
+                      @if (lotsOf(position.security_id).length > 0) {
+                        <div class="table-scroll">
+                          <table class="lot-table" data-testid="lots-table">
+                            <tr class="head-row">
+                              <th scope="col">{{ settings.t('portfolio.lot.opened') }}</th>
+                              <th scope="col" class="num">{{ settings.t('portfolio.lot.qty') }}</th>
+                              <th scope="col" class="num">{{ settings.t('portfolio.lot.cost') }}</th>
+                              <th scope="col">{{ settings.t('portfolio.lot.status') }}</th>
+                              <th scope="col">{{ settings.t('portfolio.lot.account') }}</th>
+                              <th scope="col" class="num">{{ settings.t('portfolio.lot.tx') }}</th>
+                            </tr>
+                            @for (lot of lotsOf(position.security_id); track lot.id) {
+                              <tr class="data-row" data-testid="lot-row">
+                                <td>{{ lot.opened_on ?? '—' }}</td>
+                                <td class="num qty">
+                                  {{ lot.quantity }} / {{ lot.original_quantity }}
+                                </td>
+                                <td class="num">
+                                  <xm-amount [value]="lot.cost" [currency]="position.currency_iso" />
+                                  <span class="lot-cost__original">
+                                    ({{ lot.original_cost }})
+                                  </span>
+                                </td>
+                                <td>
+                                  <xm-badge
+                                    [label]="lotStatusLabel(lot.status)"
+                                    [tone]="lotStatusTone(lot.status)"
+                                  />
+                                </td>
+                                <td>{{ lot.account_name ?? '—' }}</td>
+                                <td class="num">{{ lot.source_transaction }}</td>
+                              </tr>
+                            }
+                          </table>
+                        </div>
+                      } @else {
+                        <p class="detail__note" data-testid="lots-empty">
+                          {{ settings.t('portfolio.detail.lotsEmpty') }}
+                        </p>
+                      }
+                    </div>
+
+                    <!-- Original transactions + history link -->
+                    <div class="detail__card" data-testid="detail-transactions">
+                      <h3>{{ settings.t('portfolio.detail.transactions') }}</h3>
+                      @if (transactionsOf(position.security_id).length > 0) {
+                        <div class="table-scroll">
+                          <table class="lot-table" data-testid="tx-table">
+                            <tr class="head-row">
+                              <th scope="col">{{ settings.t('portfolio.tx.date') }}</th>
+                              <th scope="col">{{ settings.t('portfolio.tx.memo') }}</th>
+                              <th scope="col" class="num">{{ settings.t('portfolio.tx.amount') }}</th>
+                              <th scope="col" class="num">{{ settings.t('portfolio.tx.price') }}</th>
+                              <th scope="col" class="num">{{ settings.t('portfolio.tx.qty') }}</th>
+                            </tr>
+                            @for (tx of transactionsOf(position.security_id); track tx.transaction_id) {
+                              <tr class="data-row" data-testid="tx-row">
+                                <td>{{ tx.date ?? '—' }}</td>
+                                <td>{{ tx.memo ?? '—' }}</td>
+                                <td class="num">
+                                  <xm-amount [value]="tx.amount" [currency]="tx.currency_iso" />
+                                </td>
+                                <td class="num">
+                                  <xm-amount [value]="tx.price" [currency]="tx.currency_iso" />
+                                </td>
+                                <td class="num qty">{{ tx.quantity }}</td>
+                              </tr>
+                            }
+                          </table>
+                        </div>
+                      } @else {
+                        <p class="detail__note" data-testid="tx-empty">
+                          {{ settings.t('portfolio.detail.transactionsEmpty') }}
+                        </p>
+                      }
+                      <div class="detail__actions">
+                        <a mat-stroked-button routerLink="/investments" data-testid="history-link">
+                          <xm-icon icon="investment:price-history" [size]="20" [decorative]="true" />
+                          {{ settings.t('portfolio.detail.history') }}
+                        </a>
+                      </div>
+                    </div>
+                  </div>
+                </td>
+              </tr>
+            }
+          }
+
+          <!-- Cost-weighted totals (the API's, never a mean of percentages) -->
+          <tr class="totals-row" data-testid="totals-row">
+            <td colspan="7">
+              <span class="totals-label">{{ settings.t('portfolio.totals.label') }}</span>
+              @if (totals()?.complete === false) {
+                <xm-badge
+                  data-testid="totals-partial"
+                  [label]="
+                    settings.t('portfolio.summary.partial', {
+                      n: (totals()?.comparable ?? 0).toString(),
+                      m: (totals()?.positions ?? 0).toString()
+                    })
+                  "
+                  tone="warning"
+                />
+              }
+            </td>
+            <td class="num" data-testid="totals-value">
+              <xm-amount [value]="totals()?.market_value ?? null" [currency]="null" />
+            </td>
+            <td class="num" data-testid="totals-gainpct">
+              @if (totals(); as report) {
+                @if (report.unrealised_pct !== null) {
+                  <xm-delta [value]="report.unrealised_pct" unit="percent" />
+                } @else {
+                  <span class="dash">—</span>
+                }
+              } @else {
+                <span class="dash">—</span>
+              }
+            </td>
+            <td class="num" data-testid="totals-gainabs">
+              <xm-amount [value]="totals()?.unrealised ?? null" [currency]="null" tone="auto" />
+            </td>
+            @if (showAllFields()) {
+              <td></td>
+              <td class="num" data-testid="totals-cost">
+                <xm-amount [value]="totals()?.invested_cost ?? null" [currency]="null" />
+              </td>
+              <td></td>
+              <td class="num">
+                <xm-amount [value]="totals()?.realised ?? null" [currency]="null" />
+              </td>
+              <td class="num">
+                <xm-amount [value]="totals()?.income ?? null" [currency]="null" />
+              </td>
+              <td></td>
+            }
+          </tr>
+        </table>
+      </div>
+    }
+  }
+</div>

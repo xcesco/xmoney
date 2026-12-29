@@ -36,6 +36,7 @@ export const MAIN_NAV_ITEMS: readonly NavItem[] = [
     labelKey: 'nav.transactions',
   },
   { id: 'investments', route: '/investments', icon: 'navigation:investments', labelKey: 'nav.investments' },
+  { id: 'portfolio', route: '/portfolio', icon: 'investment:portfolio', labelKey: 'nav.portfolio' },
   { id: 'schedule', route: '/schedule', icon: 'navigation:calendar', labelKey: 'nav.schedule' },
   { id: 'budget', route: '/budget', icon: 'navigation:budgets', labelKey: 'nav.budget' },
   { id: 'reports', route: '/reports', icon: 'navigation:reports', labelKey: 'nav.reports' },
