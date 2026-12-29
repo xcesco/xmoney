@@ -567,8 +567,6 @@ mod tests {
     const P25: i64 = 250_000;
     /// 30.00 in minor units.
     const P30: i64 = 300_000;
-    /// 36.00 in minor units.
-    const P36: i64 = 360_000;
     /// 40.00 in minor units.
     const P40: i64 = 400_000;
 

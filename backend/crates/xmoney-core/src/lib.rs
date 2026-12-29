@@ -10,6 +10,7 @@ pub mod domain;
 pub mod error;
 pub mod etl;
 pub mod identifiers;
+pub mod market_data;
 pub mod models;
 pub mod owned;
 pub mod portfolio;
@@ -19,6 +20,10 @@ pub mod service;
 pub use domain::{Amount, DomainService};
 pub use error::{Error, Result};
 pub use etl::EtlReport;
+pub use market_data::{
+    epoch_ms_to_iso_date, epoch_ms_to_rfc3339, now_rfc3339, HistoryPoint, InstrumentKind,
+    ListingRef, MarketDataError, MarketDataProvider, ProviderInstrument, Quote,
+};
 pub use portfolio::{
     ConsolidatedHolding, HoldingLot, HoldingPosition, HoldingsReport, Lot, LotEvent, LotReplay,
     LotStatus, LotTxn, PortfolioTotals, QTY_EPS, replay_lots,

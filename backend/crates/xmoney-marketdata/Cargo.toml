@@ -1,0 +1,20 @@
+[package]
+name = "xmoney-marketdata"
+description = "XMoney market-data providers (EPIC #3 / issue #5, ADR-031): the bundled listings registry, the deterministic FakeProvider and the Milano Finanza / Frankfurter adapters."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+# The HTTP adapters; the fake + the registry stay dependency-light
+# (the `xmoney-import` pattern: workspace member, features on demand).
+milano-finanza = ["dep:reqwest"]
+frankfurter = ["dep:reqwest"]
+
+[dependencies]
+xmoney-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "blocking"], optional = true }

@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/xmoney-core",
+    "crates/xmoney-marketdata",
     "crates/xmoney-import",
     "crates/xmoney-persistence",
     "crates/xmoney-application",
