@@ -12,9 +12,14 @@
 //! so the service swap in `xmoney-application` is invisible to the
 //! API and the desktop.
 //!
-//! The MSISAM family (`papa.mny`) has no jetdb engine: [`open_mny`]
-//! answers `UnsupportedFormat` until the custom MSISAM engine lands
-//! (issue #36's commit 2d of the plan).
+//! The MSISAM family (`papa.mny`) has no jetdb engine either: the
+//! custom [`msisam`] module (Jackcess' `MSISAMCryptCodecHandler` +
+//! `getOldDecryptionKey` port) decodes its codec pages in place and
+//! patches page 0 into jetdb's vocabulary — [`MsisamDb`] runs the
+//! very same jetdb stack and the very same contract (issue #36's
+//! commit 2d; the papa parity gate pins 60 tables / 19,954 rows, a
+//! byte-identical `schema.json` and the same JSONL rows as the Java
+//! reference — see the traversal-order deviation below).
 //!
 //! Documented deviations from the Java reference (each unreachable
 //! through the committed fixtures, or pinned by a test):
@@ -28,6 +33,15 @@
 //! - jetdb's `read_table_rows` skips unparseable rows
 //!   ([`NativeTable::skipped_rows`]); Jackcess has no such concept
 //!   (the fixtures skip none — pinned).
+//! - **Traversal order of relocated rows**: when Jet moves a row to
+//!   another page, Jackcess' scan emits it at its **original slot**
+//!   (the scan skips only deleted rows; `TableImpl.positionAtRowData`
+//!   follows the overflow pointer at read time), while jetdb emits it
+//!   at the **destination** (the stale original slot is passed over).
+//!   Same rows, same values, different order — the papa parity gate
+//!   compares JSONL as line multisets and keeps `schema.json`
+//!   byte-identical; the fixtures (no relocated rows — pinned) stay
+//!   byte-identical.
 //! - A Jet4 file with a non-blank, unmapped `AccessVersion` fails
 //!   with `helper_failed: Could not determine FileFormat` (Java
 //!   throws `IllegalStateException` with a context-wrapped message).
@@ -38,6 +52,12 @@
 //!   character ('N'/'S'); the exported set is exactly the
 //!   non-system-flagged tables, so [`NativeTable::system`] is the
 //!   catalog-flags system mask — always false after the filter.
+//! - [`MsisamDb::format`] answers `MSISAM` unconditionally (Jackcess'
+//!   `FileFormat.MSISAM`): the patched image is a Jet4 signature and
+//!   would otherwise run the AccessVersion ladder.
+//! - The MSISAM modern-mode digest uppercases with Rust's
+//!   `to_uppercase` (≈ `Locale.ROOT`): no committed file carries a
+//!   modern-mode password (papa is legacy, the fixtures are Jet4).
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -54,6 +74,7 @@ use xmoney_core::{Error, Result};
 use crate::contract::{self, MnyValue, Contract};
 use crate::format::{self, DatabaseFamily, MnyHeader};
 use crate::helper::{ExportFacts, ExportTableFacts, InspectFacts, InspectTableFacts};
+use crate::msisam;
 
 /// `MnyHelper.family()`: the uppercase family vocabulary — a pure
 /// function of the Jackcess format name (`Database.FileFormat.name()`).
@@ -90,8 +111,12 @@ pub struct NativeColumn {
     pub name: String,
     /// The contract's type byte (see [`crate::contract::type_name`]).
     pub ty: u8,
-    /// The TDEF length field (jetdb's `ColumnDef.col_size`).
-    pub col_size: u16,
+    /// The TDEF length field as Jackcess' `ColumnImpl` reads it — a
+    /// **signed** short (`buffer.getShort`; Access stores −1/0xFFFF
+    /// for the MEMO columns of real files such as papa.mny).
+    /// jetdb's `ColumnDef.col_size` is a u16, so the adapter
+    /// sign-extends it.
+    pub col_size: i16,
     /// `!ColumnDef::is_fixed` — Jackcess' `_variableLength`.
     pub var_len: bool,
     /// Jackcess' `isAutoNumber()` (the 0x44 mask).
@@ -133,10 +158,11 @@ pub struct NativeTable {
 }
 
 /// A native `.mny` reader — one vocabulary, engine families behind
-/// the same trait (ADR-033): [`JetDb`] today, the custom MSISAM
-/// engine when it lands. The provided [`inspect`](MnyDatabase::inspect)
-/// / [`export`](MnyDatabase::export) reproduce the Java helper's
-/// output byte-for-byte over the engine-neutral primitives.
+/// the same trait (ADR-033): [`JetDb`] for Jet3/Jet4/ACE,
+/// [`MsisamDb`] for MSISAM. The provided
+/// [`inspect`](MnyDatabase::inspect) / [`export`](MnyDatabase::export)
+/// reproduce the Java helper's output byte-for-byte over the
+/// engine-neutral primitives.
 pub trait MnyDatabase {
     /// The `.mny` file size in bytes (`mny.length()`).
     fn bytes(&self) -> u64;
@@ -353,6 +379,25 @@ pub trait MnyDatabase {
     }
 }
 
+/// The stored-vs-provided ladder — `MnyHelper.openVerified`'s second
+/// half, shared by both engines: Jackcess does not verify Jet/MSISAM-
+/// legacy passwords at open, the stored value is compared
+/// **case-insensitively** (papa stores `GDIF`, the user's lowercase
+/// `gdif` works) and an empty provided password against a stored
+/// non-empty one stays strict ("password richiesta").
+fn check_stored_password(stored: Option<&str>, provided: Option<&str>) -> Result<()> {
+    match stored {
+        Some(stored) => match provided {
+            None | Some("") => Err(Error::WrongPassword("password richiesta".to_string())),
+            Some(p) if !stored.eq_ignore_ascii_case(p) => {
+                Err(Error::WrongPassword("password errata".to_string()))
+            }
+            _ => Ok(()),
+        },
+        None => Ok(()),
+    }
+}
+
 /// The jetdb engine: Jet3/Jet4/ACE databases read through jetdb's
 /// [`PageReader`], rendered through the shared contract.
 pub struct JetDb {
@@ -382,26 +427,32 @@ impl JetDb {
         let mut reader = PageReader::open_with_password(path, password)
             .map_err(|e| map_open_error(&header, e, path))?;
         let stored_password = format::stored_password(path);
-        if let Some(stored) = stored_password.as_deref() {
-            match password {
-                None | Some("") => {
-                    return Err(Error::WrongPassword("password richiesta".to_string()))
-                }
-                Some(p) if !stored.eq_ignore_ascii_case(p) => {
-                    return Err(Error::WrongPassword("password errata".to_string()))
-                }
-                _ => {}
-            }
-        }
+        check_stored_password(stored_password.as_deref(), password)?;
         let catalog = read_catalog(&mut reader).map_err(map_read_error)?;
-        Ok(Self {
+        Ok(Self::from_reader(reader, header, path, bytes, stored_password, catalog))
+    }
+
+    /// Builds a [`JetDb`] over an already-open [`PageReader`] — the
+    /// MSISAM engine's image + patch lands here: the codec decode and
+    /// the page-0 patch happened before the open, and everything
+    /// downstream (catalog, TDEFs, rows, properties, the format
+    /// ladder) is jetdb's stack unchanged.
+    fn from_reader(
+        reader: PageReader,
+        header: MnyHeader,
+        path: &Path,
+        bytes: u64,
+        stored_password: Option<String>,
+        catalog: Vec<CatalogEntry>,
+    ) -> Self {
+        Self {
             reader: RefCell::new(reader),
             header,
             path: path.to_path_buf(),
             bytes,
             stored_password,
             catalog,
-        })
+        }
     }
 
     /// The "AccessVersion" database property — Jackcess reads it from
@@ -473,7 +524,10 @@ impl JetDb {
         NativeColumn {
             name: col.name.clone(),
             ty,
-            col_size: col.col_size,
+            // Jackcess reads the TDEF length as a signed short
+            // (`ColumnImpl`: `buffer.getShort`) — sign-extend jetdb's
+            // u16 so Access' −1/0xFFFF MEMO marker renders −1.
+            col_size: col.col_size as i16,
             var_len: !col.is_fixed,
             auto_number: col.flags & (column_flags::AUTO_LONG | column_flags::AUTO_UUID) != 0,
             calculated: col.is_calculated,
@@ -616,6 +670,113 @@ impl MnyDatabase for JetDb {
     }
 }
 
+/// The custom MSISAM engine (issue #36, stage 2d): the whole file is
+/// read into memory, the codec pages are decoded in place by
+/// [`msisam`], page 0 is patched into jetdb's vocabulary and the
+/// image goes to jetdb's `PageReader` — [`JetDb`] (and with it the
+/// shared contract) renders it unchanged.
+pub struct MsisamDb {
+    inner: JetDb,
+}
+
+impl MsisamDb {
+    /// Opens an MSISAM `.mny` — the `openVerified` ladder with the
+    /// custom codec first (modern mode verifies the password against
+    /// the check bytes, Jackcess' `InvalidCredentialsException`),
+    /// then the image + patch, then the shared stored-password
+    /// ladder ([`check_stored_password`]).
+    pub fn open(path: &Path, password: Option<&str>) -> Result<Self> {
+        let header = format::probe(path)?;
+        let bytes = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        let mut image =
+            fs::read(path).map_err(|e| Error::CorruptFile(format!("lettura fallita: {e}")))?;
+        let Some(masked) = format::masked_header(&image) else {
+            // No codec region at all: the product name decides
+            // unsupported vs corrupt — the same
+            // UnsupportedCodecException branch jetdb's arm takes.
+            return Err(Error::UnsupportedFormat(format!(
+                "formato non supportato: {}",
+                header.engine
+            )));
+        };
+        let flags = image.get(msisam::ENCRYPTION_FLAGS).copied().unwrap_or(0);
+        if flags & msisam::NEW_ENCRYPTION != 0 {
+            // Modern handler: the MD5/SHA1 password digest (the 0x20
+            // flag picks SHA1) is verified at open.
+            let digest = msisam::password_digest(password, flags & msisam::USE_SHA1 != 0);
+            if !msisam::modern_password_ok(&image, &masked, &digest) {
+                return Err(Error::WrongPassword(
+                    "password errata (rifiutata dal formato)".to_string(),
+                ));
+            }
+            let base: [u8; 4] = masked[msisam::SALT..msisam::SALT + 4]
+                .try_into()
+                .expect("4-byte base salt");
+            msisam::decode_pages(&mut image, |page| {
+                // applyPageNumber(_baseHash, 16, page): the digest,
+                // then the base salt XORed with the little-endian
+                // page number — the 20-byte page key.
+                let mut key = Vec::with_capacity(20);
+                key.extend_from_slice(&digest);
+                let page_le = page.to_le_bytes();
+                for i in 0..4 {
+                    key.push(base[i] ^ page_le[i]);
+                }
+                key
+            });
+        } else {
+            // Legacy handler (papa.mny): the Jet-style key derives
+            // from the creation date, never the password — Jackcess
+            // does not verify it here (the ladder below does).
+            let base_key = msisam::legacy_key(&masked, &image);
+            msisam::decode_pages(&mut image, |page| (base_key ^ page).to_le_bytes().to_vec());
+        }
+        msisam::patch_for_jetdb(&mut image);
+        let mut reader = PageReader::open_reader(std::io::Cursor::new(image))
+            .map_err(|e| map_open_error(&header, e, path))?;
+        let stored_password = format::stored_password(path);
+        check_stored_password(stored_password.as_deref(), password)?;
+        let catalog = read_catalog(&mut reader).map_err(map_read_error)?;
+        Ok(Self {
+            inner: JetDb::from_reader(reader, header, path, bytes, stored_password, catalog),
+        })
+    }
+}
+
+impl MnyDatabase for MsisamDb {
+    fn bytes(&self) -> u64 {
+        self.inner.bytes()
+    }
+
+    fn source_name(&self) -> String {
+        self.inner.source_name()
+    }
+
+    fn format(&self) -> Result<String> {
+        // Jackcess' DatabaseImpl.getFileFormat(): MSISAMFormat's
+        // format name is literally "MSISAM" — the AccessVersion
+        // ladder is Jet4's, and the patched image (a Jet4 signature)
+        // would answer GENERIC_JET4 without this override.
+        Ok("MSISAM".to_string())
+    }
+
+    fn product(&self) -> Option<String> {
+        self.inner.product()
+    }
+
+    fn password_needed(&self) -> bool {
+        self.inner.password_needed()
+    }
+
+    fn table_names(&self) -> Result<Vec<String>> {
+        self.inner.table_names()
+    }
+
+    fn table(&self, name: &str) -> Result<NativeTable> {
+        self.inner.table(name)
+    }
+}
+
 /// jetdb's [`JValue`] → the contract's [`MnyValue`]: an exact 1:1
 /// mirror (ADR-033's shared vocabulary — the variant sets are equal).
 fn conv(v: &JValue) -> MnyValue {
@@ -688,16 +849,12 @@ fn map_read_error(e: FileError) -> Error {
 }
 
 /// Opens a `.mny` with the engine family its header names (ADR-033):
-/// jetdb for Jet3/Jet4/ACE; the custom MSISAM engine answers
-/// `UnsupportedFormat` until it lands (issue #36's commit 2d — the
-/// message is the codec arm's, so the vocabulary does not change).
+/// jetdb for Jet3/Jet4/ACE; the custom MSISAM engine ([`MsisamDb`])
+/// for MSISAM — same vocabulary, same ladder, same contract.
 pub fn open_mny(path: &Path, password: Option<&str>) -> Result<Box<dyn MnyDatabase>> {
     let header = format::probe(path)?;
     if header.family == DatabaseFamily::Msisam {
-        return Err(Error::UnsupportedFormat(format!(
-            "formato non supportato: {}",
-            header.engine
-        )));
+        return Ok(Box::new(MsisamDb::open(path, password)?));
     }
     Ok(Box::new(JetDb::open(path, password)?))
 }
@@ -942,15 +1099,17 @@ mod tests {
     }
 
     #[test]
-    fn open_mny_defers_msisam_and_rejects_garbage() {
-        // A synthetic MSISAM header: the family dispatch answers
-        // UnsupportedFormat until the custom engine lands (2d), with
-        // the codec arm's message so the vocabulary does not change.
+    fn open_mny_routes_msisam_and_rejects_garbage() {
+        // A synthetic MSISAM header: the family dispatch routes to
+        // the custom engine, which lands on the codec arm's
+        // UnsupportedFormat — the 31-byte file carries no masked
+        // header region, and the product name decides unsupported
+        // (the same UnsupportedCodecException branch).
         let dir = std::env::temp_dir();
         let path = dir.join(format!("xmoney-import-native-{}-msisam.mny", std::process::id()));
         let mut buf = Vec::new();
         buf.extend_from_slice(&[0x00, 0x01, 0x00, 0x00]);
-        buf.extend_from_slice(b"MSISAM Database\0\0\0"); // exactly 15 bytes
+        buf.extend_from_slice(b"MSISAM Database\0\0\0"); // engine field: 15 bytes + NULs
         buf.push(0x00); // version byte
         buf.extend_from_slice(&[0u8; 8]); // pad past the 21-byte header
         fs::write(&path, &buf).expect("write");
@@ -980,5 +1139,132 @@ mod tests {
             open_mny(&fixture("nope.mny"), None),
             Err(Error::DatabaseNotFound(_))
         ));
+    }
+
+    /// The real reference file (gitignored — the Jetson's
+    /// `papa.mny`, MSISAM): every pin behind it is skipped when
+    /// absent, like the other local-only checks.
+    fn papa() -> PathBuf {
+        repo_root().join("papa.mny")
+    }
+
+    #[test]
+    fn the_msisam_engine_reads_papa() {
+        let path = papa();
+        if !path.exists() {
+            eprintln!("skipping: papa.mny absent");
+            return;
+        }
+        // The stored password is "GDIF"; the ladder is Jackcess'
+        // (case-insensitive compare, empty-vs-stored strict) — the
+        // same three facts the Java run pins.
+        let db = MsisamDb::open(&path, Some("gdif")).expect("open with the user's password");
+        assert!(db.password_needed());
+        match MsisamDb::open(&path, None) {
+            Err(Error::WrongPassword(m)) => assert_eq!(m, "password richiesta"),
+            Ok(_) => panic!("expected password richiesta, got Ok"),
+            Err(e) => panic!("expected password richiesta, got {e:?}"),
+        }
+        match MsisamDb::open(&path, Some("nope")) {
+            Err(Error::WrongPassword(m)) => assert_eq!(m, "password errata"),
+            Ok(_) => panic!("expected password errata, got Ok"),
+            Err(e) => panic!("expected password errata, got {e:?}"),
+        }
+        let facts = db.inspect().expect("inspect");
+        assert_eq!(facts.bytes, 14_880_768);
+        assert_eq!(facts.format, "MSISAM");
+        assert_eq!(facts.format_family, "MSISAM");
+        assert_eq!(facts.product.as_deref(), Some("MSISAM Database"));
+        assert!(facts.password_needed);
+        assert_eq!(facts.table_count, 60);
+        assert_eq!(facts.row_count, 19_954);
+        assert!(facts.warnings.is_empty(), "{:?}", facts.warnings);
+        // Table.getRowCount() can be stale on real files — the two
+        // mismatches are exactly the Java run's warnings.
+        let trn = db.table("TRN").expect("TRN");
+        assert_eq!(trn.reported_rows, 12_983);
+        assert_eq!(trn.rows.len(), 12_988);
+        let xpay = db.table("XPAY").expect("XPAY");
+        assert_eq!(xpay.reported_rows, 201);
+        assert_eq!(xpay.rows.len(), 203);
+        // The export facts, pinned from the Java run (the warning
+        // order follows the table sort: TRN before XPAY).
+        let exp = db.export(&temp_out("papa-facts")).expect("export");
+        assert_eq!(exp.source, "papa.mny");
+        assert_eq!(exp.bytes, 14_880_768);
+        assert_eq!(exp.tables.len(), 60);
+        assert_eq!(exp.rows, 19_954);
+        assert_eq!(
+            exp.warnings,
+            [
+                "tabella TRN: rowCount 12983 != esportate 12988",
+                "tabella XPAY: rowCount 201 != esportate 203",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_msisam_engine_matches_java_on_papa() {
+        // Issue #36's parity gate (stage 2d): the Java reference and
+        // the custom engine must agree on every fact — `schema.json`
+        // byte-identical (the created/updated dates and the column
+        // shapes are the whole contract) and the JSONL row **sets**
+        // equal. JSONL is compared as sorted line multisets: Jet
+        // relocates rows between pages and Jackcess emits a relocated
+        // row at its original slot while jetdb emits it at the
+        // destination (the module doc's traversal-order deviation —
+        // pinned by ACCT: hacct 97).
+        let Some(helper) = java_helper() else {
+            eprintln!("skipping: helper jar or JRE absent");
+            return;
+        };
+        let path = papa();
+        if !path.exists() {
+            eprintln!("skipping: papa.mny absent");
+            return;
+        }
+        let native = MsisamDb::open(&path, Some("gdif")).expect("open");
+        assert_eq!(
+            native.inspect().expect("native inspect"),
+            helper.inspect(&path, Some("gdif")).expect("java inspect"),
+            "papa inspect"
+        );
+        let native_out = temp_out("papa-native");
+        let java_out = temp_out("papa-java");
+        let n_exp = native.export(&native_out).expect("native export");
+        let j_exp = helper
+            .export(&path, &java_out, Some("gdif"))
+            .expect("java export");
+        assert_eq!(n_exp, j_exp, "papa export facts");
+        let names = dir_names(&java_out);
+        assert_eq!(names.len(), 61, "the Java export must hold 61 files");
+        assert_eq!(dir_names(&native_out), names);
+        for name in &names {
+            let want = fs::read(java_out.join(name)).unwrap_or_else(|e| panic!("java {name}: {e}"));
+            let got = fs::read(native_out.join(name)).unwrap_or_else(|e| panic!("native {name}: {e}"));
+            if name.ends_with(".jsonl") {
+                // The traversal-order deviation: compare the row
+                // sets, not their order (each line is one row).
+                let mut want_lines = want.split(|b| *b == b'\n').collect::<Vec<_>>();
+                let mut got_lines = got.split(|b| *b == b'\n').collect::<Vec<_>>();
+                want_lines.sort();
+                got_lines.sort();
+                assert_eq!(
+                    want_lines, got_lines,
+                    "{name} rows differ from the Java export"
+                );
+            } else {
+                assert_eq!(want, got, "{name} differs from the Java export");
+            }
+        }
+        // The ladder's error equality (the messages are the Java's).
+        assert_eq!(
+            MsisamDb::open(&path, None).err(),
+            helper.inspect(&path, None).err()
+        );
+        assert_eq!(
+            MsisamDb::open(&path, Some("nope")).err(),
+            helper.inspect(&path, Some("nope")).err()
+        );
     }
 }

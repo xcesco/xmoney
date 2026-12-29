@@ -17,3 +17,9 @@ hex = "0.4"
 # page decoding. A direct dependency of this crate only (the single
 # consumer) — deliberately NOT in workspace.dependencies.
 jetdb = "0.4.0"
+# The custom MSISAM engine's password digests (Jackcess'
+# MSISAMCryptCodecHandler: MD5, or SHA1 behind the 0x20 flag) —
+# direct dependencies of this crate only, like jetdb.
+digest = "0.10"
+md-5 = "0.10"
+sha1 = "0.10"

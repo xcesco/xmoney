@@ -176,9 +176,10 @@ impl MnyValue {
 /// from `(byte) getType().getDefaultPrecision()/getDefaultScale()`.
 ///
 /// The **length** is NOT here: `ColumnImpl.getLength()` is the TDEF
-/// `col_size` field (the golden pins OLE/MEMO at 0 and BINARY at 255
-/// — the creation-path sizes would disagree), so the adapter feeds the
-/// jetdb `ColumnDef.col_size` into [`column_json`].
+/// `col_size` field read as a **signed** short (the golden pins
+/// OLE/MEMO at 0 and BINARY at 255 — the creation-path sizes would
+/// disagree), so the adapter sign-extends the jetdb `ColumnDef.col_size`
+/// (u16) into [`column_json`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DataTypeMeta {
     /// `java.sql.Types` constant, or `None` when Jackcess has none
@@ -391,15 +392,26 @@ fn civil_from_jdn(jdn: i64) -> (i64, u32, u32) {
 }
 
 /// Decodes a Jet `SHORT_DATE_TIME` day-fraction into
-/// `(year, month, day, hour, minute, second)` — rounded to the second
-/// (the readers' rule), **never clamped** (Jackcess renders the real
-/// year; [`fmt_date`] applies the `year >= 10000 → null` rule).
-/// Non-finite input falls back to the epoch, like jetdb.
+/// `(year, month, day, hour, minute, second)` — Jackcess' exact
+/// rule (`ColumnImpl.durationFromLocalDateDouble` + the
+/// `HH:mm:ss` formatter): the day part truncates toward zero, the
+/// day fraction is an always-positive part of a day, its sub-second
+/// part is **truncated** — the rounding loop's bump to the next
+/// second survives only when the rounded nanoseconds reach exactly
+/// 1 000 000 000 (a 0.5 ns-wide band; unreachable for real file
+/// dates, pinned below) — **never clamped** (Jackcess renders the
+/// real year; [`fmt_date`] applies the `year >= 10000 → null`
+/// rule). Non-finite input falls back to the epoch, like jetdb.
 pub fn timestamp_parts(ts: f64) -> (i32, u32, u32, u32, u32, u32) {
     if !ts.is_finite() {
         return (1899, 12, 30, 0, 0, 0);
     }
-    let total = (ts * 86_400.0).round() as i64;
+    let date_part = ts.trunc() as i64;
+    let frac_secs = (ts.abs() % 1.0) * 86_400.0;
+    let nanos = ((frac_secs % 1.0) * 1e9).round() as i64;
+    let total = date_part * 86_400
+        + frac_secs.floor() as i64
+        + i64::from(nanos >= 1_000_000_000);
     let days = total.div_euclid(86_400);
     let secs = total.rem_euclid(86_400);
     let (y, m, d) = civil_from_jdn(ACCESS_EPOCH_JDN + days);
@@ -626,8 +638,12 @@ impl Contract {
 /// "length": 4, "precision": 0, "scale": 0, "autoNumber": false,
 /// "calculated": false, "appendOnly": false, "hyperlink": false}`.
 ///
-/// `col_size` is the TDEF length field (jetdb's `ColumnDef.col_size`
-/// — the golden pins OLE/MEMO at 0 and BINARY at 255); `var_len` is
+/// `col_size` is the TDEF length field as Jackcess' `ColumnImpl`
+/// reads it — a **signed** short (`buffer.getShort`): the golden
+/// pins OLE/MEMO at 0 and BINARY at 255, and Access stores −1
+/// (0xFFFF, the "unlimited" marker) for the MEMO columns of real
+/// files such as papa.mny, so the adapter sign-extends jetdb's
+/// `ColumnDef.col_size` (u16) into it; `var_len` is
 /// the TDEF FIXED flag inverted (`ColumnImpl(InitArgs)`:
 /// `(flags & FIXED_LEN_FLAG_MASK) == 0`, i.e. jetdb's
 /// `!ColumnDef.is_fixed`) — **not** the DataType table's `var_len`,
@@ -643,7 +659,7 @@ impl Contract {
 pub fn column_json(
     name: &str,
     ty: u8,
-    col_size: u16,
+    col_size: i16,
     var_len: bool,
     auto_number: bool,
     calculated: bool,
@@ -787,10 +803,24 @@ mod tests {
         assert_eq!(timestamp_parts(25569.5), (1970, 1, 1, 12, 0, 0));
         // The golden TRN row's date (2026-01-05).
         assert_eq!(timestamp_parts(46027.0), (2026, 1, 5, 0, 0, 0));
-        // Sub-second rounding (the readers round to the second).
-        assert_eq!(timestamp_parts(0.99999999), (1899, 12, 31, 0, 0, 0));
-        // Negative days (pre-epoch) and the non-finite fallback.
+        // Sub-second truncation (Jackcess' rule — the 56 table dates
+        // of papa.mny pin it: Java truncates, rounding lands +1 s).
+        assert_eq!(timestamp_parts(0.99999999), (1899, 12, 30, 23, 59, 59));
+        // A 0.6 s fraction stays in the same second (the rounding
+        // rule would advance it).
+        assert_eq!(timestamp_parts(1.0 + 0.6 / 86_400.0), (1899, 12, 31, 0, 0, 0));
+        // The 0.5 ns-wide nanos-rounding bump: the largest double
+        // below one day rounds its nanos to exactly 1e9, and the
+        // rounding loop's offset becomes the next whole day.
+        assert_eq!(
+            timestamp_parts(f64::from_bits(0x3FEF_FFFF_FFFF_FFFF)),
+            (1899, 12, 31, 0, 0, 0)
+        );
+        // Negative days (pre-epoch): the day part truncates toward
+        // zero and the fraction is an always-positive part of a day.
         assert_eq!(timestamp_parts(-1.0), (1899, 12, 29, 0, 0, 0));
+        assert_eq!(timestamp_parts(-1.3), (1899, 12, 29, 7, 12, 0));
+        // The non-finite fallback.
         assert_eq!(timestamp_parts(f64::NAN), (1899, 12, 30, 0, 0, 0));
     }
 
@@ -843,15 +873,15 @@ mod tests {
         // The golden schema.json's nine distinct shapes, verbatim
         // (the writer adds indent + comma; this is the object).
         let golden = [
-            (TY_LONG, 4u16, false, r#"{"name": "hacct", "type": "LONG", "sqlType": 4, "varLen": false, "length": 4, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#),
-            (TY_TEXT, 510u16, true, r#"{"name": "szAls", "type": "TEXT", "sqlType": 12, "varLen": true, "length": 510, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#),
-            (TY_MONEY, 8u16, false, r#"{"name": "amtLimit", "type": "MONEY", "sqlType": 3, "varLen": false, "length": 8, "precision": 19, "scale": 4, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#),
-            (TY_BOOLEAN, 1u16, false, r#"{"name": "fFavorite", "type": "BOOLEAN", "sqlType": 16, "varLen": false, "length": 1, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#),
-            (TY_MEMO, 0u16, true, r#"{"name": "mComment", "type": "MEMO", "sqlType": -1, "varLen": true, "length": 0, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#),
-            (TY_DOUBLE, 8u16, false, r#"{"name": "dIntRate", "type": "DOUBLE", "sqlType": 8, "varLen": false, "length": 8, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#),
-            (TY_SHORT_DATE_TIME, 8u16, false, r#"{"name": "dtOpen", "type": "SHORT_DATE_TIME", "sqlType": 93, "varLen": false, "length": 8, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#),
-            (TY_BINARY, 255u16, true, r#"{"name": "icon", "type": "BINARY", "sqlType": -2, "varLen": true, "length": 255, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#),
-            (TY_OLE, 0u16, true, r#"{"name": "doc", "type": "OLE", "sqlType": -4, "varLen": true, "length": 0, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#),
+            (TY_LONG, 4i16, false, r#"{"name": "hacct", "type": "LONG", "sqlType": 4, "varLen": false, "length": 4, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#),
+            (TY_TEXT, 510i16, true, r#"{"name": "szAls", "type": "TEXT", "sqlType": 12, "varLen": true, "length": 510, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#),
+            (TY_MONEY, 8i16, false, r#"{"name": "amtLimit", "type": "MONEY", "sqlType": 3, "varLen": false, "length": 8, "precision": 19, "scale": 4, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#),
+            (TY_BOOLEAN, 1i16, false, r#"{"name": "fFavorite", "type": "BOOLEAN", "sqlType": 16, "varLen": false, "length": 1, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#),
+            (TY_MEMO, 0i16, true, r#"{"name": "mComment", "type": "MEMO", "sqlType": -1, "varLen": true, "length": 0, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#),
+            (TY_DOUBLE, 8i16, false, r#"{"name": "dIntRate", "type": "DOUBLE", "sqlType": 8, "varLen": false, "length": 8, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#),
+            (TY_SHORT_DATE_TIME, 8i16, false, r#"{"name": "dtOpen", "type": "SHORT_DATE_TIME", "sqlType": 93, "varLen": false, "length": 8, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#),
+            (TY_BINARY, 255i16, true, r#"{"name": "icon", "type": "BINARY", "sqlType": -2, "varLen": true, "length": 255, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#),
+            (TY_OLE, 0i16, true, r#"{"name": "doc", "type": "OLE", "sqlType": -4, "varLen": true, "length": 0, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#),
         ];
         for (ty, size, var_len, expected) in golden {
             // Rebuild with the golden's own column name:

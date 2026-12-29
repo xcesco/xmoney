@@ -8,11 +8,12 @@
 //!   (JSON value rendering, `schema.json` column shapes, file-name
 //!   sanitising, date/time formatting) so the native readers and the
 //!   Java reference speak one language.
-//! - [`native`] — the native reader (issue #36, ADR-033): jetdb +
-//!   the shared contract behind one [`native::MnyDatabase`]
-//!   vocabulary, reproducing the helper's open ladder, inspect and
-//!   export (the golden byte-parity test pins it) — the replacement
-//!   for the Java process invocation.
+//! - [`native`] — the native reader (issue #36, ADR-033): jetdb
+//!   (Jet3/Jet4/ACE) + the custom [`native::MsisamDb`] engine
+//!   (MSISAM, over the private [`msisam`] module) behind one
+//!   [`native::MnyDatabase`] vocabulary, reproducing the helper's
+//!   open ladder, inspect and export (the golden byte-parity test
+//!   pins it) — the replacement for the Java process invocation.
 //! - [`format`] — a pure-Rust probe of the `.mny` **header**: engine
 //!   name, format version, page size and the demasked password
 //!   presence. It classifies MSISAM/Jet4/Jet3/ACE and rejects
@@ -43,6 +44,10 @@ pub mod format;
 pub mod helper;
 pub mod native;
 pub mod source_builder;
+
+// The custom MSISAM engine (issue #36, stage 2d) — private: its
+// user-facing vocabulary is `native::MsisamDb`.
+mod msisam;
 
 /// The SHA-256 hex digest of a file's bytes — the import fingerprint.
 ///

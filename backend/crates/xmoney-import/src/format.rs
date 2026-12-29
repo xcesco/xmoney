@@ -199,6 +199,58 @@ fn classify(engine: &str, version: u8) -> Option<DatabaseFamily> {
     }
 }
 
+/// The masked header region (absolute bytes 24..152) with the fixed
+/// `BASE_HEADER_MASK` XOR applied — the bytes Jackcess'
+/// `PageChannel.applyHeaderMask` produces (and jetdb's `decrypt_header`
+/// reproduces with its fixed-key RC4) before the password, the
+/// creation date and the MSISAM key derivations read them. `None` for
+/// a buffer shorter than the region.
+///
+/// Shared by the password decode below and the custom MSISAM engine
+/// ([`crate::msisam`]) — one demask, one source of truth.
+pub(crate) fn masked_header(buf: &[u8]) -> Option<[u8; MASKED_HEADER_LEN]> {
+    if buf.len() < MASKED_HEADER_OFFSET + MASKED_HEADER_LEN {
+        return None;
+    }
+    let mut region = [0u8; MASKED_HEADER_LEN];
+    region.copy_from_slice(&buf[MASKED_HEADER_OFFSET..MASKED_HEADER_OFFSET + MASKED_HEADER_LEN]);
+    for (i, m) in region.iter_mut().zip(BASE_HEADER_MASK.iter()) {
+        *i ^= *m;
+    }
+    Some(region)
+}
+
+/// The password XOR mask of a demasked header — Jackcess'
+/// `DatabaseImpl.getPasswordMask()`: the little-endian bytes of
+/// `(int) dateVal`, where `dateVal` is the creation-date f64 at
+/// absolute offset 114 (region index 90).
+///
+/// Java's `(int)double` cast **wraps** (modulo 2^32, two's complement);
+/// a bare Rust `as i32` would saturate instead, so the cast goes
+/// through `i128` (exact for every finite f64) and wraps there. NaN
+/// gives 0, ±inf the Java extremes — verified against the protected
+/// fixture (`money-test`) and `papa.mny` (`GDIF`).
+pub(crate) fn pwd_mask(masked: &[u8; MASKED_HEADER_LEN]) -> [u8; 4] {
+    let date_idx = HEADER_DATE_OFFSET - MASKED_HEADER_OFFSET; // 90
+    let date_bits =
+        u64::from_le_bytes(masked[date_idx..date_idx + 8].try_into().expect("8-byte slice"));
+    java_int_bits(f64::from_bits(date_bits)).to_le_bytes()
+}
+
+/// Java's `(int) double` cast, bit-exact: truncate toward zero, NaN →
+/// 0, ±inf → 0x7fffffff/0x80000000, finite → wrap modulo 2^32.
+fn java_int_bits(d: f64) -> u32 {
+    if d.is_nan() {
+        return 0;
+    }
+    let t = d.trunc();
+    if t.is_infinite() {
+        return if t > 0.0 { i32::MAX as u32 } else { i32::MIN as u32 };
+    }
+    // |t| < 2^53: the i128 cast is exact, `as u32` wraps mod 2^32.
+    (t as i128) as u32
+}
+
 /// The demasked password field of a ≥152-byte header, or `None` when
 /// the field is all zeros (not encrypted).
 ///
@@ -208,27 +260,8 @@ fn classify(engine: &str, version: u8) -> Option<DatabaseFamily> {
 /// performs (`putInt((int) dateVal)`), verified against the protected
 /// fixture (`money-test`) and `papa.mny` (`GDIF`).
 fn demasked_password(buf: &[u8]) -> Option<String> {
-    let end = MASKED_HEADER_OFFSET + MASKED_HEADER_LEN; // 152
-    if buf.len() < end {
-        return None;
-    }
-    let mut region = [0u8; MASKED_HEADER_LEN];
-    region.copy_from_slice(&buf[MASKED_HEADER_OFFSET..end]);
-    for (i, m) in region.iter_mut().zip(BASE_HEADER_MASK.iter()) {
-        *i ^= *m;
-    }
-    // Creation date: f64 LE at absolute offset 114 → region index 90.
-    let date_bits = u64::from_le_bytes(
-        region[HEADER_DATE_OFFSET - MASKED_HEADER_OFFSET..HEADER_DATE_OFFSET
-            - MASKED_HEADER_OFFSET
-            + 8]
-            .try_into()
-            .ok()?,
-    );
-    let date = f64::from_bits(date_bits);
-    // Java's `(int) dateVal` truncates toward zero; a NaN/inf date
-    // saturates to 0 (an all-zero key leaves the field untouched).
-    let key = (date.trunc() as i32).to_le_bytes();
+    let region = masked_header(buf)?;
+    let key = pwd_mask(&region);
     // Password: 40 bytes at absolute offset 66 → region index 42.
     let pwd_start = PASSWORD_OFFSET - MASKED_HEADER_OFFSET;
     let mut pwd = [0u8; PASSWORD_LEN];
@@ -340,6 +373,45 @@ mod tests {
         assert_eq!(classify("Standard ACE DB", 0), Some(Ace));
         assert_eq!(classify("Worksheet", 0), None);
         assert_eq!(classify("Standard Jet DB", 9), None);
+    }
+
+    #[test]
+    fn the_pwd_mask_wraps_like_the_java_int_cast() {
+        let mut masked = [0u8; MASKED_HEADER_LEN];
+        // Creation date 5.0 at region index 90 → the LE mask [5,0,0,0].
+        masked[90..98].copy_from_slice(&5.0f64.to_bits().to_le_bytes());
+        assert_eq!(pwd_mask(&masked), [5, 0, 0, 0]);
+        // 2^33 + 5: Java's `(int)` wraps mod 2^32 → 5 (a saturating
+        // `as i32` would give i32::MAX — the msisam key derivation
+        // needs the wrap).
+        masked[90..98].copy_from_slice(&8_589_934_597.0f64.to_bits().to_le_bytes());
+        assert_eq!(pwd_mask(&masked), [5, 0, 0, 0]);
+        // Negative: -5.0 → 0xFFFFFFFB (Java's (int) cast bits).
+        masked[90..98].copy_from_slice(&(-5.0f64).to_bits().to_le_bytes());
+        assert_eq!(pwd_mask(&masked), (-5i32).to_le_bytes());
+        // NaN → 0; ±inf → the Java extremes.
+        masked[90..98].copy_from_slice(&f64::NAN.to_bits().to_le_bytes());
+        assert_eq!(pwd_mask(&masked), [0, 0, 0, 0]);
+        masked[90..98].copy_from_slice(&f64::INFINITY.to_bits().to_le_bytes());
+        assert_eq!(pwd_mask(&masked), (i32::MAX as u32).to_le_bytes());
+        masked[90..98].copy_from_slice(&f64::NEG_INFINITY.to_bits().to_le_bytes());
+        assert_eq!(pwd_mask(&masked), (i32::MIN as u32).to_le_bytes());
+    }
+
+    #[test]
+    fn masked_header_matches_the_fixture_bytes() {
+        // The plain fixture's region demasks to the same bytes the
+        // password decode reads (the demasked password field is all
+        // zeros — the existing test pins that; here the shape).
+        let buf = std::fs::read(fixture("money_test.mny")).expect("read");
+        let masked = masked_header(&buf).expect("152-byte header");
+        assert_eq!(masked.len(), MASKED_HEADER_LEN);
+        // Re-masking restores the raw file bytes (XOR is an involution).
+        for (i, m) in masked.iter().enumerate() {
+            assert_eq!(m ^ BASE_HEADER_MASK[i], buf[MASKED_HEADER_OFFSET + i]);
+        }
+        // A truncated header yields None (the msisam engine's guard).
+        assert!(masked_header(&buf[..151]).is_none());
     }
 
     #[test]
