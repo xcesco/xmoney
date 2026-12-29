@@ -199,3 +199,86 @@ new library (the ligature channel is fine for actions and the
 bundle already ships the font), per-colour/per-size SVG copies (the
 mask tints and scales), and storing icon paths in the DB (icons are
 presentation, not data).
+
+## D14 — The desktop right-click is a scoped row context; the native surfaces survive (issue #39)
+
+**Context.** The installed app (WebView2/Chromium, release build with no
+DevTools) presents the generic browser context menu; the user's report
+is a right-click on an account row yielding nothing XMoney-specific.
+The evaluation inventoried what WebView2 presents per region: rows and
+empty chrome — nothing actionable (the gap); selected text — **Copy**;
+editable fields (input/textarea/contentEditable) — **Cut/Copy/Paste**
+(+ Undo/Redo with history); links — open/copy-link actions. The issue
+asks to replace the browser commands on actionable rows with XMoney's,
+suppress the generic menu on empty chrome, keep the native surfaces,
+start with Accounts and Transactions, and document the recommendation
+and trade-offs before rolling out across screens.
+
+**Decision.** A desktop-scoped, web-inert context-menu layer — three
+pieces, no new menu machinery:
+
+1. **Scope token**: `CONTEXT_MENU_ENABLED` (an InjectionToken in
+   `core/platform.ts` whose factory reads `IS_DESKTOP`) — the third
+   documented platform boundary (after the API transport and the auth
+   mode). The vitest specs override it to `true` (the desktop side);
+   the e2e stack serves the web bundle and pins the web side (the
+   browser menu survives everywhere).
+2. **Row anchor**: `xm-row-context-anchor` (UI kit) — a zero-size,
+   fixed-positioned span carrying the row's existing `MatMenuTrigger`.
+   Pages bind `(contextmenu)` on the row `<tr>` (the register's memo
+   sub-line included) and forward `openAt($event)`: the menu opens
+   **under the pointer** (clientX/Y; coordinate-less Shift+F10/Menu-key
+   events fall back to the target's bottom-left), a module-level
+   registry keeps **one menu per page** (a second right-click closes
+   the first, identity-guarded), and dismissal (Escape / outside click)
+   restores focus to whatever was focused before opening. The overlay's
+   flexible-position strategy handles the viewport edges; the fixed
+   viewport coordinates survive a scrolled table.
+3. **Shell suppression rule**: `App`'s document-level `contextmenu`
+   listener suppresses the generic menu on chrome — only after the row
+   anchors had their chance (rows consume the event) and only where no
+   native surface applies: INPUT/TEXTAREA/SELECT/contentEditable →
+   native (editing/clipboard); **selected text → native (Copy)** — the
+   row anchor honours the same rule (selection wins everywhere);
+   `closest('a')` → native (link actions); otherwise preventDefault.
+
+**Reuse, not rebuild.** The menus are the pages' existing `#rowMenu`s —
+the same items, handlers, availability rules, D11 confirmations,
+disabled states and i18n keys (**zero new keys**; IT/EN and both themes
+come free). Accounts gains a per-row menu (view transactions / edit /
+close↔reopen on `closed`); Transactions reuses its existing row menu
+verbatim (edit / status / make-recurring / splits). The icon-button
+menus stay untouched — the visible actions for touch and mouse.
+
+**Rollout plan.** Accounts + Transactions now; Schedule (record /
+skip-restore), Investments (details / position) and Categories (edit /
+activity, with #29) follow the same two-wire pattern — `(contextmenu)`
+on the row + the anchor — as their action surfaces stabilise.
+
+**Trade-offs.** (a) One anchor instance per row: a zero-size span with
+no extra change-detection cost; the registry holds one owner at a time.
+(b) Chrome right-clicks lose the browser's generic commands (print etc.)
+on desktop — deliberate; the release build has no DevTools anyway.
+(c) A row with selected text keeps Copy instead of the row menu: the
+issue's "replace the browser commands on actionable rows" yields to its
+own "verify copy on selected text" check — consistency with the shell
+rule wins. (d) The installed-Windows confirmation is a manual checklist
+(the e2e stack serves the web bundle; this box has no Windows): rows →
+XMoney menu under the pointer; empty chrome → no generic menu; selected
+text → Copy; input/textarea → Cut/Copy/Paste; Shift+F10 and the Menu
+key on a focused row; arrow keys + Escape with focus restoration; IT/EN;
+light/dark; rows at the viewport edges and a scrolled register; touch
+via the icon buttons.
+
+**Rejected.** (a) `MatContextMenuTrigger` (Material 21 has one): it
+anchors the menu to the trigger *element*, not the pointer — a far-row
+menu would open at the actions cell, failing "the row under the
+pointer". (b) A single document-level router deriving the row from
+`event.target` (no per-row wiring): it re-derives on every click,
+couples the shell to page DOM, and cannot reuse the per-row `MatMenu`
+instances without a lookup map. (c) The token defaulting to `true`
+everywhere (replace the native menu on web too): web users would lose
+cut/copy/paste and the link actions; the issue keeps the browser menu
+on web "unless explicitly scoped". (d) A hand-rolled menu: it
+re-implements Material's key manager, overlay positioning and focus
+restoration.

@@ -6,6 +6,7 @@ import { provideRouter, Router } from '@angular/router';
 
 import { TranslationKey } from '../../core/i18n';
 import { AccountKind, OwnedAccount, OwnedCurrency } from '../../core/models';
+import { CONTEXT_MENU_ENABLED } from '../../core/platform';
 import { SettingsService } from '../../core/settings.service';
 import { AccountDialogComponent, AccountDialogData } from './account-dialog.component';
 import {
@@ -679,5 +680,119 @@ describe('AccountDialogComponent', () => {
     });
     // The form stays open for a retry.
     expect(root.querySelector('[data-testid="dialog-currency-form"]')).toBeTruthy();
+  });
+});
+
+// --- Issue #39 (D14): the row context menu ----------------------------------
+
+describe('AccountsComponent — row context menu (issue #39)', () => {
+  let http: HttpTestingController;
+
+  const ACCOUNTS: OwnedAccount[] = [
+    account({ id: 3, name: 'Conto corrente', institution: 'Banca di Test', balance: 1439.75, transactions: 4 }),
+    account({ id: 2, name: 'Conto investimento', account_kind: 'investment', balance: -120 }),
+    account({ id: 1, name: 'Conto chiuso', closed: true, closed_on: '2026-12-20', balance: 10 }),
+    account({ id: 4, name: 'Conto creato', source_id: null, account_kind: 'other' }),
+  ];
+
+  beforeEach(() => {
+    localStorage.clear();
+    TestBed.configureTestingModule({
+      imports: [AccountsComponent, HttpClientTestingModule],
+      providers: [
+        provideZonelessChangeDetection(),
+        provideRouter([]),
+        // The vitest default is the web side (IS_DESKTOP false); the
+        // desktop behaviour is exercised through the token override.
+        { provide: CONTEXT_MENU_ENABLED, useValue: true },
+      ],
+    });
+    http = TestBed.inject(HttpTestingController);
+  });
+
+  afterEach(() => http.verify());
+
+  function render(): HTMLElement {
+    const fixture = TestBed.createComponent(AccountsComponent);
+    http.expectOne('/api/v1/owned/currencies').flush([EURO_CURRENCY]);
+    http.expectOne('/api/v1/owned/accounts').flush(ACCOUNTS);
+    fixture.detectChanges();
+    return fixture.nativeElement as HTMLElement;
+  }
+
+  function rightClickRow(root: HTMLElement, name: string): void {
+    const row = Array.from(root.querySelectorAll('[data-testid="account-row"]')).find(
+      (candidate) => candidate.textContent?.includes(name),
+    ) as HTMLElement;
+    row.dispatchEvent(
+      new MouseEvent('contextmenu', {
+        bubbles: true,
+        cancelable: true,
+        clientX: 12,
+        clientY: 34,
+      }),
+    );
+  }
+
+  it('opens the row menu on right-click, anchored at the pointer', async () => {
+    const root = render();
+    rightClickRow(root, 'Conto corrente');
+
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="account-ctx-transactions"]')).toBeTruthy();
+      expect(document.querySelector('[data-testid="account-ctx-edit"]')).toBeTruthy();
+      // An open account offers the close branch.
+      expect(document.querySelector('[data-testid="account-ctx-close"]')).toBeTruthy();
+    });
+
+    // The anchor moved to the pointer: the menu opens under it.
+    const span = root.querySelector('.ctx-anchor') as HTMLElement;
+    expect(span.style.left).toBe('12px');
+    expect(span.style.top).toBe('34px');
+  });
+
+  it('drives the existing actions: navigation and the closed-account branch', async () => {
+    const root = render();
+    const router = TestBed.inject(Router);
+    const spy = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+
+    rightClickRow(root, 'Conto corrente');
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="account-ctx-transactions"]')).toBeTruthy(),
+    );
+    (
+      document.querySelector('[data-testid="account-ctx-transactions"]') as HTMLButtonElement
+    ).click();
+    expect(spy).toHaveBeenCalledWith(['/transactions'], { queryParams: { account: 3 } });
+
+    // The closed account's menu carries the reopen branch instead.
+    rightClickRow(root, 'Conto chiuso');
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="account-ctx-reopen"]')).toBeTruthy();
+      expect(document.querySelector('[data-testid="account-ctx-close"]')).toBeNull();
+    });
+  });
+
+  it('changes nothing on the ledger while the menu opens and dismisses', async () => {
+    const root = render();
+    expect(http.match(() => true).length).toBe(0);
+
+    rightClickRow(root, 'Conto corrente');
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="account-ctx-edit"]')).toBeTruthy(),
+    );
+    // Opening the menu is HTTP-free.
+    expect(http.match(() => true).length).toBe(0);
+
+    const panel = document.querySelector('.mat-mdc-menu-panel') as HTMLElement;
+    // Material's menu switches on `keyCode` (ESCAPE = 27), not `key`:
+    // a constructor-built KeyboardEvent leaves keyCode at 0 otherwise.
+    panel.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }),
+    );
+    await vi.waitFor(() =>
+      expect(document.querySelector('.mat-mdc-menu-panel')).toBeNull(),
+    );
+    expect(http.match(() => true).length).toBe(0);
   });
 });

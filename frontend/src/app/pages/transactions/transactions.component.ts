@@ -40,6 +40,7 @@ import { AmountComponent } from '../../ui/amount.component';
 import { BadgeComponent } from '../../ui/badge.component';
 import { EmptyStateComponent } from '../../ui/empty-state.component';
 import { FinancialInstitutionIconComponent } from '../../ui/financial-institution-icon.component';
+import { RowContextAnchorComponent } from '../../ui/row-context-anchor.component';
 import { XMoneyIconComponent } from '../../ui/xmoney-icon.component';
 import { XmTone } from '../../ui/tone';
 import { SplitsDialogComponent } from './splits-dialog.component';
@@ -139,6 +140,7 @@ export function isColumnOrder(value: unknown): value is RegisterColumn[] {
     MatProgressSpinner,
     MatTooltip,
     XMoneyIconComponent,
+    RowContextAnchorComponent,
     CdkDrag,
     CdkDropList,
   ],

@@ -2,6 +2,7 @@ import { BreakpointObserver } from '@angular/cdk/layout';
 import {
   ChangeDetectionStrategy,
   Component,
+  HostListener,
   ViewChild,
   computed,
   effect,
@@ -23,6 +24,7 @@ import { XMoneyIconComponent } from './ui/xmoney-icon.component';
 import { AuthService } from './core/auth.service';
 import { TranslationKey } from './core/i18n';
 import { CRUMB_LABEL_KEYS, MAIN_NAV_ITEMS, NavItem, TOOLS_NAV_ITEMS } from './core/nav-items';
+import { CONTEXT_MENU_ENABLED } from './core/platform';
 import { SettingsService } from './core/settings.service';
 import { SidebarService } from './core/sidebar.service';
 import { APP_VERSION } from './core/version';
@@ -60,6 +62,7 @@ export class App {
   protected readonly sidebar = inject(SidebarService);
   protected readonly auth = inject(AuthService);
   protected readonly version = APP_VERSION;
+  private readonly contextMenuEnabled = inject(CONTEXT_MENU_ENABLED);
 
   protected readonly mainItems: readonly NavItem[] = MAIN_NAV_ITEMS;
   protected readonly toolItems: readonly NavItem[] = TOOLS_NAV_ITEMS.filter(
@@ -153,6 +156,34 @@ export class App {
 
   protected cycleTheme(): void {
     this.settings.cycleThemeMode();
+  }
+
+  /**
+   * Issue #39 (D14): on the installed desktop app the generic WebView2
+   * right-click menu gives way to contextual actions. Rows handle their
+   * own `contextmenu` (the anchor stops propagation before this
+   * document-level rule sees it); this suppresses the generic menu over
+   * page chrome while the native one stays over editable fields, text
+   * selections and links (clipboard, spelling, open-in-new-tab). The web
+   * bundle keeps the browser menu everywhere: the token defaults to
+   * `IS_DESKTOP` and the listener stays inert.
+   */
+  @HostListener('document:contextmenu', ['$event'])
+  protected onDocumentContextMenu(event: MouseEvent): void {
+    if (!this.contextMenuEnabled || event.defaultPrevented) return;
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) return;
+    if (
+      target.tagName === 'INPUT' ||
+      target.tagName === 'TEXTAREA' ||
+      target.tagName === 'SELECT' ||
+      target.isContentEditable
+    ) {
+      return; // native editing menu (cut/copy/paste, spelling)
+    }
+    if (window.getSelection()?.toString()) return; // native menu over a selection
+    if (target.closest('a')) return; // links keep navigate / copy-link
+    event.preventDefault();
   }
 
   private updateCrumb(url: string): void {

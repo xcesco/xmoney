@@ -1241,6 +1241,45 @@ machine/session specifics learned while building Tasks 001–003.
   manual/market quote-source badges are untouched — future pages
   showing provenance follow the same axis.
 
+## Frontend pitfalls (issue #39 — context menu, D14)
+
+- **Material's menu switches on `event.keyCode`, not `key`**:
+  `MatMenu._handleKeydown` cases on `keyCode === ESCAPE (27)`, and a
+  constructor-built `new KeyboardEvent('keydown', { key: 'Escape' })`
+  leaves `keyCode` at 0 (the constructor never synthesises it) — the
+  Escape branch never fires in vitest. Dispatch
+  `{ key: 'Escape', keyCode: 27, bubbles: true }` (happy-dom honours
+  `keyCode` in the init; Playwright's `keyboard.press` does too).
+- **Angular 21.2's `HttpTestingController` has NO
+  `expectOpenRequests`** (only `match`/`expectOne`/`expectNone`/
+  `verify`): the "ledger untouched" assertion is
+  `http.match(() => true).length === 0` — `match` filters the `open`
+  list (and splices matches out, harmless when open is already empty).
+- **An apostrophe inside a single-quoted `it('…')` title** silently
+  breaks the spec's parsing (`row's` → TS2304/TS1128 cascade three
+  tests later, far from the cause). The repo has no double-quoted-
+  title precedent — rephrase the title.
+- **A standalone component using `[matMenuTriggerFor]` /
+  `#trigger="matMenuTrigger"` needs `MatMenuTrigger` in ITS OWN
+  `imports` array** (NG8002/NG8003 otherwise); the mirror trap: the
+  accounts page's row menu is opened through the anchor, never a
+  page-level trigger, so `MatMenuTrigger` there is an unused import
+  (NG8113 warning — the build budget line catches it).
+- **`scripts/e2e.sh` runs `up -d --wait` WITHOUT `--build`** — the
+  stale-frontend-image trap again: `docker compose up -d --build
+  xmoney-frontend` before `bash scripts/e2e.sh` after any
+  `frontend/` edit.
+- **The row anchor yields to selected text** (`window.getSelection()
+  ?.toString()` guard in `openAt`, before preventDefault): the issue's
+  "verify copy on selected text" beats "replace the browser commands
+  on actionable rows" — selection wins everywhere, consistently with
+  the shell rule (D14 trade-off (c)).
+- The shell's document `contextmenu` rule order is load-bearing:
+  defaultPrevented (row anchors consume first) → editables →
+  selection → `closest('a')` → preventDefault. Rows are
+  `tabindex="0"`; the register's memo sub-line carries the handler
+  without the tabindex (same `@for` view).
+
 ## Git
 
 - Branch `master`; remote `origin` = `git@github.com:xcesco/xmoney.git`

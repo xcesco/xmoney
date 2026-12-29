@@ -14,6 +14,7 @@ import { MatCheckbox } from '@angular/material/checkbox';
 import { MatCard, MatCardContent } from '@angular/material/card';
 import { MatError, MatFormField, MatLabel } from '@angular/material/form-field';
 import { MatInput } from '@angular/material/input';
+import { MatMenu, MatMenuItem } from '@angular/material/menu';
 import { MatProgressSpinner } from '@angular/material/progress-spinner';
 import { MatTooltip } from '@angular/material/tooltip';
 import { Router } from '@angular/router';
@@ -35,6 +36,7 @@ import { AmountComponent } from '../../ui/amount.component';
 import { BadgeComponent } from '../../ui/badge.component';
 import { EmptyStateComponent } from '../../ui/empty-state.component';
 import { FinancialInstitutionIconComponent } from '../../ui/financial-institution-icon.component';
+import { RowContextAnchorComponent } from '../../ui/row-context-anchor.component';
 import {
   AccountDialogComponent,
   AccountDialogData,
@@ -137,9 +139,12 @@ export function groupAccounts(
     MatIconButton,
     MatInput,
     MatLabel,
+    MatMenu,
+    MatMenuItem,
     MatProgressSpinner,
     MatTooltip,
     XMoneyIconComponent,
+    RowContextAnchorComponent,
   ],
   templateUrl: './accounts.component.html',
   styleUrl: './accounts.component.scss',

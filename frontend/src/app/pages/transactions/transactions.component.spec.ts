@@ -12,6 +12,7 @@ import {
   OwnedTransactionPage,
   TransactionSplit,
 } from '../../core/models';
+import { CONTEXT_MENU_ENABLED } from '../../core/platform';
 import {
   DEFAULT_REGISTER_COLUMNS,
   PAGE_SIZE,
@@ -724,5 +725,161 @@ describe('SplitsDialogComponent', () => {
     const root = fixture.nativeElement as HTMLElement;
     root.querySelector<HTMLButtonElement>('[data-testid="splits-close"]')!.click();
     expect(closeSpy).toHaveBeenCalled();
+  });
+});
+
+// --- Issue #39 (D14): the row context menu ----------------------------------
+
+describe('TransactionsComponent — row context menu (issue #39)', () => {
+  let http: HttpTestingController;
+
+  const ACCOUNTS: OwnedAccount[] = [
+    account({ id: 1, name: 'Test corrente' }),
+    account({ id: 2, name: 'Test risparmi' }),
+  ];
+  const CATEGORIES: OwnedCategory[] = [
+    { id: 10, name: 'Alimentari', source_id: 10, parent_id: null, level: 1, tax: false, transaction_count: 0 },
+    { id: 12, name: 'Stipendio', source_id: 12, parent_id: null, level: 0, tax: false, transaction_count: 0 },
+  ];
+  const PAYEES: OwnedPayee[] = [
+    { id: 100, name: 'Supermercati Test', source_id: 100, hidden: false, transaction_count: 0 },
+  ];
+  // ROW_A carries a memo: the memo sub-line renders under it.
+  const ROW_A = tx({
+    id: 1,
+    date: '2026-03-02',
+    memo: 'SPESA Caffetteria',
+    amount: -2.5,
+    status: 'uncleared',
+  });
+
+  beforeEach(() => {
+    localStorage.clear();
+    TestBed.configureTestingModule({
+      imports: [TransactionsComponent, HttpClientTestingModule],
+      providers: [
+        provideZonelessChangeDetection(),
+        {
+          provide: ActivatedRoute,
+          useValue: {
+            snapshot: { queryParamMap: { get: () => null } },
+          },
+        },
+        { provide: CONTEXT_MENU_ENABLED, useValue: true },
+      ],
+    });
+    http = TestBed.inject(HttpTestingController);
+  });
+
+  afterEach(() => http.verify());
+
+  function renderFixture(rows: OwnedTransaction[] = [ROW_A]) {
+    const fixture = TestBed.createComponent(TransactionsComponent);
+    http.expectOne('/api/v1/owned/accounts').flush(ACCOUNTS);
+    http.expectOne('/api/v1/owned/categories').flush(CATEGORIES);
+    http.expectOne('/api/v1/owned/payees').flush(PAYEES);
+    http
+      .expectOne((request) => request.url === '/api/v1/owned/transactions')
+      .flush(pageOf(rows));
+    fixture.detectChanges();
+    return fixture;
+  }
+
+  function render(rows: OwnedTransaction[] = [ROW_A]): HTMLElement {
+    return renderFixture(rows).nativeElement as HTMLElement;
+  }
+
+  function rightClick(row: HTMLElement, x = 8, y = 16): void {
+    row.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: x, clientY: y }),
+    );
+  }
+
+  it('right-click opens the row menu — the same items as the icon button', async () => {
+    const root = render();
+    rightClick(root.querySelector('[data-testid="transaction-row"]') as HTMLElement);
+
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="tx-status-cleared"]')).toBeTruthy();
+      expect(document.querySelector('[data-testid="tx-edit"]')).toBeTruthy();
+      expect(document.querySelector('[data-testid="tx-recurring"]')).toBeTruthy();
+      expect(document.querySelector('[data-testid="tx-splits"]')).toBeTruthy();
+    });
+    // The row's current status stays disabled in the menu (row semantics).
+    expect(
+      document.querySelector('[data-testid="tx-status-uncleared"]')!.hasAttribute('disabled'),
+    ).toBe(true);
+    // The anchor moved to the pointer: the menu opens under it.
+    const span = root.querySelector('.ctx-anchor') as HTMLElement;
+    expect(span.style.left).toBe('8px');
+    expect(span.style.top).toBe('16px');
+  });
+
+  it('the memo sub-line right-click opens the very same row menu', async () => {
+    const root = render();
+    const memoRow = root.querySelector('[data-testid="memo-row"]') as HTMLElement;
+    expect(memoRow).toBeTruthy(); // ROW_A carries a memo
+    rightClick(memoRow);
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="tx-edit"]')).toBeTruthy(),
+    );
+  });
+
+  it('a status change through the context menu runs the D11 confirm flow', async () => {
+    const fixture = renderFixture([ROW_A]);
+    const root = fixture.nativeElement as HTMLElement;
+
+    rightClick(root.querySelector('[data-testid="transaction-row"]') as HTMLElement);
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="tx-status-cleared"]')).toBeTruthy(),
+    );
+    (document.querySelector('[data-testid="tx-status-cleared"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="confirm-dialog"]')).toBeTruthy();
+    });
+    const dialog = document.querySelector('[data-testid="confirm-dialog"]')!;
+    expect(normalize(dialog.textContent)).toContain('Cambiare lo stato?');
+
+    (dialog.querySelector('[data-testid="confirm-accept"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => {
+      const request = http.expectOne(
+        (candidate) =>
+          candidate.method === 'PATCH' &&
+          candidate.url === '/api/v1/owned/transactions/1/status',
+      );
+      expect(request.request.body).toEqual({ status: 'cleared' });
+      request.flush(tx({ id: 1, status: 'cleared' }));
+    });
+    // The page reloads the register after the change.
+    http
+      .expectOne((candidate) => candidate.url === '/api/v1/owned/transactions')
+      .flush(pageOf([tx({ id: 1, status: 'cleared' })]));
+    fixture.detectChanges();
+
+    expect(normalize(root.textContent)).toContain('Registrata');
+  });
+
+  it('opening and dismissing the menu changes nothing on the ledger', async () => {
+    const root = render();
+    expect(http.match(() => true).length).toBe(0);
+
+    rightClick(root.querySelector('[data-testid="transaction-row"]') as HTMLElement);
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="tx-edit"]')).toBeTruthy(),
+    );
+    // Opening the menu is HTTP-free.
+    expect(http.match(() => true).length).toBe(0);
+
+    const panel = document.querySelector('.mat-mdc-menu-panel') as HTMLElement;
+    // Material's menu switches on `keyCode` (ESCAPE = 27), not `key`:
+    // a constructor-built KeyboardEvent leaves keyCode at 0 otherwise.
+    panel.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }),
+    );
+    await vi.waitFor(() =>
+      expect(document.querySelector('.mat-mdc-menu-panel')).toBeNull(),
+    );
+    expect(http.match(() => true).length).toBe(0);
   });
 });

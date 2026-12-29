@@ -6,6 +6,7 @@ import { provideRouter, Router } from '@angular/router';
 
 import { App } from './app';
 import { AuthService } from './core/auth.service';
+import { CONTEXT_MENU_ENABLED } from './core/platform';
 import { SettingsService } from './core/settings.service';
 import { SidebarService } from './core/sidebar.service';
 
@@ -143,5 +144,81 @@ describe('App shell — logout (Task 013)', () => {
     fixture.detectChanges();
     expect(auth.session()).toBeNull();
     expect(localStorage.getItem('xmoney.session')).toBe('null');
+  });
+});
+
+// --- Issue #39 (D14): the document-level context-menu rule --------------------
+
+describe('App shell — context-menu scoping (issue #39)', () => {
+  function renderWith(enabled: boolean): HTMLElement {
+    localStorage.clear();
+    document.documentElement.classList.remove('dark-theme');
+    TestBed.configureTestingModule({
+      imports: [App],
+      providers: [
+        provideRouter([]),
+        provideAnimations(),
+        provideHttpClient(),
+        // The vitest default is the web side (IS_DESKTOP false, the
+        // token factory reads it); the override exercises the desktop
+        // rule. The e2e stack serves the web bundle and asserts the
+        // web side; the installed app keeps a manual checklist (D14).
+        { provide: CONTEXT_MENU_ENABLED, useValue: enabled },
+      ],
+    });
+    const fixture = TestBed.createComponent(App);
+    fixture.detectChanges();
+    return fixture.nativeElement as HTMLElement;
+  }
+
+  function fireOn(target: HTMLElement): boolean {
+    const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    target.dispatchEvent(event);
+    return event.defaultPrevented;
+  }
+
+  it('suppresses the generic menu over chrome when enabled', () => {
+    const root = renderWith(true);
+    // The brand icon span is chrome (not a link, not editable).
+    expect(fireOn(root.querySelector('.brand-icon') as HTMLElement)).toBe(true);
+    const span = document.createElement('span');
+    document.body.appendChild(span);
+    expect(fireOn(span)).toBe(true);
+    span.remove();
+  });
+
+  it('keeps the native menu over links, editables and content-editable nodes', () => {
+    const root = renderWith(true);
+    // Sidebar items are links: navigate / copy-link stay native.
+    expect(fireOn(root.querySelector('.nav-item') as HTMLElement)).toBe(false);
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    expect(fireOn(input)).toBe(false);
+    input.remove();
+    const editable = document.createElement('div');
+    editable.contentEditable = 'true';
+    document.body.appendChild(editable);
+    expect(fireOn(editable)).toBe(false);
+    editable.remove();
+  });
+
+  it('keeps the native menu over a text selection', () => {
+    renderWith(true);
+    const text = document.createElement('span');
+    text.textContent = 'selected words';
+    document.body.appendChild(text);
+    const selection = window.getSelection();
+    selection?.selectAllChildren(text);
+    expect(selection?.toString()).toBe('selected words');
+    // The native menu carries copy/inspect over the selection.
+    expect(fireOn(text)).toBe(false);
+    selection?.removeAllRanges();
+    text.remove();
+  });
+
+  it('the web default (IS_DESKTOP false) keeps the browser menu everywhere', () => {
+    const root = renderWith(false);
+    expect(fireOn(root.querySelector('.brand-icon') as HTMLElement)).toBe(false);
+    expect(fireOn(root.querySelector('.nav-item') as HTMLElement)).toBe(false);
   });
 });

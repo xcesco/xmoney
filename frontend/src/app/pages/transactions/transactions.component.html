@@ -197,7 +197,14 @@
           </thead>
           <tbody>
             @for (transaction of current.transactions; track transaction.id) {
-              <tr data-testid="transaction-row">
+              <!-- Issue #39 (D14): the row is the right-click target
+                   (tabindex = Shift+F10 / Menu-key focus stop); the
+                   anchor opens the row's own menu at the pointer. -->
+              <tr
+                data-testid="transaction-row"
+                tabindex="0"
+                (contextmenu)="ctxAnchor.openAt($event)"
+              >
                 @for (column of columnOrder(); track column) {
                   @switch (column) {
                     @case ('date') {
@@ -262,6 +269,7 @@
                   >
                     <span class="material-symbols-outlined" aria-hidden="true">more_horiz</span>
                   </button>
+                  <xm-row-context-anchor #ctxAnchor [menu]="rowMenu" />
                   <mat-menu #rowMenu="matMenu">
                     @for (status of statuses; track status) {
                       <button
@@ -307,7 +315,15 @@
                 </td>
               </tr>
               @if (transaction.memo) {
-                <tr class="memo-row" data-testid="memo-row">
+                <!-- The memo sub-line belongs to the same transaction: its
+                     right-click opens the very same row menu (the anchor
+                     is declared in the row above — same @for view). No
+                     tabindex: the focus stop is the transaction row. -->
+                <tr
+                  class="memo-row"
+                  data-testid="memo-row"
+                  (contextmenu)="ctxAnchor.openAt($event)"
+                >
                   <!-- Empty gutter: the sub-line starts under the second
                        column, never under the first (phone feedback). -->
                   <td class="memo-row__gutter" aria-hidden="true"></td>

@@ -40,6 +40,11 @@ import { test, expect, type Page } from '@playwright/test';
  * * 17. the EPIC #3 history charts (T06): the portfolio trend chart
  *     (persisted period switch, account scope, table twin) and the
  *     investments price chart (gaps note, table twin).
+ * * 18. the issue #39 context menu (web scoping): right-click over
+ *     register rows leaves the browser menu in charge and the
+ *     icon-button row menus are unaffected (the desktop edition's
+ *     XMoney menus are covered by vitest + the installed-app
+ *     checklist in D14 — the e2e stack serves the web bundle).
  *
  * Selectors are `data-testid` attributes so the suite is language-agnostic.
  *
@@ -2086,5 +2091,37 @@ test.describe('Auth (Task 013)', () => {
     await page.getByTestId('menu-logout').click();
     await expect(page).toHaveURL(/\/login$/);
     await expect(page.getByTestId('login-page')).toBeVisible();
+  });
+});
+
+test.describe('Context menu (issue #39 — web scoping)', () => {
+  test('right-click over register rows leaves the browser menu in charge', async ({ page }) => {
+    await page.goto('/transactions');
+    await expect(page.getByTestId('transaction-row').first()).toBeVisible();
+    const row = page.getByTestId('transaction-row').first();
+
+    // Web bundle: IS_DESKTOP false — the XMoney row menu must NOT open
+    // (the anchor gate is inert; the native menu takes over).
+    await row.click({ button: 'right' });
+    await expect(page.getByTestId('tx-edit')).toBeHidden();
+
+    // The icon-button menu (the same per-row menu) still works.
+    await row.getByTestId('tx-actions').click();
+    await expect(page.getByTestId('tx-edit')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('tx-edit')).toBeHidden();
+  });
+
+  test('right-click over accounts rows stays native too', async ({ page }) => {
+    await page.goto('/accounts');
+    await expect(page.getByTestId('account-row').first()).toBeVisible();
+    const row = page.getByTestId('account-row').first();
+
+    await row.click({ button: 'right' });
+    await expect(page.getByTestId('account-ctx-edit')).toBeHidden();
+
+    // The icon-button path is unaffected (the dialog, not the menu).
+    await row.getByTestId('account-edit').click();
+    await expect(page.getByTestId('account-dialog-title')).toBeVisible();
   });
 });

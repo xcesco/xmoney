@@ -98,10 +98,14 @@
                 <th class="actions-col"></th>
               </tr>
               @for (account of cg.accounts; track account.id) {
+                <!-- Issue #39 (D14): the row is the right-click target
+                     (tabindex = Shift+F10 / Menu-key focus stop). -->
                 <tr
                   class="account-row"
                   [class.is-closed]="account.closed"
                   data-testid="account-row"
+                  tabindex="0"
+                  (contextmenu)="ctxAnchor.openAt($event)"
                 >
                   <td>
                     <div class="account-name">
@@ -205,6 +209,46 @@
                         {{ account.closed ? 'unarchive' : 'archive' }}
                       </span>
                     </button>
+                    <xm-row-context-anchor #ctxAnchor [menu]="rowMenu" />
+                    <mat-menu #rowMenu="matMenu">
+                      <button
+                        mat-menu-item
+                        type="button"
+                        (click)="viewTransactions(account)"
+                        data-testid="account-ctx-transactions"
+                      >
+                        <span class="material-symbols-outlined" aria-hidden="true">
+                          receipt_long
+                        </span>
+                        {{ settings.t('accounts.viewTransactions') }}
+                      </button>
+                      <button
+                        mat-menu-item
+                        type="button"
+                        (click)="openDialog(account)"
+                        data-testid="account-ctx-edit"
+                      >
+                        <span class="material-symbols-outlined" aria-hidden="true">edit</span>
+                        {{ settings.t('accounts.edit') }}
+                      </button>
+                      <button
+                        mat-menu-item
+                        type="button"
+                        (click)="toggleClosed(account)"
+                        [attr.data-testid]="
+                          account.closed ? 'account-ctx-reopen' : 'account-ctx-close'
+                        "
+                      >
+                        <span class="material-symbols-outlined" aria-hidden="true">
+                          {{ account.closed ? 'unarchive' : 'archive' }}
+                        </span>
+                        {{
+                          account.closed
+                            ? settings.t('accounts.reopen')
+                            : settings.t('accounts.close')
+                        }}
+                      </button>
+                    </mat-menu>
                   </td>
                 </tr>
               }

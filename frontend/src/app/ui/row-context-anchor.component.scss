@@ -1,0 +1,19 @@
+// Issue #39 (D14): the pointer anchor for a row's context menu. Zero-size
+// and fixed-positioned — `openAt()` moves it to the pointer (or the
+// target's bottom-left for keyboard-originated events) and MatMenuTrigger
+// anchors the overlay to this span's rect.
+//
+// `position: fixed` resolves against the viewport only while no ancestor
+// transforms/filters/will-change it — verified per page (the registers
+// use text-transform and scroll wrappers, never transform on an ancestor
+// of the actions cell), so keep any new page-level transform out of the
+// row's ancestry or the anchor would drift.
+.ctx-anchor {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
