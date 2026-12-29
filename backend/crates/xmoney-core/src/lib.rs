@@ -12,12 +12,17 @@ pub mod etl;
 pub mod identifiers;
 pub mod models;
 pub mod owned;
+pub mod portfolio;
 pub mod repository;
 pub mod service;
 
 pub use domain::{Amount, DomainService};
 pub use error::{Error, Result};
 pub use etl::EtlReport;
+pub use portfolio::{
+    ConsolidatedHolding, HoldingLot, HoldingPosition, HoldingsReport, Lot, LotEvent, LotReplay,
+    LotStatus, LotTxn, PortfolioTotals, QTY_EPS, replay_lots,
+};
 pub use owned::{
     AccountInput, AccountKind, add_months, BudgetInput, BudgetItemInput, BudgetVariance,
     BudgetVarianceItem, CashFlowProjection, CategoryInput, OccurrenceInput, OccurrenceQuery,

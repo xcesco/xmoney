@@ -883,6 +883,176 @@ export interface OwnedInvestmentTransaction {
   lot: number | null;
 }
 
+// -- Portfolio holdings (EPIC #3 / issue #6 — ADR-030) -------------------------
+//
+// These mirror the Rust schemas in `xmoney-core/src/portfolio.rs` by
+// hand (the models.ts convention). Amounts are currency units (the
+// Rust `Amount` serialises as a number); quantities are fractional
+// REALs, never minor units.
+
+/** The lifecycle of a FIFO lot (the Rust `LotStatus`). */
+export type LotStatus = 'open' | 'partially_consumed' | 'closed';
+
+/** One FIFO lot: the replay's unit of cost basis — created by a buy,
+ * consumed by sells oldest-first, **moved** (never re-costed) by
+ * account transfers. Closed lots stay in the history. */
+export interface HoldingLot {
+  /** Synthetic lot handle (creation order; stable per replay). */
+  id: number;
+  /** The holding account, when tied. */
+  account_id: number | null;
+  /** Account name (denormalised for the UI), when tied. */
+  account_name: string | null;
+  /** ISO date of the originating buy; `null` when the source carries
+   * none. */
+  opened_on: string | null;
+  /** Units still held (fractional). */
+  quantity: number;
+  /** Units at opening. */
+  original_quantity: number;
+  /** Remaining cost (currency units) — fees included. */
+  cost: number;
+  /** Cost at opening (currency units). */
+  original_cost: number;
+  /** Open / partially consumed / closed. */
+  status: LotStatus;
+  /** The originating buy's transaction id (lineage). */
+  source_transaction: number;
+}
+
+/** One holding: a `(security, account)` pair valued from the ledger
+ * replay — or the flagged positions-table fallback (`from_ledger:
+ * false`, `complete: false`; ADR-030 never mixes the two silently). */
+export interface HoldingPosition {
+  /** Security handle (owned `securities.id`). */
+  security_id: number;
+  /** Security name (denormalised for the UI). */
+  security_name: string;
+  /** Security symbol, when set. */
+  symbol: string | null;
+  /** Quotation-currency ISO, when set. */
+  currency_iso: string | null;
+  /** Account handle, when tied. */
+  account_id: number | null;
+  /** Account name, when tied. */
+  account_name: string | null;
+  /** Account-currency ISO, when tied (the conversion target). */
+  account_currency_iso: string | null;
+  /** Units held (fractional). */
+  quantity: number;
+  /** Remaining cost (Σ lots, currency units); `null` unknown. */
+  cost: number | null;
+  /** The last-valid quote at `as_of` (the Task 012 rule). */
+  quote: SecurityQuote | null;
+  /** Fresh / stale / missing. */
+  quote_status: QuoteStatus;
+  /** `quantity × quote price` in the security's currency; `null` on a
+   * missing quote (never silently zero). */
+  value: number | null;
+  /** `value − cost`; `null` while either side is. */
+  unrealised: number | null;
+  /** `unrealised / cost × 100`; `null` without the chain. */
+  unrealised_pct: number | null;
+  /** `(latest − previous) / previous × 100`; `null` without a
+   * previous observation. */
+  daily_change_pct: number | null;
+  /** Cumulative realised gains up to `as_of` (`0` for a ledger
+   * position without sales; `null` on the fallback). */
+  realised: number | null;
+  /** Dividends/coupons summed for the position's account (`null`
+   * when account-less). */
+  income: number | null;
+  /** `value` converted into the account currency. */
+  converted_value: number | null;
+  /** `cost` converted at the same rate. */
+  converted_cost: number | null;
+  /** A value existed but no FX rate could convert it. */
+  fx_missing: boolean;
+  /** True = derived from the ledger replay; false = the flagged
+   * positions-table fallback. */
+  from_ledger: boolean;
+  /** True = the security carries bond fields (the share formula is
+   * indicative — the non-linear valuation is not modelled). */
+  nonlinear: boolean;
+  /** True = replayed, valued, costed **and** converted — the figure
+   * the dashboard may treat as exact. */
+  complete: boolean;
+}
+
+/** The same holdings consolidated per security: a figure missing on
+ * **any** feeding row stays `null` (the partial coverage is disclosed
+ * by `complete` and `accounts`). */
+export interface ConsolidatedHolding {
+  /** Security handle (owned `securities.id`). */
+  security_id: number;
+  /** Security name. */
+  security_name: string;
+  /** Security symbol, when set. */
+  symbol: string | null;
+  /** Quotation-currency ISO, when set. */
+  currency_iso: string | null;
+  /** Units held across every account (fractional). */
+  quantity: number;
+  /** Remaining cost (Σ, currency units); `null` when any feeding row
+   * lacks it. */
+  cost: number | null;
+  /** Market value (Σ, currency units); `null` without a quote. */
+  value: number | null;
+  /** `value − cost`; `null` while either side is. */
+  unrealised: number | null;
+  /** `unrealised / cost × 100` (cost-weighted within the security). */
+  unrealised_pct: number | null;
+  /** The security's daily price change (same quote on every row). */
+  daily_change_pct: number | null;
+  /** Realised gains (Σ); `null` when any feeding row lacks it. */
+  realised: number | null;
+  /** Dividends/coupons (Σ); `null` when any feeding row lacks it. */
+  income: number | null;
+  /** How many account rows feed the consolidation. */
+  accounts: number;
+  /** True = every feeding row is ledger-derived. */
+  from_ledger: boolean;
+  /** True = any feeding row carries bond fields. */
+  nonlinear: boolean;
+  /** True = every feeding row is complete. */
+  complete: boolean;
+}
+
+/** Cost-weighted totals: only *comparable* positions (valued, costed
+ * and converted) feed the value/cost/percentage chain; the percentage
+ * is cost-weighted, never a mean of per-position percentages. */
+export interface PortfolioTotals {
+  /** Σ comparable converted market values; `null` when none. */
+  market_value: number | null;
+  /** Σ comparable converted remaining costs (same rule). */
+  invested_cost: number | null;
+  /** `market_value − invested_cost`; `null` while either side is. */
+  unrealised: number | null;
+  /** `unrealised / invested_cost × 100`; `null` without the chain. */
+  unrealised_pct: number | null;
+  /** Σ realised gains (every ledger key; converted where possible). */
+  realised: number | null;
+  /** Σ dividends/coupons (same rule). */
+  income: number | null;
+  /** How many positions the report covers. */
+  positions: number;
+  /** How many of them are comparable. */
+  comparable: number;
+  /** True = every position was comparable. */
+  complete: boolean;
+}
+
+/** The holdings report of a valuation date: the per-(security,
+ * account) positions, the per-security consolidation and the
+ * cost-weighted totals. */
+export interface HoldingsReport {
+  /** ISO valuation date (`YYYY-MM-DD`). */
+  as_of: string;
+  positions: HoldingPosition[];
+  consolidated: ConsolidatedHolding[];
+  totals: PortfolioTotals;
+}
+
 /** One owned-database backup (Task 014 — ADR-025): a timestamped
  * snapshot file of the writable database, kept under the retention
  * count (`XMONEY_BACKUP_KEEP`). Mirrors the Rust `BackupInfo`. */

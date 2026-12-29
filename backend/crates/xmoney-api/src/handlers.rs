@@ -23,6 +23,7 @@ use xmoney_core::owned::{
     RecurrenceInput, SicMapping, SplitInput, TransactionInput, TransactionSplit, TransactionStatus,
 };
 use xmoney_core::EtlReport;
+use xmoney_core::portfolio::{HoldingLot, HoldingsReport};
 use xmoney_core::models::{
     DatabaseInfo, HealthCheck, HealthResponse, RecordPage, Relationship, SchemaDump, TableSchema,
     TableSummary,
@@ -1886,6 +1887,71 @@ pub async fn owned_investment_transactions(
         blocking(move || owned.investment_transactions(params.security))
             .await
             .map_err(api_error)?,
+    ))
+}
+
+/// `GET /api/v1/owned/holdings?as_of=` — the portfolio holdings
+/// report (EPIC #3 / issue #6, ADR-030): the FIFO lot engine replayed
+/// from the ledger, one position per `(security, account)`, the
+/// consolidated per-security view and the cost-weighted totals. The
+/// positions-table fallback keeps its proportional allocation,
+/// flagged (`complete: false`). Same `as_of` contract as
+/// `GET /owned/portfolio` (required, ISO `YYYY-MM-DD`).
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/holdings",
+    tag = "owned",
+    params(PortfolioParams),
+    responses(
+        (status = 200, description = "The holdings report at the valuation date", body = HoldingsReport),
+        (status = 400, description = "Invalid input (missing or malformed as_of)", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_holdings(
+    State(state): State<AppState>,
+    Query(params): Query<PortfolioParams>,
+) -> Result<Json<HoldingsReport>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(
+        blocking(move || {
+            PortfolioQuery::new(params.as_of).and_then(|query| owned.holdings(&query))
+        })
+        .await
+        .map_err(api_error)?,
+    ))
+}
+
+/// `GET /api/v1/owned/holdings/{security_id}/lots?as_of=` — the lot
+/// history of one security (issue #6): every lot the replay touched —
+/// open, partially consumed **and closed** — in creation order, with
+/// the account names resolved and the originating buy's lineage.
+/// An unknown security is 404.
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/holdings/{security_id}/lots",
+    tag = "owned",
+    params(("security_id" = i64, Path, description = "Owned security handle"), PortfolioParams),
+    responses(
+        (status = 200, description = "The security's lots at the valuation date", body = Vec<HoldingLot>),
+        (status = 400, description = "Invalid input (missing or malformed as_of)", body = ErrorResponse),
+        (status = 404, description = "Unknown security", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_holdings_lots(
+    State(state): State<AppState>,
+    Path(security_id): Path<i64>,
+    Query(params): Query<PortfolioParams>,
+) -> Result<Json<Vec<HoldingLot>>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(
+        blocking(move || {
+            PortfolioQuery::new(params.as_of)
+                .and_then(|query| owned.lot_history(security_id, &query))
+        })
+        .await
+        .map_err(api_error)?,
     ))
 }
 

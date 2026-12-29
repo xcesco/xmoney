@@ -2014,6 +2014,210 @@ async fn owned_investment_flow() {
 }
 
 // ---------------------------------------------------------------------------
+// Portfolio holdings (EPIC #3 / issue #6 — ADR-030)
+// ---------------------------------------------------------------------------
+
+/// The holdings surface over the fixture: the FIFO lot replay values
+/// TRN 1004's lot (the fixture's only security transaction) through
+/// the fresh quote, the three remaining positions fall back to the
+/// positions table with their flags (stale quote, missing quote, the
+/// ITL conversion), the consolidation and the cost-weighted totals
+/// carry the same figures, the lot history resolves names and the
+/// 404 guard holds — and an `as_of` **before** the buy demotes the
+/// security to the flagged fallback (the future event never replays).
+#[tokio::test]
+async fn owned_holdings_flow() {
+    let app = fresh_app("holdings");
+    let (status, _) = post(app.clone(), "/api/v1/owned/etl").await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = get(app.clone(), "/api/v1/owned/securities").await;
+    assert_eq!(status, StatusCode::OK);
+    let securities = body.as_array().unwrap();
+    let id_of = |sid: i64| {
+        securities
+            .iter()
+            .find(|s| s["source_id"] == serde_json::json!(sid))
+            .unwrap_or_else(|| panic!("security {sid} missing"))["id"]
+            .as_i64()
+            .unwrap()
+    };
+
+    // -- The holdings report as of 2026-06-30.
+    let (status, body) = get(app.clone(), "/api/v1/owned/holdings?as_of=2026-06-30").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["as_of"], "2026-06-30");
+    let positions = body["positions"].as_array().unwrap().clone();
+    assert_eq!(positions.len(), 4, "sorted by security name");
+    let pos = |name: &str| {
+        positions
+            .iter()
+            .find(|p| p["security_name"] == serde_json::json!(name))
+            .unwrap_or_else(|| panic!("position {name} missing"))
+            .clone()
+    };
+
+    // Test Index: the ONLY ledger position — the replay's lot valued
+    // by the fresh quote; realised/income are the known zeros.
+    let index = pos("Test Index");
+    assert_eq!(index["from_ledger"], true);
+    assert_eq!(index["quantity"], 10.0);
+    assert_eq!(index["cost"], 10.0);
+    assert_eq!(index["account_name"], "Test corrente");
+    assert_eq!(index["currency_iso"], "EUR");
+    assert_eq!(index["quote_status"], "fresh");
+    assert_eq!(index["quote"]["price"], 24.0);
+    assert_eq!(index["quote"]["date"], "2026-06-15");
+    assert_eq!(index["value"], 240.0);
+    assert_eq!(index["unrealised"], 230.0);
+    assert_eq!(index["unrealised_pct"], 2300.0);
+    assert_eq!(index["daily_change_pct"], 20.0, "(24 − 20) / 20");
+    assert_eq!(index["realised"], 0.0);
+    assert_eq!(index["income"], 0.0);
+    assert_eq!(index["converted_value"], 240.0);
+    assert_eq!(index["fx_missing"], false);
+    assert_eq!(index["complete"], true);
+
+    // Test Obbligazione: the fallback (no ledger event) — the stale
+    // 2020 quote values it, the bond fields flag it nonlinear, the
+    // cost basis does not exist.
+    let bond = pos("Test Obbligazione");
+    assert_eq!(bond["from_ledger"], false);
+    assert_eq!(bond["quantity"], 5.0);
+    assert_eq!(bond["cost"], serde_json::Value::Null);
+    assert_eq!(bond["quote_status"], "stale");
+    assert_eq!(bond["quote"]["date"], "2020-01-02");
+    assert_eq!(bond["value"], 500.0);
+    assert_eq!(bond["unrealised"], serde_json::Value::Null);
+    assert_eq!(bond["nonlinear"], true);
+    assert_eq!(bond["realised"], serde_json::Value::Null);
+    assert_eq!(bond["income"], 0.0);
+    assert_eq!(bond["complete"], false);
+
+    // Test Senza Prezzo: the account-less fallback — no quote, no
+    // value, no income (nothing to tie it to), never silently zero.
+    let nope = pos("Test Senza Prezzo");
+    assert_eq!(nope["from_ledger"], false);
+    assert_eq!(nope["quantity"], 3.0);
+    assert_eq!(nope["account_id"], serde_json::Value::Null);
+    assert_eq!(nope["account_name"], serde_json::Value::Null);
+    assert_eq!(nope["quote_status"], "missing");
+    assert_eq!(nope["quote"], serde_json::Value::Null);
+    assert_eq!(nope["value"], serde_json::Value::Null);
+    assert_eq!(nope["income"], serde_json::Value::Null);
+    assert_eq!(nope["complete"], false);
+
+    // Test Titolo ITL: the fallback with the last-valid EUR→ITL rate
+    // (2000 / 1936.27 → 1.0329 in minor units).
+    let itl = pos("Test Titolo ITL");
+    assert_eq!(itl["from_ledger"], false);
+    assert_eq!(itl["quantity"], 2.0);
+    assert_eq!(itl["currency_iso"], "ITL");
+    assert_eq!(itl["quote_status"], "fresh");
+    assert_eq!(itl["value"], 2000.0);
+    assert_eq!(itl["converted_value"], 1.0329);
+    assert_eq!(itl["nonlinear"], false);
+    assert_eq!(itl["complete"], false);
+
+    // -- The consolidation mirrors the positions per security.
+    let consolidated = body["consolidated"].as_array().unwrap().clone();
+    assert_eq!(consolidated.len(), 4);
+    let c_index = &consolidated[0];
+    assert_eq!(c_index["security_name"], "Test Index");
+    assert_eq!(c_index["quantity"], 10.0);
+    assert_eq!(c_index["value"], 240.0);
+    assert_eq!(c_index["unrealised"], 230.0);
+    assert_eq!(c_index["accounts"], 1);
+    assert_eq!(c_index["from_ledger"], true);
+    assert_eq!(c_index["complete"], true);
+
+    // -- The totals: cost-weighted, never a mean of percentages;
+    //    only one position is comparable (value + cost + conversion).
+    let totals = &body["totals"];
+    assert_eq!(totals["positions"], 4);
+    assert_eq!(totals["comparable"], 1);
+    assert_eq!(totals["market_value"], 240.0);
+    assert_eq!(totals["invested_cost"], 10.0);
+    assert_eq!(totals["unrealised"], 230.0);
+    assert_eq!(totals["unrealised_pct"], 2300.0);
+    assert_eq!(totals["realised"], 0.0);
+    assert_eq!(totals["income"], 0.0);
+    assert_eq!(totals["complete"], false);
+
+    // -- The valuation date is required and ISO-shaped (the portfolio
+    //    contract carries over verbatim).
+    let (status, _) = get(app.clone(), "/api/v1/owned/holdings").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = get(app.clone(), "/api/v1/owned/holdings?as_of=31/12/2026").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // -- As of 2026-01-01 the buy (2026-04-20) is a future event: the
+    //    lot never replays, Test Index demotes to the flagged fallback
+    //    and nothing is comparable.
+    let (status, body) = get(app.clone(), "/api/v1/owned/holdings?as_of=2026-01-01").await;
+    assert_eq!(status, StatusCode::OK);
+    let positions = body["positions"].as_array().unwrap().clone();
+    let index = positions
+        .iter()
+        .find(|p| p["security_name"] == serde_json::json!("Test Index"))
+        .unwrap()
+        .clone();
+    assert_eq!(index["from_ledger"], false);
+    assert_eq!(index["quote_status"], "missing", "the 2026-01-02 quote is future");
+    assert_eq!(index["value"], serde_json::Value::Null);
+    assert_eq!(index["complete"], false);
+    let totals = &body["totals"];
+    assert_eq!(totals["positions"], 4);
+    assert_eq!(totals["comparable"], 0);
+    assert_eq!(totals["market_value"], serde_json::Value::Null);
+    assert_eq!(totals["complete"], false);
+
+    // -- The lot history: the buy's lot, named account, open status
+    //    and the originating transaction's owned id.
+    let (status, body) = get(
+        app.clone(),
+        &format!("/api/v1/owned/holdings/{}/lots?as_of=2026-06-30", id_of(200)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let lots = body.as_array().unwrap();
+    assert_eq!(lots.len(), 1);
+    let (_, txns) = get(app.clone(), "/api/v1/owned/transactions").await;
+    let buy_id = txns["transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["source_id"] == serde_json::json!(1004))
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(lots[0]["account_name"], "Test corrente");
+    assert_eq!(lots[0]["opened_on"], "2026-04-20");
+    assert_eq!(lots[0]["quantity"], 10.0);
+    assert_eq!(lots[0]["original_quantity"], 10.0);
+    assert_eq!(lots[0]["cost"], 10.0);
+    assert_eq!(lots[0]["status"], "open");
+    assert_eq!(lots[0]["source_transaction"], buy_id);
+
+    // -- Closed positions stay in the history: as of 2027 the lot is
+    //    still there (nothing sells it), status still open. The bond
+    //    has no ledger events at all; an unknown security is 404.
+    let (status, body) = get(
+        app.clone(),
+        &format!("/api/v1/owned/holdings/{}/lots?as_of=2027-06-30", id_of(201)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 0);
+    let (status, _) = get(
+        app.clone(),
+        "/api/v1/owned/holdings/999999/lots?as_of=2026-06-30",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+// ---------------------------------------------------------------------------
 // Authentication (Task 013)
 // ---------------------------------------------------------------------------
 

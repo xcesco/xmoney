@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::domain::Amount;
+use crate::portfolio::{HoldingLot, HoldingsReport};
 use crate::repository::{normalise_date, PageQuery};
 use crate::{Error, Result};
 
@@ -1692,6 +1693,21 @@ pub trait OwnedAccess: Send + Sync {
     /// `security` is `None`) with their `TRN_INV` details (Task
     /// 012 / INV-001), newest first.
     fn investment_transactions(&self, security: Option<i64>) -> Result<Vec<OwnedInvestmentTransaction>>;
+
+    /// The holdings report at `query.as_of` (EPIC #3 / issue #6,
+    /// ADR-030): the FIFO lot engine replayed from the ledger, the
+    /// per-`(security, account)` positions, the consolidated
+    /// per-security view and the cost-weighted totals. Positions whose
+    /// ledger cannot be replayed keep the positions-table fallback,
+    /// flagged (`complete: false`).
+    fn holdings(&self, query: &PortfolioQuery) -> Result<HoldingsReport>;
+
+    /// The lot history of one security at `query.as_of` (issue #6):
+    /// every lot the replay touched — open, partially consumed **and
+    /// closed** (closed positions are retained in history) — in
+    /// creation order, with the account names resolved. The security
+    /// must exist (`Error::NotFound` otherwise).
+    fn lot_history(&self, security_id: i64, query: &PortfolioQuery) -> Result<Vec<HoldingLot>>;
 }
 #[cfg(test)]
 mod tests {

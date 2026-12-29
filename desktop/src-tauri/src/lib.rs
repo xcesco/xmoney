@@ -110,6 +110,9 @@ pub fn run() {
             commands::create_owned_price_observation,
             commands::delete_owned_price_observation,
             commands::owned_investment_transactions,
+            // Portfolio holdings (issue #6).
+            commands::owned_holdings,
+            commands::owned_holdings_lots,
             // Backup & restore.
             commands::backups,
             commands::create_backup,

@@ -57,6 +57,8 @@ import {
   PortfolioValuation,
   PositionInput,
   PriceObservationInput,
+  HoldingLot,
+  HoldingsReport,
   ImportPreview,
   ImportConfirmOutput,
   ImportJobView,
@@ -501,6 +503,27 @@ export class ApiService {
     return this.http.get<OwnedInvestmentTransaction[]>(
       `${API_BASE}/owned/investment-transactions`,
       { params },
+    );
+  }
+
+  // -- Portfolio holdings (EPIC #3 / issue #6 — ADR-030) ---------------------
+
+  /** The holdings report at `asOf`: the FIFO lot replay valued per
+   * (security, account), the per-security consolidation and the
+   * cost-weighted totals. Same `asOf` contract as `ownedPortfolio`. */
+  holdings(asOf: string): Observable<HoldingsReport> {
+    return this.http.get<HoldingsReport>(`${API_BASE}/owned/holdings`, {
+      params: new HttpParams().set('as_of', asOf),
+    });
+  }
+
+  /** The lot history of one security at `asOf`: open, partially
+   * consumed **and closed** lots, in creation order. An unknown
+   * security 404s. */
+  holdingLots(securityId: number, asOf: string): Observable<HoldingLot[]> {
+    return this.http.get<HoldingLot[]>(
+      `${API_BASE}/owned/holdings/${securityId}/lots`,
+      { params: new HttpParams().set('as_of', asOf) },
     );
   }
 

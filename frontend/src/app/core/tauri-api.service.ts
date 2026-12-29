@@ -48,6 +48,8 @@ import {
   CurrencyInput,
   DatabaseInfo,
   HealthResponse,
+  HoldingLot,
+  HoldingsReport,
   ImportConfirmOutput,
   ImportJobView,
   ImportLineage,
@@ -493,6 +495,16 @@ export class TauriApiService extends ApiService {
       'owned_investment_transactions',
       security !== undefined ? { security } : {},
     );
+  }
+
+  // -- Portfolio holdings (EPIC #3 / issue #6 — ADR-030) ---------------------
+
+  override holdings(asOf: string): Observable<HoldingsReport> {
+    return this.call<HoldingsReport>('owned_holdings', { asOf });
+  }
+
+  override holdingLots(securityId: number, asOf: string): Observable<HoldingLot[]> {
+    return this.call<HoldingLot[]>('owned_holdings_lots', { securityId, asOf });
   }
 
   // Backup & restore of the owned database (Task 014 — ADR-025).

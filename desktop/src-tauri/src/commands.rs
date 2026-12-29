@@ -1,6 +1,6 @@
 //! The typed IPC command surface (issue #2, item 3).
 //!
-//! One `#[tauri::command]` per frontend API method — the same 75
+//! One `#[tauri::command]` per frontend API method — the same 77
 //! operations the REST handlers serve, calling the **same** core
 //! services and the **same** transport-neutral [`ApiError`] codes, so
 //! the frontend's error branches (`isSourceMissing`, the 409/404/422
@@ -52,6 +52,7 @@ use xmoney_core::owned::{
     PriceObservationQuery, ProjectionQuery, RecurrenceInput, SicMapping, SplitInput,
     TransactionInput, TransactionSplit, TransactionStatus,
 };
+use xmoney_core::portfolio::{HoldingLot, HoldingsReport};
 
 /// A command's result: the same payload-or-`ApiError` pair the HTTP
 /// adapter answers with (its status map lives in `xmoney-api`).
@@ -679,6 +680,30 @@ pub async fn owned_investment_transactions(
 ) -> CmdResult<Vec<OwnedInvestmentTransaction>> {
     let owned = state.owned.clone();
     run(move || owned.investment_transactions(security)).await
+}
+
+// -- Portfolio holdings (EPIC #3 / issue #6 — ADR-030) ------------------------
+
+#[tauri::command]
+pub async fn owned_holdings(state: State<'_, AppState>, as_of: String) -> CmdResult<HoldingsReport> {
+    let owned = state.owned.clone();
+    run(move || {
+        PortfolioQuery::new(Some(as_of)).and_then(|query| owned.holdings(&query))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn owned_holdings_lots(
+    state: State<'_, AppState>,
+    security_id: i64,
+    as_of: String,
+) -> CmdResult<Vec<HoldingLot>> {
+    let owned = state.owned.clone();
+    run(move || {
+        PortfolioQuery::new(Some(as_of)).and_then(|query| owned.lot_history(security_id, &query))
+    })
+    .await
 }
 
 // -- Backup & restore (Task 014 — ADR-025) -----------------------------------

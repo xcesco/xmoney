@@ -1095,14 +1095,16 @@ complete.**
   **no Axum, no HTTP types**. `xmoney-api` re-exports shims for the
   moved items; the desktop host calls the same functions with the same
   `ApiError` codes. New orchestration goes there first, adapters later.
-- **The command table is a lockstep contract**: the 75 names in
+- **The command table is a lockstep contract**: the 77 names in
   `desktop/src-tauri/src/commands.rs` (`generate_handler!`) must match
-  the 75 `invoke()` strings in `core/tauri-api.service.ts` exactly —
+  the 77 `invoke()` strings in `core/tauri-api.service.ts` exactly —
   Tauri converts camelCase JS args to snake_case Rust params
   (`orderBy`→`order_by`, `asOf`→`as_of`); the frontend's `q` rides the
-  Rust `memo` parameter of `OwnedTransactionQuery::new`.
+  Rust `memo` parameter of `OwnedTransactionQuery::new`. (Issue #6
+  took it 75 → 77 with `owned_holdings` / `owned_holdings_lots`; the
+  doc comment in commands.rs and these lines bump together.)
 - **TS4114 (`noImplicitOverride`)**: `TauriApiService` overriding the
-  75 `ApiService` methods needs the `override` keyword on **every**
+  77 `ApiService` methods needs the `override` keyword on **every**
   method (the sed-able pattern `^  \([a-zA-Z]\+\)(` → `override` works
   because the `private call` helper doesn't match).
 - **The define-folding trap**: without `"define": {"__XMY_DESKTOP__":

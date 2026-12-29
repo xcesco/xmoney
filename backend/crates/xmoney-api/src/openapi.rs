@@ -24,6 +24,7 @@ use crate::handlers::{
     __path_owned_occurrence_update, __path_owned_occurrences, __path_owned_payee_create,
     __path_owned_payee_remove, __path_owned_payee_update, __path_owned_payees,
     __path_owned_position_create, __path_owned_position_remove, __path_owned_position_update,
+    __path_owned_holdings, __path_owned_holdings_lots,
     __path_owned_positions, __path_owned_portfolio, __path_owned_price_observation_create,
     __path_owned_price_observation_remove, __path_owned_price_observations,
     __path_owned_recurrence_create, __path_owned_recurrence_pause, __path_owned_recurrence_remove,
@@ -59,6 +60,9 @@ use xmoney_core::domain::{
 use xmoney_core::models::{
     ColumnInfo, DatabaseInfo, ForeignKeyInfo, HealthCheck, HealthResponse, IndexInfo, RecordPage,
     Relationship, RelationshipKind, SchemaDump, TableSchema, TableSummary, ViewSchema,
+};
+use xmoney_core::portfolio::{
+    ConsolidatedHolding, HoldingLot, HoldingPosition, HoldingsReport, LotStatus, PortfolioTotals,
 };
 
 /// The OpenAPI 3 document of the XMoney API.
@@ -157,7 +161,9 @@ use xmoney_core::models::{
         owned_price_observations,
         owned_price_observation_create,
         owned_price_observation_remove,
-        owned_investment_transactions
+        owned_investment_transactions,
+        owned_holdings,
+        owned_holdings_lots
     ),
     components(schemas(
         HealthResponse,
@@ -245,6 +251,12 @@ use xmoney_core::models::{
         PriceObservationInput,
         OwnedPriceObservation,
         OwnedInvestmentTransaction,
+        ConsolidatedHolding,
+        HoldingLot,
+        HoldingPosition,
+        HoldingsReport,
+        LotStatus,
+        PortfolioTotals,
         EtlReport,
         EtlTableMigration,
         EtlCheck,

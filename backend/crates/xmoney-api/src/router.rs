@@ -188,6 +188,14 @@ pub fn build_router(state: AppState) -> Router {
             "/owned/investment-transactions",
             get(handlers::owned_investment_transactions),
         )
+        // Portfolio holdings (EPIC #3 / issue #6): the FIFO lot replay
+        // over the transaction ledger, the per-security consolidation
+        // and the lot history.
+        .route("/owned/holdings", get(handlers::owned_holdings))
+        .route(
+            "/owned/holdings/{security_id}/lots",
+            get(handlers::owned_holdings_lots),
+        )
         // Backup & restore (Task 014): timestamped snapshots of the
         // owned database in the backup directory, with retention.
         .route("/owned/backups", get(handlers::owned_backups))

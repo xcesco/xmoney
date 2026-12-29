@@ -16,7 +16,7 @@
 //!   inside its own transaction and recorded in `schema_migrations`.
 //!   `open` is idempotent: re-opening applies nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use rusqlite::types::Value as SqlValue;
@@ -35,6 +35,10 @@ use xmoney_core::owned::{
     TransactionInput, TransactionSplit, TransactionStatus,
 };
 use xmoney_core::domain::Amount;
+use xmoney_core::portfolio::{
+    ConsolidatedHolding, HoldingLot, HoldingPosition, HoldingsReport, LotEvent, LotTxn,
+    PortfolioTotals, QTY_EPS, replay_lots,
+};
 use xmoney_core::repository::normalise_date;
 use xmoney_core::{Error, Result};
 
@@ -1640,32 +1644,7 @@ impl OwnedAccess for OwnedDatabase {
 
     fn portfolio(&self, q: &PortfolioQuery) -> Result<PortfolioValuation> {
         let conn = self.connect()?;
-        // The FX rates dated on or before the valuation date: ordered
-        // ascending so the newest effective date overwrites the map
-        // entry (last-valid-rate, the same rule as the quotes).
-        let mut fx: BTreeMap<(i64, i64), f64> = BTreeMap::new();
-        let mut stmt = conn
-            .prepare(
-                "SELECT f.from_currency_id, f.to_currency_id, f.rate \
-                   FROM fx_rates f \
-                  WHERE f.effective_date <= ?1 \
-                  ORDER BY f.effective_date",
-            )
-            .map_err(map_err)?;
-        let rows = stmt
-            .query_map(params![q.as_of.clone()], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, f64>(2)?,
-                ))
-            })
-            .map_err(map_err)?;
-        for row in rows {
-            let (from, to, rate) = row.map_err(map_err)?;
-            fx.insert((from, to), rate);
-        }
-
+        let fx = fx_rate_map(&conn, &q.as_of)?;
         let mut stmt = conn.prepare(PORTFOLIO_SELECT).map_err(map_err)?;
         let stale_modifier = format!("-{STALE_QUOTE_DAYS} days");
         let rows = stmt
@@ -1799,6 +1778,164 @@ impl OwnedAccess for OwnedDatabase {
             out.push(row.map_err(map_err)?);
         }
         Ok(out)
+    }
+
+    fn holdings(&self, q: &PortfolioQuery) -> Result<HoldingsReport> {
+        let conn = self.connect()?;
+        let fx = fx_rate_map(&conn, &q.as_of)?;
+        // 1. The ledger event stream, transfer-resolved in SQL, in
+        //    timeline order — the engine consumes it as given.
+        let mut stmt = conn.prepare(HOLDINGS_EVENTS_SELECT).map_err(map_err)?;
+        let mut events: Vec<LotEvent> = Vec::new();
+        for row in stmt.query_map([], event_from_row).map_err(map_err)? {
+            if let Some(event) = row.map_err(map_err)? {
+                events.push(event);
+            }
+        }
+        let replay = replay_lots(&events, &q.as_of);
+        // 2. The metadata maps (names, currency ids/ISOs, bond fields)
+        //    and the quote/income maps — one query each, resolved in
+        //    Rust (never invented: a NULL stays a NULL).
+        let securities = security_meta_map(&conn)?;
+        let accounts = account_meta_map(&conn)?;
+        let quotes = quote_pick_map(&conn, &q.as_of)?;
+        let income = income_map(&conn)?;
+        // 3. The replayed positions: one row per held (security,
+        //    account) key. Closed keys (zero remaining quantity) are
+        //    excluded from the report — retained in the lot history.
+        let mut held: BTreeMap<(i64, Option<i64>), (f64, i64)> = BTreeMap::new();
+        let mut replayed_keys: BTreeSet<(i64, Option<i64>)> = BTreeSet::new();
+        for lot in &replay.lots {
+            replayed_keys.insert((lot.security_id, lot.account_id));
+            let entry = held.entry((lot.security_id, lot.account_id)).or_insert((0.0, 0));
+            entry.0 += lot.quantity;
+            entry.1 += lot.cost_minor;
+        }
+        let mut positions: Vec<HoldingPosition> = Vec::new();
+        for (key, (quantity, cost_minor)) in &held {
+            if *quantity <= QTY_EPS {
+                continue; // closed: history only (issue #6 scope)
+            }
+            let (security_id, account_id) = *key;
+            let Some(sec) = securities.get(&security_id) else {
+                continue; // the security vanished mid-transaction: skip honestly
+            };
+            let acc = account_id.and_then(|id| accounts.get(&id));
+            positions.push(assemble_position(
+                security_id,
+                *quantity,
+                Some(Amount(*cost_minor)),
+                true,
+                // A ledger position's realised gains are known: the
+                // replay's cumulative sum, or a zero when it never
+                // sold (the key exists once a sale replayed).
+                Some(Amount(replay.realised_minor.get(key).copied().unwrap_or(0))),
+                sec,
+                acc,
+                &quotes,
+                &income,
+                &fx,
+            ));
+        }
+        // 4. The fallback rows: positions-table rows whose
+        //    (security, account) key the replay never touched (the
+        //    ledger wins every key it replays) and that hold
+        //    something. [PORTFOLIO_SELECT] is re-used read-only —
+        //    its cost/qty CTEs feed the flagged proportional
+        //    allocation (ADR-030).
+        let stale_modifier = format!("-{STALE_QUOTE_DAYS} days");
+        let mut stmt = conn.prepare(PORTFOLIO_SELECT).map_err(map_err)?;
+        let rows = stmt
+            .query_map(params![q.as_of.clone(), stale_modifier], portfolio_row)
+            .map_err(map_err)?;
+        for row in rows {
+            let r = row.map_err(map_err)?;
+            let key = (r.security_id, r.account_id);
+            if replayed_keys.contains(&key) || r.quantity <= QTY_EPS {
+                continue;
+            }
+            let Some(sec) = securities.get(&r.security_id) else {
+                continue;
+            };
+            let acc = r.account_id.and_then(|id| accounts.get(&id));
+            let cost = match (r.cost_minor, r.qty_total) {
+                (Some(cost_minor), Some(qty_total)) if qty_total > 0.0 => {
+                    Some(Amount((cost_minor * (r.quantity / qty_total)).round() as i64))
+                }
+                _ => None,
+            };
+            positions.push(assemble_position(
+                r.security_id,
+                r.quantity,
+                cost,
+                false,
+                None,
+                sec,
+                acc,
+                &quotes,
+                &income,
+                &fx,
+            ));
+        }
+        positions.sort_by(|a, b| {
+            a.security_name
+                .cmp(&b.security_name)
+                .then_with(|| a.account_name.cmp(&b.account_name))
+        });
+        let consolidated = consolidate(&positions);
+        let totals = totals(&positions, &securities, &accounts, &fx);
+        Ok(HoldingsReport {
+            as_of: q.as_of.clone(),
+            positions,
+            consolidated,
+            totals,
+        })
+    }
+
+    fn lot_history(&self, security_id: i64, q: &PortfolioQuery) -> Result<Vec<HoldingLot>> {
+        let conn = self.connect()?;
+        // The path id is the resource itself (the Task 012
+        // position/observation spelling): an unknown security is
+        // `not_found` → 404, not a bad parameter.
+        let known: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM securities WHERE id = ?",
+                params![security_id],
+                |r| r.get(0),
+            )
+            .map_err(map_err)?;
+        if known == 0 {
+            return Err(Error::NotFound(format!("security {security_id}")));
+        }
+        let mut stmt = conn.prepare(HOLDINGS_EVENTS_SELECT).map_err(map_err)?;
+        let mut events: Vec<LotEvent> = Vec::new();
+        for row in stmt.query_map([], event_from_row).map_err(map_err)? {
+            if let Some(event) = row.map_err(map_err)? {
+                events.push(event);
+            }
+        }
+        let replay = replay_lots(&events, &q.as_of);
+        let accounts = account_meta_map(&conn)?;
+        let mut lots: Vec<HoldingLot> = Vec::new();
+        for lot in &replay.lots {
+            if lot.security_id != security_id {
+                continue;
+            }
+            let acc = lot.account_id.and_then(|id| accounts.get(&id));
+            lots.push(HoldingLot {
+                id: lot.id,
+                account_id: lot.account_id,
+                account_name: acc.map(|a| a.name.clone()),
+                opened_on: lot.opened_on.clone(),
+                quantity: lot.quantity,
+                original_quantity: lot.original_quantity,
+                cost: Amount(lot.cost_minor),
+                original_cost: Amount(lot.original_cost_minor),
+                status: lot.status(),
+                source_transaction: lot.source_transaction,
+            });
+        }
+        Ok(lots)
     }
 }
 
@@ -2055,6 +2192,60 @@ fn portfolio_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PortfolioRow> {
     })
 }
 
+/// The FX rate map (Task 012 / VAL-001, extracted for the holdings
+/// assembly — one implementation, two consumers): the rates dated on
+/// or before `as_of`, ordered ascending so the newest effective date
+/// overwrites the map entry (last-valid-rate, the same rule as the
+/// quotes).
+fn fx_rate_map(conn: &Connection, as_of: &str) -> Result<BTreeMap<(i64, i64), f64>> {
+    let mut fx: BTreeMap<(i64, i64), f64> = BTreeMap::new();
+    let mut stmt = conn
+        .prepare(
+            "SELECT f.from_currency_id, f.to_currency_id, f.rate \
+               FROM fx_rates f \
+              WHERE f.effective_date <= ?1 \
+              ORDER BY f.effective_date",
+        )
+        .map_err(map_err)?;
+    let rows = stmt
+        .query_map(params![as_of], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, f64>(2)?,
+            ))
+        })
+        .map_err(map_err)?;
+    for row in rows {
+        let (from, to, rate) = row.map_err(map_err)?;
+        fx.insert((from, to), rate);
+    }
+    Ok(fx)
+}
+
+/// The FX conversion into the reporting currency (the Task 012 rule,
+/// extracted for the holdings assembly — one implementation, two
+/// consumers): same currency needs no rate; otherwise the newest
+/// rate ≤ `as_of`, direct (divide) or reversed (multiply). `None`
+/// when either currency is unknown or no rate resolves.
+fn convert_fx(
+    value: Option<&Amount>,
+    from: Option<i64>,
+    to: Option<i64>,
+    fx: &BTreeMap<(i64, i64), f64>,
+) -> Option<Amount> {
+    let (v, sec_cur, acc_cur) = (value?, from?, to?);
+    let minor = v.minor_units() as f64;
+    if acc_cur == sec_cur {
+        return Some(*v);
+    }
+    match (fx.get(&(acc_cur, sec_cur)), fx.get(&(sec_cur, acc_cur))) {
+        (Some(&rate), _) if rate > 0.0 => Some(Amount((minor / rate).round() as i64)),
+        (None, Some(&rate)) if rate > 0.0 => Some(Amount((minor * rate).round() as i64)),
+        _ => None,
+    }
+}
+
 /// Assembles one [`PortfolioItem`] from a raw valuation row: the
 /// quote rule's pick with its freshness, the market value, the
 /// proportionally allocated acquisition cost, the unrealised gain and
@@ -2093,26 +2284,9 @@ fn build_portfolio_item(r: &PortfolioRow, fx: &BTreeMap<(i64, i64), f64>) -> Por
         (Some(v), Some(c)) => Some(Amount(v.minor_units() - c.minor_units())),
         _ => None,
     };
-    // FX conversion into the account currency: same currency needs no
-    // rate; otherwise the newest rate ≤ `as_of`, direct (divide) or
-    // reversed (multiply).
-    let converted = match (value.as_ref(), r.currency_id, r.account_currency_id) {
-        (Some(v), Some(sec_cur), Some(acc_cur)) => {
-            let minor = v.minor_units() as f64;
-            if acc_cur == sec_cur {
-                Some(*v)
-            } else {
-                match (fx.get(&(acc_cur, sec_cur)), fx.get(&(sec_cur, acc_cur))) {
-                    (Some(&rate), _) if rate > 0.0 => Some(Amount((minor / rate).round() as i64)),
-                    (None, Some(&rate)) if rate > 0.0 => {
-                        Some(Amount((minor * rate).round() as i64))
-                    }
-                    _ => None,
-                }
-            }
-        }
-        _ => None,
-    };
+    // FX conversion into the account currency (the shared helper —
+    // one implementation, the portfolio and the holdings consumers).
+    let converted = convert_fx(value.as_ref(), r.currency_id, r.account_currency_id, fx);
     let fx_missing = value.is_some()
         && r.currency_id.is_some()
         && r.account_currency_id.is_some()
@@ -2211,6 +2385,475 @@ fn require_observation(conn: &Connection, id: i64) -> Result<()> {
         return Err(Error::NotFound(format!("price observation {id}")));
     }
     Ok(())
+}
+
+// -- Holdings & the lot replay (EPIC #3 / issue #6, ADR-030) ----------------
+
+/// The lot-replay event stream: every ledger transaction carrying
+/// investment details, with its transfer-pair resolution pre-computed
+/// in SQL (`to_account_id` = the counterpart leg's account,
+/// `out_pair_ok`/`in_pair_ok` = the counterpart leg carries the same
+/// security's details). The engine consumes the resolved
+/// [`LotEvent`]s **in this order** — the timeline is the SQL's
+/// `(date IS NULL)`-last, `date`, `id` ordering (the register's
+/// chronology, reversed).
+const HOLDINGS_EVENTS_SELECT: &str = "SELECT t.id, t.date, t.account_id, t.security_id, \
+       t.amount_minor, d.price_minor, d.quantity, d.commission_minor, \
+       (SELECT t2.account_id \
+          FROM transfers x \
+          JOIN transactions t2 ON t2.id = x.to_transaction_id \
+         WHERE x.from_transaction_id = t.id) AS to_account_id, \
+       (SELECT COUNT(*) \
+          FROM transfers x \
+          JOIN transactions t2 ON t2.id = x.to_transaction_id \
+          JOIN investment_details d2 ON d2.transaction_id = t2.id \
+         WHERE x.from_transaction_id = t.id \
+           AND t2.security_id = t.security_id) AS out_pair_ok, \
+       (SELECT COUNT(*) \
+          FROM transfers x \
+          JOIN transactions t2 ON t2.id = x.from_transaction_id \
+          JOIN investment_details d2 ON d2.transaction_id = t2.id \
+         WHERE x.to_transaction_id = t.id \
+           AND t2.security_id = t.security_id) AS in_pair_ok \
+  FROM transactions t \
+  JOIN investment_details d ON d.transaction_id = t.id \
+ WHERE t.security_id IS NOT NULL \
+ ORDER BY (t.date IS NULL), t.date, t.id";
+
+/// Resolves one event row into its [`LotEvent`] (or `None` when the
+/// row is a transfer's `to` leg — the `from` leg's transfer covers
+/// it, so no transaction is ever counted twice). The pair wins over
+/// the amount sign; the sign wins over the buy default (a zero amount
+/// is a buy — the documented tiebreak).
+fn event_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<LotEvent>> {
+    let in_pair_ok: i64 = row.get(10)?;
+    if in_pair_ok > 0 {
+        return Ok(None);
+    }
+    let out_pair_ok: i64 = row.get(9)?;
+    let to_account_id: Option<i64> = row.get(8)?;
+    let amount_minor: i64 = row.get(4)?;
+    let txn = LotTxn {
+        transaction_id: row.get(0)?,
+        date: row.get(1)?,
+        account_id: row.get(2)?,
+        security_id: row.get(3)?,
+        quantity: row.get(6)?,
+        price_minor: row.get(5)?,
+        commission_minor: row.get(7)?,
+    };
+    if out_pair_ok > 0 {
+        return Ok(Some(LotEvent::Transfer { txn, to_account_id }));
+    }
+    Ok(Some(if amount_minor > 0 {
+        LotEvent::Sell(txn)
+    } else {
+        LotEvent::Buy(txn)
+    }))
+}
+
+/// A security's display/valuation metadata (the holdings assembly's
+/// denormalisation source: names, currency ids/ISOs, bond fields).
+struct SecurityMeta {
+    name: String,
+    symbol: Option<String>,
+    currency_iso: Option<String>,
+    currency_id: Option<i64>,
+    /// True = the security carries bond fields (maturity/coupon): the
+    /// share formula is indicative, the non-linear valuation is not
+    /// modelled (issue #6's "do not apply blindly" rule).
+    nonlinear: bool,
+}
+
+fn security_meta_map(conn: &Connection) -> Result<BTreeMap<i64, SecurityMeta>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT s.id, s.name, s.symbol, cr.iso_code, s.currency_id, \
+                    s.maturity_date, s.coupon_rate \
+               FROM securities s \
+               LEFT JOIN currencies cr ON cr.id = s.currency_id",
+        )
+        .map_err(map_err)?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<i64>>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<f64>>(6)?,
+            ))
+        })
+        .map_err(map_err)?;
+    let mut map = BTreeMap::new();
+    for row in rows {
+        let (id, name, symbol, currency_iso, currency_id, maturity_date, coupon_rate) =
+            row.map_err(map_err)?;
+        let nonlinear = maturity_date.is_some() || coupon_rate.unwrap_or(0.0) > 0.0;
+        map.insert(
+            id,
+            SecurityMeta {
+                name,
+                symbol,
+                currency_iso,
+                currency_id,
+                nonlinear,
+            },
+        );
+    }
+    Ok(map)
+}
+
+/// An account's display/valuation metadata (same role for the
+/// reporting-currency side).
+struct AccountMeta {
+    id: i64,
+    name: String,
+    currency_iso: Option<String>,
+    currency_id: Option<i64>,
+}
+
+fn account_meta_map(conn: &Connection) -> Result<BTreeMap<i64, AccountMeta>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT a.id, a.name, cr.iso_code, a.currency_id \
+               FROM accounts a \
+               LEFT JOIN currencies cr ON cr.id = a.currency_id",
+        )
+        .map_err(map_err)?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<i64>>(3)?,
+            ))
+        })
+        .map_err(map_err)?;
+    let mut map = BTreeMap::new();
+    for row in rows {
+        let (id, name, currency_iso, currency_id) = row.map_err(map_err)?;
+        map.insert(id, AccountMeta { id, name, currency_iso, currency_id });
+    }
+    Ok(map)
+}
+
+/// The last-valid quote **plus its previous observation** per
+/// security (the daily price change's denominator — issue #6's
+/// formula). The freshness flag is computed in SQL against
+/// `date(?1, ?2)`, the same rule [`PORTFOLIO_SELECT`] applies.
+struct QuotePick {
+    date: String,
+    price_minor: i64,
+    source: Option<i64>,
+    fresh: bool,
+    previous_price_minor: Option<i64>,
+}
+
+fn quote_pick_map(conn: &Connection, as_of: &str) -> Result<BTreeMap<i64, QuotePick>> {
+    let stale_modifier = format!("-{STALE_QUOTE_DAYS} days");
+    let mut stmt = conn
+        .prepare(
+            "WITH ranked AS ( \
+               SELECT po.security_id, po.date, po.price_minor, po.source, \
+                      (po.date >= date(?1, ?2)) AS fresh, \
+                      ROW_NUMBER() OVER (PARTITION BY po.security_id \
+                                         ORDER BY po.date DESC, po.id DESC) AS rn \
+                 FROM price_observations po \
+                WHERE po.date <= ?1 \
+             ) \
+             SELECT security_id, date, price_minor, source, fresh, rn \
+               FROM ranked \
+              WHERE rn <= 2 \
+              ORDER BY security_id, rn",
+        )
+        .map_err(map_err)?;
+    let rows = stmt
+        .query_map(params![as_of, stale_modifier], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, Option<i64>>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, i64>(5)?,
+            ))
+        })
+        .map_err(map_err)?;
+    let mut map: BTreeMap<i64, QuotePick> = BTreeMap::new();
+    for row in rows {
+        let (security_id, date, price_minor, source, fresh, rn) = row.map_err(map_err)?;
+        if rn == 1 {
+            map.insert(
+                security_id,
+                QuotePick {
+                    date,
+                    price_minor,
+                    source,
+                    fresh: fresh != 0,
+                    previous_price_minor: None,
+                },
+            );
+        } else if let Some(pick) = map.get_mut(&security_id) {
+            pick.previous_price_minor = Some(price_minor);
+        }
+    }
+    Ok(map)
+}
+
+/// Dividends/coupons per `(security, account)`: the security's
+/// transactions **without** investment details (Money's sign
+/// convention — income positive). Grouped in SQL; a position whose
+/// account is unknown gets `None` (never attributed by guesswork).
+fn income_map(conn: &Connection) -> Result<BTreeMap<(i64, i64), i64>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT t.security_id, t.account_id, SUM(t.amount_minor) \
+               FROM transactions t \
+              WHERE t.security_id IS NOT NULL \
+                AND NOT EXISTS (SELECT 1 FROM investment_details d \
+                                 WHERE d.transaction_id = t.id) \
+              GROUP BY t.security_id, t.account_id",
+        )
+        .map_err(map_err)?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })
+        .map_err(map_err)?;
+    let mut map = BTreeMap::new();
+    for row in rows {
+        let (security_id, account_id, sum) = row.map_err(map_err)?;
+        map.insert((security_id, account_id), sum);
+    }
+    Ok(map)
+}
+
+/// Sums `Option<Amount>`s with None-propagation (a figure missing on
+/// any feeding row stays `None` on the consolidated row — the
+/// partial coverage is disclosed by `complete`, never invented). An
+/// **empty** input is `None`, not zero: the totals' "no comparable
+/// position" verdict must not read as a 0.00 figure.
+fn sum_options(values: impl Iterator<Item = Option<Amount>>) -> Option<Amount> {
+    let mut total: i64 = 0;
+    let mut any = false;
+    for v in values {
+        total += v?.minor_units();
+        any = true;
+    }
+    if any {
+        Some(Amount(total))
+    } else {
+        None
+    }
+}
+
+/// Assembles one [`HoldingPosition`] — the single valuation core of
+/// the report (the share formula of issue #6): market value = held
+/// quantity × quote price; unrealised = value − cost; gain % =
+/// unrealised / cost × 100; daily change = (latest − previous) /
+/// previous × 100. The ledger and the fallback differ only in their
+/// inputs (`cost`, `from_ledger`, `realised`) — the fallback's
+/// `complete` is always false (ADR-030: flagged, never silently
+/// mixed with replayed lots).
+#[allow(clippy::too_many_arguments)]
+fn assemble_position(
+    security_id: i64,
+    quantity: f64,
+    cost: Option<Amount>,
+    from_ledger: bool,
+    realised: Option<Amount>,
+    sec: &SecurityMeta,
+    acc: Option<&AccountMeta>,
+    quotes: &BTreeMap<i64, QuotePick>,
+    income: &BTreeMap<(i64, i64), i64>,
+    fx: &BTreeMap<(i64, i64), f64>,
+) -> HoldingPosition {
+    let pick = quotes.get(&security_id);
+    let quote = pick.map(|p| SecurityQuote {
+        price: Amount(p.price_minor),
+        date: p.date.clone(),
+        source: p.source,
+    });
+    let quote_status = match pick {
+        Some(p) if p.fresh => QuoteStatus::Fresh,
+        Some(_) => QuoteStatus::Stale,
+        None => QuoteStatus::Missing,
+    };
+    let value = pick
+        .map(|p| Amount((quantity * p.price_minor as f64).round() as i64));
+    let unrealised = match (value.as_ref(), cost.as_ref()) {
+        (Some(v), Some(c)) => Some(Amount(v.minor_units() - c.minor_units())),
+        _ => None,
+    };
+    let unrealised_pct = match (unrealised.as_ref(), cost.as_ref()) {
+        (Some(u), Some(c)) if c.minor_units() != 0 => {
+            Some(u.minor_units() as f64 / c.minor_units() as f64 * 100.0)
+        }
+        _ => None,
+    };
+    let daily_change_pct = pick
+        .filter(|p| p.previous_price_minor.map_or(false, |prev| prev > 0))
+        .map(|p| {
+            let prev = p.previous_price_minor.unwrap_or(0) as f64;
+            (p.price_minor as f64 - prev) / prev * 100.0
+        });
+    // Income: attributed per account — an account-less position gets
+    // `None` (the query cannot attribute it), a tied one a **known
+    // zero** when no dividend/coupon transaction exists.
+    let income_amount =
+        acc.map(|a| Amount(income.get(&(security_id, a.id)).copied().unwrap_or(0)));
+    let acc_cur = acc.and_then(|a| a.currency_id);
+    let converted_value = convert_fx(value.as_ref(), sec.currency_id, acc_cur, fx);
+    let converted_cost = convert_fx(cost.as_ref(), sec.currency_id, acc_cur, fx);
+    let fx_missing = value.is_some() && sec.currency_id.is_some() && acc_cur.is_some() && converted_value.is_none();
+    HoldingPosition {
+        security_id,
+        security_name: sec.name.clone(),
+        symbol: sec.symbol.clone(),
+        currency_iso: sec.currency_iso.clone(),
+        account_id: acc.map(|a| a.id),
+        account_name: acc.map(|a| a.name.clone()),
+        account_currency_iso: acc.and_then(|a| a.currency_iso.clone()),
+        quantity,
+        cost,
+        quote,
+        quote_status,
+        value,
+        unrealised,
+        unrealised_pct,
+        daily_change_pct,
+        realised,
+        income: income_amount,
+        converted_value,
+        converted_cost,
+        fx_missing,
+        from_ledger,
+        nonlinear: sec.nonlinear,
+        complete: from_ledger && value.is_some() && cost.is_some() && converted_value.is_some(),
+    }
+}
+
+/// The consolidated per-security view (issue #6's consolidated
+/// view): same-security rows share the quote currency, so the sums
+/// are currency-safe. `daily_change_pct` is taken from any row (the
+/// quote is per security). Ordered by security name.
+fn consolidate(positions: &[HoldingPosition]) -> Vec<ConsolidatedHolding> {
+    let mut by_security: BTreeMap<i64, Vec<&HoldingPosition>> = BTreeMap::new();
+    for p in positions {
+        by_security.entry(p.security_id).or_default().push(p);
+    }
+    let mut out: Vec<ConsolidatedHolding> = Vec::new();
+    for (security_id, rows) in by_security {
+        let first = &rows[0];
+        let quantity: f64 = rows.iter().map(|p| p.quantity).sum();
+        let cost = sum_options(rows.iter().map(|p| p.cost.clone()));
+        let value = sum_options(rows.iter().map(|p| p.value.clone()));
+        let unrealised = match (value.as_ref(), cost.as_ref()) {
+            (Some(v), Some(c)) => Some(Amount(v.minor_units() - c.minor_units())),
+            _ => None,
+        };
+        let unrealised_pct = match (unrealised.as_ref(), cost.as_ref()) {
+            (Some(u), Some(c)) if c.minor_units() != 0 => {
+                Some(u.minor_units() as f64 / c.minor_units() as f64 * 100.0)
+            }
+            _ => None,
+        };
+        out.push(ConsolidatedHolding {
+            security_id,
+            security_name: first.security_name.clone(),
+            symbol: first.symbol.clone(),
+            currency_iso: first.currency_iso.clone(),
+            quantity,
+            cost,
+            value,
+            unrealised,
+            unrealised_pct,
+            daily_change_pct: first.daily_change_pct,
+            realised: sum_options(rows.iter().map(|p| p.realised.clone())),
+            income: sum_options(rows.iter().map(|p| p.income.clone())),
+            accounts: rows.len(),
+            from_ledger: rows.iter().all(|p| p.from_ledger),
+            nonlinear: rows.iter().any(|p| p.nonlinear),
+            complete: rows.iter().all(|p| p.complete),
+        });
+    }
+    out.sort_by(|a, b| a.security_name.cmp(&b.security_name));
+    out
+}
+
+/// The cost-weighted totals (issue #6's pinned example's **−3%**):
+/// only *comparable* positions — valued, costed and converted — feed
+/// `market_value` / `invested_cost` / `unrealised`, and
+/// `unrealised_pct` = `unrealised / invested_cost × 100` (never the
+/// simple mean of per-position percentages). `realised`/`income` sum
+/// **every** ledger key (a closed position's gains are retained),
+/// converting each where the rate resolves and falling back to the
+/// raw figure otherwise (the Task 009 unconverted-mix policy).
+fn totals(
+    positions: &[HoldingPosition],
+    securities: &BTreeMap<i64, SecurityMeta>,
+    accounts: &BTreeMap<i64, AccountMeta>,
+    fx: &BTreeMap<(i64, i64), f64>,
+) -> PortfolioTotals {
+    let comparable: Vec<&HoldingPosition> = positions
+        .iter()
+        .filter(|p| p.value.is_some() && p.cost.is_some() && p.converted_value.is_some())
+        .collect();
+    let market_value = sum_options(comparable.iter().map(|p| p.converted_value.clone()));
+    let invested_cost = sum_options(comparable.iter().map(|p| p.converted_cost.clone()));
+    let unrealised = match (market_value.as_ref(), invested_cost.as_ref()) {
+        (Some(v), Some(c)) => Some(Amount(v.minor_units() - c.minor_units())),
+        _ => None,
+    };
+    let unrealised_pct = match (unrealised.as_ref(), invested_cost.as_ref()) {
+        (Some(u), Some(c)) if c.minor_units() != 0 => {
+            Some(u.minor_units() as f64 / c.minor_units() as f64 * 100.0)
+        }
+        _ => None,
+    };
+    let sum_with_conversion = |pick: fn(&HoldingPosition) -> Option<Amount>| -> Option<Amount> {
+        let mut total: i64 = 0;
+        let mut any = false;
+        for p in positions {
+            let Some(v) = pick(p) else { continue };
+            let from = securities.get(&p.security_id).and_then(|s| s.currency_id);
+            let to = p
+                .account_id
+                .and_then(|id| accounts.get(&id))
+                .and_then(|a| a.currency_id);
+            match convert_fx(Some(&v), from, to, fx) {
+                Some(converted) => total += converted.minor_units(),
+                None => total += v.minor_units(), // the unconverted-mix fallback
+            }
+            any = true;
+        }
+        if any {
+            Some(Amount(total))
+        } else {
+            None
+        }
+    };
+    let positions_count = positions.len();
+    let comparable_count = comparable.len();
+    PortfolioTotals {
+        market_value,
+        invested_cost,
+        unrealised,
+        unrealised_pct,
+        realised: sum_with_conversion(|p| p.realised.clone()),
+        income: sum_with_conversion(|p| p.income.clone()),
+        positions: positions_count,
+        comparable: comparable_count,
+        complete: comparable_count == positions_count,
+    }
 }
 
 /// Trims an optional name; an empty/whitespace name stores `NULL`
@@ -4241,6 +4884,254 @@ mod tests {
         assert_eq!(decoded["transactions"], 7);
         assert_eq!(decoded["accounts"], 4);
 
+        cleanup(&path);
+    }
+
+    // -- Holdings & the lot replay (EPIC #3 / issue #6) --------------------
+
+    /// The holdings seed: EUR currency, one account, two securities
+    /// and the ledger half of the pinned example (ADR-030): buy
+    /// Alpha 10×20 and Beta 20×40, quoted at 25 and 36 on
+    /// 2026-06-15. The −3% cost-weighted total is the assertion.
+    fn seed_holdings(conn: &Connection) -> Result<()> {
+        conn.execute_batch(
+            "INSERT INTO currencies (id, source_id, name, iso_code)
+             VALUES (1, 43, 'Euro', 'EUR');
+             INSERT INTO accounts (id, source_id, name, currency_id, closed)
+             VALUES (1, 100, 'Conto test', 1, 0);
+             INSERT INTO securities (id, source_id, name, symbol, currency_id)
+             VALUES (1, 200, 'Test Alpha', '$T:ALPHA', 1),
+                    (2, 201, 'Test Beta', '$T:BETA', 1);
+             INSERT INTO transactions (id, source_id, account_id, date, amount_minor, security_id)
+             VALUES (10, 1010, 1, '2026-01-01', -2000000, 1),
+                    (11, 1011, 1, '2026-01-02', -8000000, 2);
+             INSERT INTO investment_details (transaction_id, price_minor, quantity)
+             VALUES (10, 200000, 10.0),
+                    (11, 400000, 20.0);
+             INSERT INTO price_observations (id, source_id, security_id, date, price_minor)
+             VALUES (1, 3001, 1, '2026-06-15', 250000),
+                    (2, 3002, 2, '2026-06-15', 360000);",
+        )
+        .map_err(map_err)?;
+        Ok(())
+    }
+
+    fn minor(amount: &Option<Amount>) -> Option<i64> {
+        amount.as_ref().map(Amount::minor_units)
+    }
+
+    #[test]
+    fn holdings_replays_the_pinned_cost_basis_example() {
+        let path = temp_path("holdings-pinned");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        let conn = owned.connect().expect("connect");
+        seed_holdings(&conn).expect("seed");
+        drop(conn);
+        let q = PortfolioQuery::new(Some("2026-06-30".to_string())).expect("query");
+        let report = owned.holdings(&q).expect("holdings");
+        assert_eq!(report.as_of, "2026-06-30");
+        assert_eq!(report.positions.len(), 2);
+        // Ordered by security name: Alpha before Beta.
+        let alpha = &report.positions[0];
+        let beta = &report.positions[1];
+        assert_eq!(alpha.security_name, "Test Alpha");
+        assert_eq!(beta.security_name, "Test Beta");
+        // The replayed cost bases: 200.00 and 800.00 (minor units).
+        assert_eq!(minor(&alpha.cost), Some(2_000_000));
+        assert_eq!(minor(&beta.cost), Some(8_000_000));
+        assert!(alpha.from_ledger && beta.from_ledger);
+        assert_eq!(alpha.quantity, 10.0);
+        assert_eq!(beta.quantity, 20.0);
+        // The share formula: value = qty × quote; gain % = gain /
+        // cost × 100 (+25% and −10%).
+        assert_eq!(minor(&alpha.value), Some(2_500_000));
+        assert_eq!(minor(&alpha.unrealised), Some(500_000));
+        assert!((alpha.unrealised_pct.unwrap_or(f64::NAN) - 25.0).abs() < 1e-9);
+        assert_eq!(minor(&beta.value), Some(7_200_000));
+        assert_eq!(minor(&beta.unrealised), Some(-800_000));
+        assert!((beta.unrealised_pct.unwrap_or(f64::NAN) + 10.0).abs() < 1e-9);
+        // Fresh quotes (2026-06-15 ≥ 2026-06-30 − 30 days), no
+        // previous observation → no daily change, no sales → known
+        // zeros, dividends → known zeros (account tied).
+        assert_eq!(alpha.quote_status, QuoteStatus::Fresh);
+        assert_eq!(beta.quote_status, QuoteStatus::Fresh);
+        assert!(alpha.daily_change_pct.is_none());
+        assert_eq!(minor(&alpha.realised), Some(0));
+        assert_eq!(minor(&alpha.income), Some(0));
+        assert!(alpha.complete && beta.complete);
+        // The pinned totals: −3% cost-weighted, never the +7.5% mean.
+        let t = &report.totals;
+        assert_eq!(minor(&t.market_value), Some(9_700_000));
+        assert_eq!(minor(&t.invested_cost), Some(10_000_000));
+        assert_eq!(minor(&t.unrealised), Some(-300_000));
+        assert!((t.unrealised_pct.unwrap_or(f64::NAN) + 3.0).abs() < 1e-9);
+        assert_eq!(t.positions, 2);
+        assert_eq!(t.comparable, 2);
+        assert!(t.complete);
+        // The consolidated view: one row per security, sums pinned.
+        assert_eq!(report.consolidated.len(), 2);
+        let c_alpha = &report.consolidated[0];
+        assert_eq!(c_alpha.security_name, "Test Alpha");
+        assert_eq!(c_alpha.quantity, 10.0);
+        assert_eq!(minor(&c_alpha.cost), Some(2_000_000));
+        assert_eq!(minor(&c_alpha.value), Some(2_500_000));
+        assert_eq!(c_alpha.accounts, 1);
+        assert!(c_alpha.complete);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn holdings_transfer_moves_lots_across_accounts() {
+        let path = temp_path("holdings-transfer");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        let conn = owned.connect().expect("connect");
+        conn.execute_batch(
+            "INSERT INTO currencies (id, source_id, name, iso_code)
+             VALUES (1, 43, 'Euro', 'EUR');
+             INSERT INTO accounts (id, source_id, name, currency_id, closed)
+             VALUES (1, 100, 'Conto test', 1, 0),
+                    (2, 101, 'Altro conto', 1, 0);
+             INSERT INTO securities (id, source_id, name, currency_id)
+             VALUES (1, 200, 'Test Alpha', 1);
+             -- the buy on account 1
+             INSERT INTO transactions (id, source_id, account_id, date, amount_minor, security_id)
+             VALUES (10, 1010, 1, '2026-01-01', -2000000, 1);
+             INSERT INTO investment_details (transaction_id, price_minor, quantity)
+             VALUES (10, 200000, 10.0);
+             -- the transfer pair: both legs carry the security's details
+             INSERT INTO transactions (id, source_id, account_id, date, amount_minor, security_id)
+             VALUES (20, 1020, 1, '2026-02-01', -1000000, 1),
+                    (21, 1021, 2, '2026-02-01', 1000000, 1);
+             INSERT INTO investment_details (transaction_id, price_minor, quantity)
+             VALUES (20, 0, 10.0),
+                    (21, 0, 10.0);
+             INSERT INTO transfers (id, source_id, from_transaction_id, to_transaction_id)
+             VALUES (1, 600, 20, 21);",
+        )
+        .map_err(map_err)
+        .expect("seed");
+        drop(conn);
+        let q = PortfolioQuery::new(Some("2026-06-30".to_string())).expect("query");
+        let report = owned.holdings(&q).expect("holdings");
+        assert_eq!(report.positions.len(), 1);
+        let pos = &report.positions[0];
+        assert_eq!(pos.account_id, Some(2));
+        assert_eq!(pos.account_name.as_deref(), Some("Altro conto"));
+        assert_eq!(pos.quantity, 10.0);
+        assert_eq!(minor(&pos.cost), Some(2_000_000), "the cost moved with the lot");
+        assert_eq!(minor(&pos.realised), Some(0), "a move is not a disposal");
+        // The lot history: one lot, the origin's opened_on/cost/
+        // lineage preserved, now on the receiving account.
+        let lots = owned.lot_history(1, &q).expect("lots");
+        assert_eq!(lots.len(), 1);
+        let lot = &lots[0];
+        assert_eq!(lot.id, 1);
+        assert_eq!(lot.account_id, Some(2));
+        assert_eq!(lot.account_name.as_deref(), Some("Altro conto"));
+        assert_eq!(lot.opened_on.as_deref(), Some("2026-01-01"));
+        assert_eq!(lot.source_transaction, 10);
+        assert_eq!(lot.quantity, 10.0);
+        assert_eq!(lot.cost.minor_units(), 2_000_000);
+        assert_eq!(lot.status, xmoney_core::portfolio::LotStatus::Open);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn holdings_convert_multicurrency_values() {
+        let path = temp_path("holdings-fx");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        let conn = owned.connect().expect("connect");
+        conn.execute_batch(
+            "INSERT INTO currencies (id, source_id, name, iso_code)
+             VALUES (1, 43, 'Euro', 'EUR'),
+                    (2, 24, 'Lira', 'ITL');
+             INSERT INTO accounts (id, source_id, name, currency_id, closed)
+             VALUES (1, 100, 'Conto test', 1, 0);
+             INSERT INTO securities (id, source_id, name, currency_id)
+             VALUES (1, 200, 'Test ITL', 2);
+             INSERT INTO transactions (id, source_id, account_id, date, amount_minor, security_id)
+             VALUES (10, 1010, 1, '2026-01-01', -2000000, 1);
+             INSERT INTO investment_details (transaction_id, price_minor, quantity)
+             VALUES (10, 200000, 10.0);
+             INSERT INTO price_observations (id, source_id, security_id, date, price_minor)
+             VALUES (1, 3001, 1, '2026-06-15', 250000);
+             INSERT INTO fx_rates (id, from_currency_id, to_currency_id, rate, effective_date)
+             VALUES (1, 1, 2, 1936.27, '2001-01-10');",
+        )
+        .map_err(map_err)
+        .expect("seed");
+        drop(conn);
+        let q = PortfolioQuery::new(Some("2026-06-30".to_string())).expect("query");
+        let report = owned.holdings(&q).expect("holdings");
+        let pos = &report.positions[0];
+        assert_eq!(pos.currency_iso.as_deref(), Some("ITL"));
+        assert_eq!(pos.account_currency_iso.as_deref(), Some("EUR"));
+        // 10 × 25.00 = 250.00 ITL → 250.00 / 1936.27 ≈ 0.13 EUR.
+        assert_eq!(minor(&pos.value), Some(2_500_000));
+        assert_eq!(minor(&pos.converted_value), Some(1_291));
+        assert_eq!(minor(&pos.converted_cost), Some(1_033));
+        assert!(!pos.fx_missing);
+        assert!(pos.complete, "ledger + valued + costed + converted");
+        cleanup(&path);
+    }
+
+    #[test]
+    fn holdings_flag_fallbacks_bonds_and_missing_data() {
+        let path = temp_path("holdings-fallback");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        let conn = owned.connect().expect("connect");
+        conn.execute_batch(
+            "INSERT INTO currencies (id, source_id, name, iso_code)
+             VALUES (1, 43, 'Euro', 'EUR');
+             INSERT INTO accounts (id, source_id, name, currency_id, closed)
+             VALUES (1, 100, 'Conto test', 1, 0);
+             INSERT INTO securities (id, source_id, name, currency_id, maturity_date, coupon_rate)
+             VALUES (1, 200, 'Test Bond', 1, '2030-12-31', 3.5),
+                    (2, 201, 'Test Nope', 1, NULL, NULL),
+                    (3, 202, 'Test Zero', 1, NULL, NULL);
+             -- no ledger at all: every position is a flagged fallback
+             INSERT INTO positions (id, source_id, security_id, account_id, quantity)
+             VALUES (1, 4001, 1, 1, 5.0),
+                    (2, 4002, 2, NULL, 3.0),
+                    (3, 4003, 3, 1, 0.0);",
+        )
+        .map_err(map_err)
+        .expect("seed");
+        drop(conn);
+        let q = PortfolioQuery::new(Some("2026-06-30".to_string())).expect("query");
+        let report = owned.holdings(&q).expect("holdings");
+        // The zero-quantity position is honestly excluded; the two
+        // remaining ones sort by name.
+        assert_eq!(report.positions.len(), 2);
+        let bond = &report.positions[0];
+        assert_eq!(bond.security_name, "Test Bond");
+        assert!(!bond.from_ledger);
+        assert!(!bond.complete, "the fallback is always flagged");
+        assert_eq!(bond.quantity, 5.0);
+        assert_eq!(bond.cost, None, "no ledger details → no cost");
+        assert_eq!(bond.quote_status, QuoteStatus::Missing);
+        assert_eq!(bond.value, None);
+        assert_eq!(bond.realised, None, "the positions table carries no sale history");
+        assert_eq!(minor(&bond.income), Some(0), "account tied → known zero");
+        assert!(bond.nonlinear, "bond fields → the share formula is indicative");
+        let nope = &report.positions[1];
+        assert_eq!(nope.security_name, "Test Nope");
+        assert_eq!(nope.account_id, None);
+        assert_eq!(nope.income, None, "account-less → income unattributed");
+        assert!(!nope.nonlinear);
+        // Totals: nothing comparable, the flags say so.
+        let t = &report.totals;
+        assert_eq!(t.positions, 2);
+        assert_eq!(t.comparable, 0);
+        assert!(!t.complete);
+        assert_eq!(t.market_value, None);
+        assert_eq!(t.invested_cost, None);
+        // The lot history of a security with no ledger: empty (the
+        // endpoint still resolves the security).
+        assert!(owned.lot_history(1, &q).expect("lots").is_empty());
+        // An unknown security is 404-shaped (not_found).
+        let err = owned.lot_history(99, &q).expect_err("unknown security");
+        assert!(matches!(err, Error::NotFound(_)), "{err:?}");
         cleanup(&path);
     }
 }
