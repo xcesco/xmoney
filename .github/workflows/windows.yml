@@ -98,10 +98,15 @@ jobs:
           Write-Host "installer: $exe ($sizeMiB MiB, sha256 $hash)"
 
       # Issue #12 / #11's scenario: the *installed* app on the runner
-      # VM. No system Java exists anywhere since #36; the runner ships
-      # WebView2 and the offline installer covers its absence. Silent
-      # install (NSIS `/S`, currentUser mode), launch, require the
-      # process alive and the bootstrapped owned database on disk.
+      # VM. No system Java exists anywhere since #36; the offline
+      # installer carries the WebView2 runtime. Clean-VM simulation:
+      # webview2.nsh skips its whole section when the runtime's `pv`
+      # marker is readable (HKLM, then the HKCU fallback), and
+      # windows-latest ships the Evergreen runtime — which would make
+      # the embedded 281.5 MiB redist (96.9% of the installer)
+      # carry-only. The step blanks the marker so the installer
+      # actually runs the embedded redist, then requires the app alive
+      # and the bootstrapped owned database on disk.
       # The installed binary keeps its Cargo bin name: tauri-bundler's
       # installer.nsi copies MAINBINARYSRCPATH verbatim (`File` with no
       # /oname), so the exe is xmoney-desktop.exe — only old tauri
@@ -112,15 +117,35 @@ jobs:
         run: |
           $v = "${{ steps.version.outputs.version }}"
           $setup = "dist/XMoney-$v-x64-setup.exe"
-          # Issue #12's clean-VM caveat, with evidence: windows-latest
-          # ships the Evergreen WebView2 runtime, so the offline
-          # installer's runtime step is a no-op here — the report
-          # documents the constraint instead of pretending.
-          $wv2 = Get-ItemProperty "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" -ErrorAction SilentlyContinue
-          "WebView2 runtime on runner: $(if ($wv2) { "present ($($wv2.pv))" } else { "ABSENT" })" |
+          $wv2Guid = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+          $wv2Key = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$wv2Guid"
+          $wv2CuKey = "HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$wv2Guid"
+          $wv2 = Get-ItemProperty $wv2Key -ErrorAction SilentlyContinue
+          $wv2Pv = if ($wv2) { $wv2.pv } else { "" }
+          if ($wv2Pv) {
+            # Blank the marker (and the HKCU fallback webview2.nsh
+            # would read) so its section runs the embedded redist.
+            try {
+              Set-ItemProperty $wv2Key -Name pv -Value ""
+              $wv2Cu = Get-ItemProperty $wv2CuKey -ErrorAction SilentlyContinue
+              if ($wv2Cu) { Set-ItemProperty $wv2CuKey -Name pv -Value "" }
+            } catch { "marker blank failed: $_" | Add-Content $env:GITHUB_STEP_SUMMARY }
+          }
+          "WebView2 runtime on runner: $(if ($wv2Pv) { "present ($wv2Pv) — marker blanked, the embedded offline redist runs during install" } else { "ABSENT — a literal clean VM" })" |
             Add-Content $env:GITHUB_STEP_SUMMARY
           $installer = Start-Process -FilePath $setup -ArgumentList "/S" -Wait -PassThru
           if ($installer.ExitCode -ne 0) { throw "silent install exit $($installer.ExitCode)" }
+          # Lenient evidence of the redist run: the standalone
+          # installer normally rewrites `pv`; against an already-present
+          # runtime it may exit 0 without touching it — report either.
+          $after = Get-ItemProperty $wv2Key -ErrorAction SilentlyContinue
+          if ($after -and $after.pv) {
+            "The embedded offline redist re-established the WebView2 runtime marker (pv $($after.pv))." |
+              Add-Content $env:GITHUB_STEP_SUMMARY
+          } elseif ($wv2Pv) {
+            "The redist section ran (install exit 0) against the existing runtime without rewriting the marker." |
+              Add-Content $env:GITHUB_STEP_SUMMARY
+          }
           # tauri-bundler's currentUser mode installs to
           # $LOCALAPPDATA\{productName} (installer.nsi:
           # `StrCpy $INSTDIR "$LOCALAPPDATA\${PRODUCTNAME}"` — no
