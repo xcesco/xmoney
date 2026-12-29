@@ -627,16 +627,24 @@ impl Contract {
 /// "calculated": false, "appendOnly": false, "hyperlink": false}`.
 ///
 /// `col_size` is the TDEF length field (jetdb's `ColumnDef.col_size`
-/// — the golden pins OLE/MEMO at 0 and BINARY at 255); `auto_number`
-/// is jetdb's `flags & (AUTO_LONG | AUTO_UUID)` (Jackcess's
+/// — the golden pins OLE/MEMO at 0 and BINARY at 255); `var_len` is
+/// the TDEF FIXED flag inverted (`ColumnImpl(InitArgs)`:
+/// `(flags & FIXED_LEN_FLAG_MASK) == 0`, i.e. jetdb's
+/// `!ColumnDef.is_fixed`) — **not** the DataType table's `var_len`,
+/// the two disagree for NUMERIC (the golden has no NUMERIC column,
+/// so only the TDEF source is byte-verifiable); `auto_number` is
+/// jetdb's `flags & (AUTO_LONG | AUTO_UUID)` (Jackcess's
 /// `AUTO_NUMBER_FLAG_MASK | AUTO_NUMBER_GUID_FLAG_MASK` = 0x44);
 /// `calculated` is jetdb's `is_calculated` (the `CALCULATED_EXT_FLAG`
 /// rule). `appendOnly`/`hyperlink` are always false (Jackcess's
-/// `ColumnImpl` hardcodes them).
+/// `ColumnImpl` hardcodes them). `sqlType`/`precision`/`scale` do
+/// come from the DataType table (Jackcess's `getSQLType`/
+/// `getPrecision`/`getScale` are `DataType` defaults).
 pub fn column_json(
     name: &str,
     ty: u8,
     col_size: u16,
+    var_len: bool,
     auto_number: bool,
     calculated: bool,
 ) -> String {
@@ -650,7 +658,7 @@ pub fn column_json(
         jstr(name),
         jstr(type_name(ty)),
         sql,
-        meta.var_len,
+        var_len,
         col_size,
         meta.precision,
         meta.scale,
@@ -835,53 +843,17 @@ mod tests {
         // The golden schema.json's nine distinct shapes, verbatim
         // (the writer adds indent + comma; this is the object).
         let golden = [
-            (
-                TY_LONG,
-                4u16,
-                r#"{"name": "hacct", "type": "LONG", "sqlType": 4, "varLen": false, "length": 4, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#,
-            ),
-            (
-                TY_TEXT,
-                510u16,
-                r#"{"name": "szAls", "type": "TEXT", "sqlType": 12, "varLen": true, "length": 510, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#,
-            ),
-            (
-                TY_MONEY,
-                8u16,
-                r#"{"name": "amtLimit", "type": "MONEY", "sqlType": 3, "varLen": false, "length": 8, "precision": 19, "scale": 4, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#,
-            ),
-            (
-                TY_BOOLEAN,
-                1u16,
-                r#"{"name": "fFavorite", "type": "BOOLEAN", "sqlType": 16, "varLen": false, "length": 1, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#,
-            ),
-            (
-                TY_MEMO,
-                0u16,
-                r#"{"name": "mComment", "type": "MEMO", "sqlType": -1, "varLen": true, "length": 0, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#,
-            ),
-            (
-                TY_DOUBLE,
-                8u16,
-                r#"{"name": "dIntRate", "type": "DOUBLE", "sqlType": 8, "varLen": false, "length": 8, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#,
-            ),
-            (
-                TY_SHORT_DATE_TIME,
-                8u16,
-                r#"{"name": "dtOpen", "type": "SHORT_DATE_TIME", "sqlType": 93, "varLen": false, "length": 8, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#,
-            ),
-            (
-                TY_BINARY,
-                255u16,
-                r#"{"name": "icon", "type": "BINARY", "sqlType": -2, "varLen": true, "length": 255, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#,
-            ),
-            (
-                TY_OLE,
-                0u16,
-                r#"{"name": "doc", "type": "OLE", "sqlType": -4, "varLen": true, "length": 0, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#,
-            ),
+            (TY_LONG, 4u16, false, r#"{"name": "hacct", "type": "LONG", "sqlType": 4, "varLen": false, "length": 4, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#),
+            (TY_TEXT, 510u16, true, r#"{"name": "szAls", "type": "TEXT", "sqlType": 12, "varLen": true, "length": 510, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#),
+            (TY_MONEY, 8u16, false, r#"{"name": "amtLimit", "type": "MONEY", "sqlType": 3, "varLen": false, "length": 8, "precision": 19, "scale": 4, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#),
+            (TY_BOOLEAN, 1u16, false, r#"{"name": "fFavorite", "type": "BOOLEAN", "sqlType": 16, "varLen": false, "length": 1, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#),
+            (TY_MEMO, 0u16, true, r#"{"name": "mComment", "type": "MEMO", "sqlType": -1, "varLen": true, "length": 0, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#),
+            (TY_DOUBLE, 8u16, false, r#"{"name": "dIntRate", "type": "DOUBLE", "sqlType": 8, "varLen": false, "length": 8, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#),
+            (TY_SHORT_DATE_TIME, 8u16, false, r#"{"name": "dtOpen", "type": "SHORT_DATE_TIME", "sqlType": 93, "varLen": false, "length": 8, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#),
+            (TY_BINARY, 255u16, true, r#"{"name": "icon", "type": "BINARY", "sqlType": -2, "varLen": true, "length": 255, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#),
+            (TY_OLE, 0u16, true, r#"{"name": "doc", "type": "OLE", "sqlType": -4, "varLen": true, "length": 0, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}"#),
         ];
-        for (ty, size, expected) in golden {
+        for (ty, size, var_len, expected) in golden {
             // Rebuild with the golden's own column name:
             let name = expected
                 .split("\"name\": ")
@@ -890,7 +862,7 @@ mod tests {
                 .and_then(|q| q.strip_prefix('"'))
                 .and_then(|q| q.split('"').next())
                 .expect("name");
-            assert_eq!(column_json(name, ty, size, false, false), expected);
+            assert_eq!(column_json(name, ty, size, var_len, false, false), expected);
         }
     }
 
@@ -914,7 +886,9 @@ mod tests {
         let u = data_type_meta(0x99);
         assert_eq!(u.sql_type, None);
         // The sqlType-null column shape renders "null".
-        assert!(column_json("g", TY_GUID, 16, false, false).contains("\"sqlType\": null"));
+        assert!(
+            column_json("g", TY_GUID, 16, false, false, false).contains("\"sqlType\": null")
+        );
     }
 
     // -- json_value ----------------------------------------------------------

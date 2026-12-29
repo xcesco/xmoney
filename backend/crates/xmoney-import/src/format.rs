@@ -249,6 +249,18 @@ fn demasked_password(buf: &[u8]) -> Option<String> {
     }
 }
 
+/// The stored (demasked) password of a `.mny` file, or `None` when the
+/// password field is all zeros (not encrypted) or the header is
+/// truncated. The native reader ([`crate::native`]) compares it
+/// case-insensitively against the provided password, exactly like
+/// Jackcess' `Database.getPassword()` check behind
+/// `MnyHelper.openVerified` (papa.mny stores `GDIF`; the user's
+/// lowercase `gdif` works).
+pub(crate) fn stored_password(path: &Path) -> Option<String> {
+    let buf = std::fs::read(path).ok()?;
+    demasked_password(&buf)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -279,6 +291,18 @@ mod tests {
         // The demasked field itself (private fn, same module):
         let buf = std::fs::read(fixture("money_test_pw.mny")).expect("read");
         assert_eq!(demasked_password(&buf).as_deref(), Some("money-test"));
+    }
+
+    #[test]
+    fn stored_password_exposes_the_demasked_value() {
+        assert_eq!(
+            stored_password(&fixture("money_test_pw.mny")).as_deref(),
+            Some("money-test")
+        );
+        assert_eq!(stored_password(&fixture("money_test.mny")), None);
+        // An unreadable path is "no stored password", never an error
+        // (the caller's probe already failed on a missing file).
+        assert_eq!(stored_password(&fixture("does-not-exist.mny")), None);
     }
 
     #[test]

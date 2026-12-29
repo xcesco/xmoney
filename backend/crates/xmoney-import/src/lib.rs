@@ -1,13 +1,18 @@
 //! `xmoney-import` — the transport-neutral Microsoft Money import
 //! (issue #1).
 //!
-//! Four pieces, none of which knows about HTTP or the UI:
+//! Five pieces, none of which knows about HTTP or the UI:
 //!
 //! - [`contract`] — the shared rendering contract (issue #36,
 //!   ADR-033): the Java vocabulary of `tools/mny-helper/MnyHelper.java`
 //!   (JSON value rendering, `schema.json` column shapes, file-name
 //!   sanitising, date/time formatting) so the native readers and the
 //!   Java reference speak one language.
+//! - [`native`] — the native reader (issue #36, ADR-033): jetdb +
+//!   the shared contract behind one [`native::MnyDatabase`]
+//!   vocabulary, reproducing the helper's open ladder, inspect and
+//!   export (the golden byte-parity test pins it) — the replacement
+//!   for the Java process invocation.
 //! - [`format`] — a pure-Rust probe of the `.mny` **header**: engine
 //!   name, format version, page size and the demasked password
 //!   presence. It classifies MSISAM/Jet4/Jet3/ACE and rejects
@@ -36,6 +41,7 @@ use xmoney_core::{Error, Result};
 pub mod contract;
 pub mod format;
 pub mod helper;
+pub mod native;
 pub mod source_builder;
 
 /// The SHA-256 hex digest of a file's bytes — the import fingerprint.

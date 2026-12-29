@@ -159,7 +159,10 @@ pub struct ExportTableFacts {
 pub struct ExportFacts {
     /// Always true on success (checked before parsing).
     pub ok: bool,
-    /// The export directory written.
+    /// The `.mny` file's simple name (Java's `mny.getName()`) — the
+    /// export's `source` field and `schema.json`'s first line. (An
+    /// old doc comment here said "the export directory"; the Java
+    /// helper emits the file name, and [`crate::native`] matches it.)
     pub source: String,
     /// Size of the `.mny` file in bytes.
     pub bytes: u64,

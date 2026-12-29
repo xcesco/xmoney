@@ -1,6 +1,6 @@
 [package]
 name = "xmoney-import"
-description = "XMoney .mny import (issue #1): header probe, Java-helper transport and JSONL→SQLite source builder."
+description = "XMoney .mny import (issue #1/#36): header probe, native reader (jetdb + shared contract), Java-helper transport and JSONL→SQLite source builder."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,3 +13,7 @@ serde_json = { workspace = true }
 rusqlite = { version = "0.44", features = ["bundled"] }
 sha2 = "0.10"
 hex = "0.4"
+# The native .mny reader engine (issue #36, ADR-033): Jet3/Jet4/ACE
+# page decoding. A direct dependency of this crate only (the single
+# consumer) — deliberately NOT in workspace.dependencies.
+jetdb = "0.4.0"
