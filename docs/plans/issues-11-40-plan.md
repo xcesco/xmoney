@@ -397,3 +397,46 @@ The repo's existing contract, unchanged:
 
 Wave 0 (#37, #38, #40, #11) moves to `ai:ready`; the remaining
 issues stay `ai:planned` until their wave is started.
+## 8. Wave log
+
+### Wave 0 — complete (2026-12-29)
+
+All four issues `ai:verified` (open — no auto-close in this batch):
+
+- **#37** (currency create/assign) — `8ce9786`: duplicate-name
+  rejection (409 `in_use`, the message names the existing canonical
+  form), `apiErrorMessage` on both transports (REST envelope + Tauri
+  `wrapError`), e2e minimum-window + duplicate-rejection probes. The
+  web reproduction had shown both paths working; the acceptance gaps
+  were the error-handling ones.
+- **#38** (securities write path) — `aadaac9`: migration
+  `0012_securities_write` (schema version 12; the rebuild carries all
+  nine columns), `POST /owned/securities` (duplicate 409, currency
+  handle-wins resolution, unknown currency 400), the ETL NULL-
+  source_id re-run policy, manual creation from the registry and the
+  position dialog's nested «Nuovo titolo», smoke + e2e probes.
+- **#40** (origin badge) — `7629d9d`: the badge is reserved for Money
+  imports (`source_id !== null`); `accounts.source.xmoney` /
+  `categories.source.xmoney` deleted from both dictionaries (the
+  typed union enforces that no template still references them); the
+  budget page reuses `accounts.source.money`; the e2e pins the
+  absence on the freshly created row.
+- **#11** (Windows import) — `f9bc1a1` + `f1e41f8`: the packaged-
+  import regression step in `windows.yml` (bundled `java.exe` + the
+  compiled helper jar against the fixtures: plain inspect, pw inspect,
+  wrong password → exit 3, export → schema.json) runs on every
+  Windows build, before the rust toolchain. The first dispatch
+  (52571799685) failed the desktop bootstrap schema probe — issue
+  #38's five-site miss (the backend `cargo test --workspace` never
+  compiles Tauri; only the Windows runner executes that test); fixed
+  and re-dispatched: run **52572715866 success** (20/20 steps),
+  artefact `xmoney-windows-0.1.0` (343,644,424 B). #11 stays open —
+  #36 re-verifies the installed-app scenario.
+
+**Post-wave-0 baseline**: vitest 325 (30 files) · e2e 59 · smoke 102 ·
+cargo workspace green · desktop 87 commands · schema version 12 ·
+version 0.1.0.
+
+Wave 1 (#36 → #12 → #39) moves to `ai:ready` at its start; #36's
+stage-1 evidence (the jetdb re-probe, the MSISAM layout verdict, the
+MnyHelper contract map) folds into its ADR.
