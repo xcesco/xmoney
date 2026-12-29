@@ -80,6 +80,10 @@ showcases it.
 | `transactions-mobile.png` | The register on a phone viewport: scroll wrapper, full-width account filter, memo sub-lines |
 | `transactions-splits.png` | The splits dialog (live total, add form, per-row remove) |
 | `transactions-confirm.png` | The confirmation dialog for a status change (D11 rule) |
+| `portfolio-light.png` | Portfolio dashboard (EPIC #3), light theme, full page: summary cards with the comparable-positions chip, quote strip with the freshness counts, the 8-period history chart (market value vs invested cost, synthetic seed), filters and the holdings table with per-row quote chips and the cost-weighted totals row |
+| `portfolio-dark.png` | The same dashboard, dark theme (full page) |
+| `portfolio-mobile.png` | The dashboard on a phone viewport (full page): stacked cards, wrapped period pills, scrollable holdings table |
+| `investments-chart.png` | The investments page's per-security price history (EPIC #3 T06): the synthetic price path with the gaps note and the table twin |
 
 Recapture after UI changes (the e2e image mounts the screenshots
 directory):

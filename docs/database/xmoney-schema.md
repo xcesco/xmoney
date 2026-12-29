@@ -520,11 +520,86 @@ API surface (`xmoney-api`, tag `owned`):
 | `DELETE /api/v1/owned/price-observations/{id}` | delete an entry; `204` |
 | `GET /api/v1/owned/investment-transactions` | `TRN_INV`-expanded ledger rows, optional `security` filter |
 
-## 13. Verification
+## 13. Market data, listings & portfolio history (EPIC #3, migration 0011)
+
+`0011_market_data.sql` (schema version **11**, **ADR-031**) adds the
+provider layer and the quote-provenance columns; the valuation
+semantics it feeds are **ADR-030** (FIFO lots, cost basis) and
+**ADR-032** (history grid, honest gaps):
+
+- `security_listings` maps a security to a provider listing (the
+  port's `ListingRef`): `provider` + `provider_key` (+ optional
+  `provider_key2`), `mic` and a `currency_iso` quotation override.
+  The unique index `(security_id, provider, provider_key)` is the
+  refresh service's idempotency key — re-creating a listing **updates
+  the mapping** (the api flow test pins it); `manual = 1` marks a
+  user-created mapping (every API write sets it) and
+  `CHECK (manual IN (0,1))` is the only integrity rule.
+- `price_observations` gains four provider columns **via ALTER** (the
+  0004/0008 pattern — no rebuild): `observed_at`/`retrieved_at`
+  (RFC 3339), `previous_close_minor` (the same ×10000 scale as every
+  money column, `CHECK ≥ 0`) and `provider_key` — the provider NAME
+  of the row, **NULL** on ETL and manual entries. The partial unique
+  index `(security_id, date, provider_key) WHERE provider_key IS NOT
+  NULL` is the refresh upsert's conflict target: one provider row per
+  security and date, while the ETL's wholesale re-sync
+  (`ON CONFLICT(source_id)`) and the manual entries (provider_key
+  NULL) never collide with it (SQLite allows multiple NULLs in a
+  UNIQUE index).
+
+The **refresh service** (`xmoney-application/src/quotes.rs`) is
+transport-neutral: `POST /owned/quotes/refresh` (REST) and the
+`owned_refresh_quotes`/`owned_quote_status`/`owned_refresh_quote_history`
+Tauri commands call the same `QuoteRefreshService`. Its windows are
+the `XMONEY_QUOTE_*_SECS` env family (`QuoteConfig::from_env`, both
+editions): `XMONEY_QUOTE_TTL_SECS` (default 300 — in-process cache),
+`XMONEY_QUOTE_RATE_LIMIT_SECS` (default 60 — per-listing spacing) and
+`XMONEY_QUOTE_STALE_SECS` (default 86400 — the status flag). Offline
+or on provider failure the service keeps serving the last recorded
+quotes **with their dates**; a failure never fabricates a price.
+
+The providers are **compiled in** (no selection env): **Milano
+Finanza** serves the quotes (ADR-031 — the user-approved keyless
+endpoints + the bundled listings registry
+`xmoney-marketdata/src/market-listings.json`) and **Frankfurter**
+(ECB) the FX rates. `GET /owned/quotes/status` reports per-listing
+freshness and the last refresh; `POST /owned/quotes/history`
+backfills closes through the same refresh route; `GET /owned/quotes/fx`
+resolves a rate on demand.
+
+**Portfolio history** (`GET /owned/portfolio/history?to=&from=&account=`,
+**ADR-032**): the grid is the range's endpoint dates ∪ every security
+transaction date (kept whole — a transaction moves the holdings) ∪
+every observation date (thinned deterministically under a 240-point
+cap, newest kept); each point replays `holdings(as_of = date)` — the
+ADR-030 FIFO lots struck at that date, never today's quantities ×
+old prices. The honest shape: `market_value`/`invested_cost` null =
+unvaluable (never an invented zero), an empty portfolio is `Some(0)`,
+`comparable` = value ∧ cost ∧ converted value all present,
+`complete` = comparable == positions. A missing `from` is the
+**maximum period**: persistence resolves the earliest date the ledger
+covers (MIN of the security-transaction and observation dates,
+falling back to `to`), and the response's `from` is always the
+resolved date.
+
+API surface (tag `owned`, EPIC #3 additions):
+
+| Endpoint | Behaviour |
+|---|---|
+| `GET /owned/holdings?as_of=` | the FIFO lot replay consolidated per security (quantity, cost basis, value via `price_observations`) |
+| `GET /owned/holdings/{security_id}/lots?as_of=` | the lot history for one security |
+| `GET/POST /owned/listings` · `PATCH/DELETE /owned/listings/{id}` | provider listing CRUD; recreate updates (idempotent key) |
+| `POST /owned/quotes/refresh` | refresh every mapped listing (TTL cache + rate limit + dedupe) |
+| `GET /owned/quotes/status` | freshness report per listing |
+| `POST /owned/quotes/history` | backfill historical closes through the refresh route |
+| `GET /owned/quotes/fx?from=&to=&date=` | on-demand FX rate (Frankfurter) |
+| `GET /owned/portfolio/history?to=&from=&account=` | the reconstructed history grid (see above) |
+
+## 14. Verification
 
 | Check | Where |
 |---|---|
-| Schema created, all 17 tables present (incl. `sic_codes`, `recurrences`, `recurrence_occurrences`, `positions`, `price_observations`, `investment_details`, `fx_rates`), parent dirs auto-created | `xmoney-persistence/src/owned.rs` unit tests |
+| Schema created, all 20 tables present (incl. `sic_codes`, `recurrences`, `recurrence_occurrences`, `positions`, `price_observations`, `investment_details`, `fx_rates`, `import_lineage`, `security_listings`), parent dirs auto-created | `xmoney-persistence/src/owned.rs` unit tests |
 | Re-opening applies nothing (idempotent migrations) | same |
 | FKs enforced (orphan account/transaction rejected) | same |
 | `source_id` UNIQUE, date `CHECK` (shape), NULL date allowed | same |
