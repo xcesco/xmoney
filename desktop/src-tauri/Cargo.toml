@@ -42,3 +42,23 @@ tauri-build = "2"
 # `cargo test --workspace`. The path dependencies re-enter the backend
 # workspace's crates as plain path deps.
 [workspace]
+
+# Issue #12 — installer size. The backend workspace ships
+# `strip + lto = "thin"`; this workspace is separate and had **no**
+# release profile at all (an unstripped binary with default codegen
+# units). The trade-offs, recorded as the issue asks:
+# - `strip = true` — drops the symbol table from the PE (pure win for
+#   the installer; debugging still has the pdb-less `debug = false`
+#   release default);
+# - `lto = "thin" + codegen-units = 1` — a smaller binary at the cost
+#   of a longer link (measured on the CI runners, minutes);
+# - `panic = "abort"` is deliberately **not** set: the commands'
+#   `join_failed` path relies on catching a panicking worker thread —
+#   an abort would kill the process instead of answering the error;
+# - `opt-level` stays at the release default (3): the installer is
+#   dominated by the WebView2 offline payload, and size-optimising the
+#   exe would trade runtime speed for a few MiB.
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
