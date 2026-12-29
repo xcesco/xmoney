@@ -132,8 +132,8 @@ describe('TransactionsComponent', () => {
     account({ id: 2, name: 'Test risparmi' }),
   ];
   const CATEGORIES: OwnedCategory[] = [
-    { id: 10, name: 'Alimentari', source_id: 10, parent_id: null, level: 1, tax: false, transaction_count: 0 },
-    { id: 12, name: 'Stipendio', source_id: 12, parent_id: null, level: 0, tax: false, transaction_count: 0 },
+    { id: 10, name: 'Alimentari', source_id: 10, parent_id: null, level: 1, tax: false, group_id: null, transaction_count: 0 },
+    { id: 12, name: 'Stipendio', source_id: 12, parent_id: null, level: 0, tax: false, group_id: null, transaction_count: 0 },
   ];
   const PAYEES: OwnedPayee[] = [
     { id: 100, name: 'Supermercati Test', source_id: 100, hidden: false, transaction_count: 0 },
@@ -626,7 +626,7 @@ describe('SplitsDialogComponent', () => {
   afterEach(() => http.verify());
 
   const CATEGORIES_FOR_DIALOG: OwnedCategory[] = [
-    { id: 10, name: 'Alimentari', source_id: 10, parent_id: null, level: 1, tax: false, transaction_count: 0 },
+    { id: 10, name: 'Alimentari', source_id: 10, parent_id: null, level: 1, tax: false, group_id: null, transaction_count: 0 },
   ];
 
   it('lists the splits with names, memos and the split total', () => {
@@ -738,8 +738,8 @@ describe('TransactionsComponent — row context menu (issue #39)', () => {
     account({ id: 2, name: 'Test risparmi' }),
   ];
   const CATEGORIES: OwnedCategory[] = [
-    { id: 10, name: 'Alimentari', source_id: 10, parent_id: null, level: 1, tax: false, transaction_count: 0 },
-    { id: 12, name: 'Stipendio', source_id: 12, parent_id: null, level: 0, tax: false, transaction_count: 0 },
+    { id: 10, name: 'Alimentari', source_id: 10, parent_id: null, level: 1, tax: false, group_id: null, transaction_count: 0 },
+    { id: 12, name: 'Stipendio', source_id: 12, parent_id: null, level: 0, tax: false, group_id: null, transaction_count: 0 },
   ];
   const PAYEES: OwnedPayee[] = [
     { id: 100, name: 'Supermercati Test', source_id: 100, hidden: false, transaction_count: 0 },

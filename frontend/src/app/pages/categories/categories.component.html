@@ -21,6 +21,20 @@
         data-testid="categories-search"
       />
     </mat-form-field>
+    <mat-form-field class="group-filter" subscriptSizing="dynamic">
+      <mat-label>{{ settings.t('categories.col.group') }}</mat-label>
+      <mat-select
+        [value]="groupFilter()"
+        (selectionChange)="groupFilter.set($event.value)"
+        data-testid="group-filter"
+      >
+        <mat-option value="all">{{ settings.t('categories.groupFilter.all') }}</mat-option>
+        <mat-option value="none">{{ settings.t('categories.groupFilter.none') }}</mat-option>
+        @for (group of groups(); track group.id) {
+          <mat-option [value]="group.id">{{ group.name }}</mat-option>
+        }
+      </mat-select>
+    </mat-form-field>
     <span class="toolbar__spacer"></span>
     @if (search().trim().length === 0) {
       <button mat-stroked-button type="button" data-testid="expand-all" (click)="expandAll()">
@@ -61,6 +75,7 @@
       <table class="row-table" data-testid="category-table">
         <tr class="head-row">
           <th>{{ settings.t('categories.col.name') }}</th>
+          <th>{{ settings.t('categories.col.group') }}</th>
           <th class="num">{{ settings.t('categories.col.transactions') }}</th>
           <th class="actions-col"></th>
         </tr>
@@ -113,6 +128,7 @@
                 </span>
               </div>
             </td>
+            <td class="group-cell" data-testid="category-group">{{ groupLabelFor(row.category) }}</td>
             <td class="num">{{ row.category.transaction_count }}</td>
             <td class="actions">
               <button
@@ -138,6 +154,87 @@
         }
       </table>
     }
+
+    <!-- --- Category groups (issue #28) ------------------------------------- -->
+    <section class="section" data-testid="group-section">
+      <header class="section__header">
+        <xm-icon [icon]="'entity:category'" [size]="24" [chip]="true" [decorative]="true" />
+        <h2>{{ settings.t('categories.groups.title') }}</h2>
+        <xm-badge
+          [label]="groups().length.toString()"
+          [matTooltip]="settings.t('categories.groups.count')"
+        />
+        <span class="toolbar__spacer"></span>
+        <button
+          mat-flat-button
+          type="button"
+          data-testid="group-new"
+          (click)="openGroupDialog(null)"
+        >
+          <span class="material-symbols-outlined" aria-hidden="true">add</span>
+          {{ settings.t('categories.groups.new') }}
+        </button>
+      </header>
+      <p class="section__subtitle">{{ settings.t('categories.groups.subtitle') }}</p>
+
+      @if (groups().length === 0) {
+        <xm-empty-state icon="category" [title]="settings.t('categories.groups.empty.title')" />
+      } @else {
+        <table class="row-table" data-testid="group-table">
+          <tr class="head-row">
+            <th>{{ settings.t('categories.col.name') }}</th>
+            <th class="num">{{ settings.t('categories.groups.col.categories') }}</th>
+            <th class="num">{{ settings.t('categories.col.transactions') }}</th>
+            <th class="actions-col"></th>
+          </tr>
+          @for (group of groups(); track group.id) {
+            <tr class="category-row" data-testid="group-row" [attr.data-id]="group.id">
+              <td>
+                <div class="name-cell">
+                  <span class="name-cell__gutter" aria-hidden="true"></span>
+                  <span class="name-cell__indent"></span>
+                  <xm-icon
+                    class="name-cell__icon"
+                    [icon]="'entity:category'"
+                    [size]="24"
+                    [chip]="true"
+                    [decorative]="true"
+                  />
+                  <span class="name-cell__body">
+                    <span class="name-cell__text">{{ group.name }}</span>
+                    @if (group.source_id !== null) {
+                      <xm-badge [label]="settings.t('categories.source.money')" tone="info" />
+                    }
+                  </span>
+                </div>
+              </td>
+              <td class="num">{{ group.category_count }}</td>
+              <td class="num">{{ group.transaction_count }}</td>
+              <td class="actions">
+                <button
+                  mat-icon-button
+                  type="button"
+                  [matTooltip]="settings.t('categories.groups.edit')"
+                  (click)="openGroupDialog(group)"
+                  data-testid="group-edit"
+                >
+                  <span class="material-symbols-outlined" aria-hidden="true">edit</span>
+                </button>
+                <button
+                  mat-icon-button
+                  type="button"
+                  [matTooltip]="settings.t('categories.groups.delete')"
+                  (click)="deleteGroup(group)"
+                  data-testid="group-delete"
+                >
+                  <span class="material-symbols-outlined" aria-hidden="true">delete</span>
+                </button>
+              </td>
+            </tr>
+          }
+        </table>
+      }
+    </section>
 
     <!-- --- Payees ---------------------------------------------------------- -->
     <section class="section" data-testid="payee-section">

@@ -1,0 +1,22 @@
+<h2 mat-dialog-title data-testid="group-dialog-title">{{ title() }}</h2>
+<mat-dialog-content>
+  <form class="group-form">
+    <mat-form-field>
+      <mat-label>{{ settings.t('categories.groups.dialog.name') }}</mat-label>
+      <input matInput [formControl]="name" data-testid="dialog-name" required />
+      @if (name.invalid && name.touched) {
+        <mat-error data-testid="dialog-name-error">
+          {{ settings.t('categories.groups.dialog.nameError') }}
+        </mat-error>
+      }
+    </mat-form-field>
+  </form>
+</mat-dialog-content>
+<mat-dialog-actions align="end">
+  <button mat-button type="button" (click)="cancel()" data-testid="dialog-cancel">
+    {{ settings.t('common.cancel') }}
+  </button>
+  <button mat-flat-button type="button" (click)="save()" data-testid="dialog-save">
+    {{ settings.t('categories.groups.dialog.save') }}
+  </button>
+</mat-dialog-actions>

@@ -3,7 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { MAT_DIALOG_DATA, MatDialogRef } from '@angular/material/dialog';
 
-import { OwnedCategory, OwnedPayee, SicMapping } from '../../core/models';
+import { OwnedCategory, OwnedGroup, OwnedPayee, SicMapping } from '../../core/models';
 import {
   CategoryDialogComponent,
   CategoryDialogData,
@@ -15,6 +15,10 @@ import {
   expandableIds,
   flattenCategoryTree,
 } from './categories.component';
+import {
+  GroupDialogComponent,
+  GroupDialogData,
+} from './group-dialog.component';
 import { PayeeDialogComponent, PayeeDialogData } from './payee-dialog.component';
 
 // --- Fixtures ---------------------------------------------------------------
@@ -27,6 +31,7 @@ function category(
     parent_id: null,
     level: 0,
     tax: false,
+    group_id: null,
     transaction_count: 0,
     ...overrides,
   };
@@ -37,10 +42,17 @@ function payee(overrides: Partial<OwnedPayee> & Pick<OwnedPayee, 'id' | 'name'>)
 }
 
 const CATEGORIES: OwnedCategory[] = [
-  category({ id: 1, name: 'Alimentari', source_id: 10, transaction_count: 2 }),
+  category({ id: 1, name: 'Alimentari', source_id: 10, group_id: 1, transaction_count: 2 }),
+  // Unassigned child of an assigned parent: the group-filter tests pin
+  // that the tree keeps its context (the orphan rule promotes it).
   category({ id: 2, name: 'Supermercato', source_id: 11, parent_id: 1, level: 1, transaction_count: 1 }),
-  category({ id: 3, name: 'Stipendio', source_id: 12, tax: true, transaction_count: 2 }),
+  category({ id: 3, name: 'Stipendio', source_id: 12, tax: true, group_id: 2, transaction_count: 2 }),
   category({ id: 4, name: 'Libera', source_id: null }),
+];
+
+const GROUPS: OwnedGroup[] = [
+  { id: 1, source_id: 1, name: 'Spese', category_count: 2, transaction_count: 3 },
+  { id: 2, source_id: 2, name: 'Redditi', category_count: 1, transaction_count: 2 },
 ];
 
 const PAYEES: OwnedPayee[] = [
@@ -115,11 +127,12 @@ describe('CategoriesComponent', () => {
 
   function flushAll(): void {
     http.expectOne('/api/v1/owned/categories').flush(CATEGORIES);
+    http.expectOne('/api/v1/owned/groups').flush(GROUPS);
     http.expectOne('/api/v1/owned/payees').flush(PAYEES);
     http.expectOne('/api/v1/owned/sic-mappings').flush(SIC_MAPPINGS);
   }
 
-  /** Creates the page, flushes the three GETs and returns fixture + root. */
+  /** Creates the page, flushes the four GETs and returns fixture + root. */
   function render() {
     const fixture = TestBed.createComponent(CategoriesComponent);
     flushAll();
@@ -303,23 +316,27 @@ describe('CategoriesComponent', () => {
   it('shows the empty states when the owned database has no rows', () => {
     const fixture = TestBed.createComponent(CategoriesComponent);
     http.expectOne('/api/v1/owned/categories').flush([]);
+    http.expectOne('/api/v1/owned/groups').flush([]);
     http.expectOne('/api/v1/owned/payees').flush([]);
     http.expectOne('/api/v1/owned/sic-mappings').flush([]);
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
     const empties = root.querySelectorAll('[data-testid="xm-empty-state"]');
-    expect(empties.length).toBe(3);
+    expect(empties.length).toBe(4);
     expect(empties[0].textContent).toContain('Nessuna categoria');
-    expect(empties[1].textContent).toContain('Nessuna controparte');
+    expect(empties[1].textContent).toContain('Nessun raggruppamento');
+    expect(empties[2].textContent).toContain('Nessuna controparte');
   });
 
   it('shows the error card with retry when the API fails', () => {
     const fixture = TestBed.createComponent(CategoriesComponent);
-    // Grab all three handles before flushing: forkJoin can cancel a sibling.
+    // Grab all four handles before flushing: forkJoin can cancel a sibling.
     const categoriesReq = http.expectOne('/api/v1/owned/categories');
+    const groupsReq = http.expectOne('/api/v1/owned/groups');
     const payeesReq = http.expectOne('/api/v1/owned/payees');
     const sicReq = http.expectOne('/api/v1/owned/sic-mappings');
     categoriesReq.flush([]);
+    groupsReq.flush([]);
     // forkJoin cancels the pending siblings when one errors: the SIC
     // request must be flushed BEFORE the failing one.
     sicReq.flush([]);
@@ -327,6 +344,148 @@ describe('CategoriesComponent', () => {
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
     expect(root.querySelector('[data-testid="categories-error"]')).toBeTruthy();
+  });
+
+  // --- Group column + filter (issue #28) ------------------------------------
+
+  it('renders the Raggruppamento column with the group name or —', () => {
+    const { root } = render();
+    const alimentari = Array.from(categoryRows(root)).find((row) =>
+      row.textContent?.includes('Alimentari'),
+    )!;
+    expect(
+      alimentari.querySelector('[data-testid="category-group"]')!.textContent,
+    ).toBe('Spese');
+    const libera = Array.from(categoryRows(root)).find((row) =>
+      row.textContent?.includes('Libera'),
+    )!;
+    expect(libera.querySelector('[data-testid="category-group"]')!.textContent).toBe('—');
+  });
+
+  it('filters the tree by group, keeping tree context (no double count)', () => {
+    const { fixture, root } = render();
+    const trigger = root.querySelector<HTMLElement>('[data-testid="group-filter"]')!;
+    trigger.click();
+    fixture.detectChanges();
+
+    // The mat-select panel renders lazily into the document.
+    const option = Array.from(document.querySelectorAll<HTMLElement>('mat-option')).find(
+      (candidate) => candidate.textContent?.trim() === 'Spese',
+    )!;
+    option.click();
+    fixture.detectChanges();
+
+    const rows = Array.from(categoryRows(root)).map((row) => row.textContent);
+    // The assigned member survives; the unassigned rows drop out
+    // (Supermercato is also a child — collapsed, never rendered).
+    expect(rows.some((text) => text!.includes('Alimentari'))).toBe(true);
+    expect(rows.some((text) => text!.includes('Supermercato'))).toBe(false);
+    expect(rows.some((text) => text!.includes('Stipendio'))).toBe(false);
+    expect(rows.some((text) => text!.includes('Libera'))).toBe(false);
+  });
+
+  it('filters to the unassigned bucket, promoting orphans to roots', () => {
+    // A fresh render per selection: happy-dom keeps the closed panel
+    // attached (the D11 overlay family), so a second open in the same
+    // test would click a stale option.
+    const { fixture, root } = render();
+    const trigger = root.querySelector<HTMLElement>('[data-testid="group-filter"]')!;
+    trigger.click();
+    fixture.detectChanges();
+    const noneOption = Array.from(document.querySelectorAll<HTMLElement>('mat-option')).find(
+      (candidate) => candidate.textContent?.trim() === 'Senza raggruppamento',
+    )!;
+    noneOption.click();
+    fixture.detectChanges();
+
+    // Supermercato's parent (Alimentari) is filtered out — the tree's
+    // orphan rule promotes it, so both unassigned rows render.
+    const rows = Array.from(categoryRows(root)).map((row) => row.textContent);
+    expect(rows.some((text) => text!.includes('Supermercato'))).toBe(true);
+    expect(rows.some((text) => text!.includes('Libera'))).toBe(true);
+    expect(rows.some((text) => text!.includes('Alimentari'))).toBe(false);
+    expect(rows.some((text) => text!.includes('Stipendio'))).toBe(false);
+  });
+
+  // --- Group management section (issue #28) ---------------------------------
+
+  it('renders the groups section with names and counts', () => {
+    const { root } = render();
+    const section = root.querySelector('[data-testid="group-section"]')!;
+    const rows = section.querySelectorAll('[data-testid="group-row"]');
+    expect(rows.length).toBe(2);
+    expect(rows[0].textContent).toContain('Spese');
+    expect(rows[0].textContent).toContain('Importato da Money');
+    expect(rows[1].textContent).toContain('Redditi');
+  });
+
+  it('creates a group through the dialog and reloads', async () => {
+    const { fixture, root } = render();
+    root.querySelector<HTMLButtonElement>('[data-testid="group-new"]')!.click();
+    fixture.detectChanges();
+
+    const dialog = document.querySelector('[data-testid="group-dialog-title"]');
+    expect(dialog).toBeTruthy();
+    const name = document.querySelector<HTMLInputElement>('[data-testid="dialog-name"]')!;
+    name.value = '  Utenze  ';
+    name.dispatchEvent(new Event('input'));
+    document
+      .querySelector<HTMLButtonElement>('[data-testid="dialog-save"]')!
+      .click();
+
+    await vi.waitFor(() => {
+      http
+        .expectOne((req) => req.url === '/api/v1/owned/groups' && req.method === 'POST')
+        .flush({ id: 3, source_id: null, name: 'Utenze', category_count: 0, transaction_count: 0 });
+    });
+    flushAll();
+    const snackbar = document.querySelector('mat-snack-bar-container');
+    expect(snackbar?.textContent).toContain('Raggruppamento creato.');
+  });
+
+  it('surfaces the duplicate-name conflict (409) when saving a group', async () => {
+    const { fixture, root } = render();
+    root.querySelector<HTMLButtonElement>('[data-testid="group-new"]')!.click();
+    fixture.detectChanges();
+    document.querySelector<HTMLInputElement>('[data-testid="dialog-name"]')!.value = 'Spese';
+    document
+      .querySelector('[data-testid="dialog-name"]')!
+      .dispatchEvent(new Event('input'));
+    document
+      .querySelector<HTMLButtonElement>('[data-testid="dialog-save"]')!
+      .click();
+
+    await vi.waitFor(() => {
+      http
+        .expectOne((req) => req.url === '/api/v1/owned/groups' && req.method === 'POST')
+        .flush(null, { status: 409, statusText: 'Conflict' });
+    });
+    // The 409 path only notifies — no reload, so nothing else to flush.
+    const snackbar = document.querySelector('mat-snack-bar-container');
+    expect(snackbar?.textContent).toContain('già in uso');
+  });
+
+  it('deletes a group after the D11 confirmation and reloads', async () => {
+    const { fixture, root } = render();
+    const row = Array.from(root.querySelectorAll('[data-testid="group-row"]')).find((candidate) =>
+      candidate.textContent?.includes('Spese'),
+    )!;
+
+    row.querySelector<HTMLButtonElement>('[data-testid="group-delete"]')!.click();
+    fixture.detectChanges();
+    const dialog = document.querySelector('[data-testid="confirm-dialog"]');
+    expect(dialog).toBeTruthy();
+    expect(dialog!.textContent).toContain('Spese');
+
+    (dialog!.querySelector('[data-testid="confirm-accept"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => {
+      http
+        .expectOne((req) => req.url === '/api/v1/owned/groups/1' && req.method === 'DELETE')
+        .flush(null, { status: 204, statusText: 'No Content' });
+    });
+    flushAll();
+    const snackbar = document.querySelector('mat-snack-bar-container');
+    expect(snackbar?.textContent).toContain('Raggruppamento eliminato.');
   });
 });
 
@@ -347,8 +506,12 @@ describe('CategoryDialogComponent', () => {
     return { fixture, closeSpy };
   }
 
-  it('creates with a trimmed name, no parent and the tax flag', () => {
-    const { fixture, closeSpy } = setup({ category: null, categories: CATEGORIES });
+  it('creates with a trimmed name, no parent, no group and the tax flag', () => {
+    const { fixture, closeSpy } = setup({
+      category: null,
+      categories: CATEGORIES,
+      groups: GROUPS,
+    });
     const root = fixture.nativeElement as HTMLElement;
     const name = root.querySelector<HTMLInputElement>('[data-testid="dialog-name"]');
     name!.value = '  Nuova categoria  ';
@@ -359,12 +522,42 @@ describe('CategoryDialogComponent', () => {
     root.querySelector<HTMLButtonElement>('[data-testid="dialog-save"]')!.click();
 
     expect(closeSpy).toHaveBeenCalledWith({
-      input: { name: 'Nuova categoria', parent_id: null, tax: true },
+      input: { name: 'Nuova categoria', parent_id: null, tax: true, group_id: null },
+    });
+  });
+
+  it('sends the picked group on save', async () => {
+    const { fixture, closeSpy } = setup({
+      category: null,
+      categories: CATEGORIES,
+      groups: GROUPS,
+    });
+    const root = fixture.nativeElement as HTMLElement;
+    root.querySelector<HTMLInputElement>('[data-testid="dialog-name"]')!.value = 'Trasporti';
+    root.querySelector('[data-testid="dialog-name"]')!.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    root.querySelector<HTMLElement>('[data-testid="dialog-group"]')!.click();
+    fixture.detectChanges();
+    const option = Array.from(document.querySelectorAll<HTMLElement>('mat-option')).find(
+      (candidate) => candidate.textContent?.trim() === 'Spese',
+    )!;
+    option.click();
+    fixture.detectChanges();
+
+    root.querySelector<HTMLButtonElement>('[data-testid="dialog-save"]')!.click();
+
+    expect(closeSpy).toHaveBeenCalledWith({
+      input: { name: 'Trasporti', parent_id: null, tax: false, group_id: 1 },
     });
   });
 
   it('refuses an empty name and shows the error', () => {
-    const { fixture, closeSpy } = setup({ category: null, categories: CATEGORIES });
+    const { fixture, closeSpy } = setup({
+      category: null,
+      categories: CATEGORIES,
+      groups: GROUPS,
+    });
     const root = fixture.nativeElement as HTMLElement;
     root.querySelector<HTMLButtonElement>('[data-testid="dialog-save"]')!.click();
     fixture.detectChanges();
@@ -373,7 +566,11 @@ describe('CategoryDialogComponent', () => {
   });
 
   it('excludes the edited category and its subtree from the parent picker', () => {
-    const { fixture } = setup({ category: CATEGORIES[0], categories: CATEGORIES });
+    const { fixture } = setup({
+      category: CATEGORIES[0],
+      categories: CATEGORIES,
+      groups: GROUPS,
+    });
     const instance = fixture.componentInstance as unknown as {
       parentOptions: () => OwnedCategory[];
       indentFor: (c: OwnedCategory) => string;
@@ -382,6 +579,56 @@ describe('CategoryDialogComponent', () => {
     expect(ids).toEqual([3, 4]);
     // The picker indents by level (typed method, no template concat).
     expect(instance.indentFor(category({ id: 5, name: 'X', level: 2 }))).toContain('·');
+  });
+});
+
+// --- Group dialog (issue #28) ----------------------------------------------------
+
+describe('GroupDialogComponent', () => {
+  function setup(data: GroupDialogData, closeSpy = vi.fn()) {
+    TestBed.configureTestingModule({
+      imports: [GroupDialogComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: MAT_DIALOG_DATA, useValue: data },
+        { provide: MatDialogRef, useValue: { close: closeSpy } },
+      ],
+    });
+    const fixture = TestBed.createComponent(GroupDialogComponent);
+    fixture.detectChanges();
+    return { fixture, closeSpy };
+  }
+
+  it('creates with a trimmed name', () => {
+    const { fixture, closeSpy } = setup({ group: null });
+    const root = fixture.nativeElement as HTMLElement;
+    root.querySelector<HTMLInputElement>('[data-testid="dialog-name"]')!.value = '  Utenze  ';
+    root.querySelector('[data-testid="dialog-name"]')!.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    root.querySelector<HTMLButtonElement>('[data-testid="dialog-save"]')!.click();
+
+    expect(closeSpy).toHaveBeenCalledWith({ input: { name: 'Utenze' } });
+  });
+
+  it('refuses an empty name and shows the error', () => {
+    const { fixture, closeSpy } = setup({ group: null });
+    const root = fixture.nativeElement as HTMLElement;
+    root.querySelector<HTMLButtonElement>('[data-testid="dialog-save"]')!.click();
+    fixture.detectChanges();
+    expect(closeSpy).not.toHaveBeenCalled();
+    expect(root.querySelector('[data-testid="dialog-name-error"]')).toBeTruthy();
+  });
+
+  it('seeds the edit form and title from the stored group', () => {
+    const { fixture } = setup({ group: GROUPS[0] });
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector<HTMLInputElement>('[data-testid="dialog-name"]')!.value).toBe(
+      'Spese',
+    );
+    expect(root.querySelector('[data-testid="group-dialog-title"]')!.textContent).toContain(
+      'Modifica raggruppamento',
+    );
   });
 });
 

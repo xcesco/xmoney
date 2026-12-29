@@ -440,3 +440,65 @@ version 0.1.0.
 Wave 1 (#36 → #12 → #39) moves to `ai:ready` at its start; #36's
 stage-1 evidence (the jetdb re-probe, the MSISAM layout verdict, the
 MnyHelper contract map) folds into its ADR.
+
+### Wave 1 — complete (2026-12-29)
+
+All three issues `ai:verified` (open — no auto-close):
+
+- **#36** (native Money reader) — `4511d98` (ADR-033) → `eec5dab`
+  (contract layer) → `6a17caf` (jetdb + golden byte-parity) →
+  `baa0a91` (parity gate) → `9ebab85` (MSISAM engine, papa parity)
+  → `620b2f8` (service swap) → `57b24a0` (retirement: the Docker
+  image loses the JRE + jars, 387 → 179 MB) → `e1168a2` (docs) →
+  `c668c38` (golden export line-endings fix). The Java helper stays
+  as the dev-only parity reference; `windows.yml`'s packaged-import
+  regression is now `cargo test -p xmoney-import --lib` from the
+  desktop workspace.
+- **#12** (installer size) — `d551e83` (the release profile) →
+  `8556bf5`/`9335018`/`e783598`/`67b23a4`/`5846179` (the Windows CI
+  measurement chain: exe name + installed size, WebView2 runtime
+  probe, installed-app path, clean-VM install simulation) →
+  `32aa3fa` (the report `docs/reports/issue-12-installer-size.md`:
+  `offlineInstaller` kept, 294.3 MiB, installed footprint −86%).
+- **#39** (row context menus, D14) — `ecf49a4`: the row anchors +
+  the shell's document-level contextmenu rule (selection wins over
+  the browser menu; editables and links keep their defaults), the
+  accounts/transactions row menus, vitest 342 / e2e 61.
+
+**Post-wave-1 baseline**: vitest 342 · e2e 61 · smoke 102 · cargo
+workspace 246 green · desktop 87 commands · schema version 12 ·
+version 0.1.0.
+
+### Wave 2 — #28 complete (2026-12-29); #30 → #31 next
+
+- **#28** (category groups) — migration `0013_category_groups`
+  (schema version **13**, **ADR-034**): `category_groups` +
+  `categories.group_id` (nullable, never inferred — the real
+  export's CT is a single degenerate «Categoria» row with
+  `CAT.hct` constant 0, imported as-is). ETL: guarded CT import
+  with the lineage offset, names re-sync wholesale while the
+  **assignment is seed-once** (the categories upsert's ON CONFLICT
+  never touches `group_id` — the ADR-018 family); the reconcile
+  gains `rows/category_groups`. Write path: duplicate-name 409
+  `in_use` (the #37 pattern), unknown group on a category input →
+  400, delete **unassigns then deletes**. `GROUPS_SELECT` counts
+  direct members only (no subtree roll-up — #19/#22 consume the
+  field). REST `GET/POST /owned/groups` + `PATCH/DELETE
+  /owned/groups/{id}`; desktop commands 87 → **91**. The
+  `/categories` page: the Raggruppamento column, the toolbar group
+  filter (tree context kept — an unassigned child is promoted to a
+  root, never dropped), the «Raggruppamenti» management section
+  (D11 deletes, the #40 origin badge) and the category dialog's
+  group picker; it/en, both themes. Tests: vitest **353**, e2e
+  **62**, smoke **110**, cargo workspace **250** green (the JRE-
+  augmented run; the four new tests: `category_group_write_path`,
+  `owned_group_endpoints`, `rerun_policy_for_category_groups`,
+  `etl_without_a_ct_table`).
+
+**Post-wave-2 (#28) baseline**: vitest 353 (31 files) · e2e 62 ·
+smoke 110 · cargo workspace 250 · desktop 91 commands · schema
+version 13 · initial bundle 714.10 kB (warn, pre-existing family) ·
+version 0.1.0.
+
+#30 (classification) and #31 (tax view) move to `ai:ready`; the
+remaining waves stay `ai:planned` until started.

@@ -397,8 +397,8 @@ mod tests {
         let fixtures = repo_root().join("tests/fixtures");
         let plain = fixtures.join("money_test.mny");
         let facts = helper.inspect(&plain, None).expect("inspect plain");
-        assert_eq!(facts.table_count, 18, "the fixture carries 18 tables");
-        assert_eq!(facts.row_count, 51);
+        assert_eq!(facts.table_count, 19, "the fixture carries 19 tables");
+        assert_eq!(facts.row_count, 56);
         assert!(!facts.password_needed);
         // The helper's vocabulary is uppercase (MnyHelper.family()).
         assert_eq!(facts.format_family, "JET4");
@@ -412,7 +412,7 @@ mod tests {
         // The right one:
         let facts = helper.inspect(&pw, Some("money-test")).expect("inspect pw");
         assert!(facts.password_needed);
-        assert_eq!(facts.table_count, 18);
+        assert_eq!(facts.table_count, 19);
     }
 
     #[test]
@@ -427,8 +427,8 @@ mod tests {
                 Some("money-test"),
             )
             .expect("export");
-        assert_eq!(facts.tables.len(), 18);
-        assert_eq!(facts.rows, 51);
+        assert_eq!(facts.tables.len(), 19);
+        assert_eq!(facts.rows, 56);
         // The golden contract: schema.json + one JSONL per table.
         assert!(out.join("schema.json").exists());
         assert!(out.join("TRN.jsonl").exists());

@@ -47,7 +47,7 @@ function account(overrides: Partial<OwnedAccount> & Pick<OwnedAccount, 'id' | 'n
 }
 
 function category(overrides: Partial<OwnedCategory> & Pick<OwnedCategory, 'id' | 'name'>): OwnedCategory {
-  return { source_id: null, parent_id: null, level: 0, tax: false, transaction_count: 0, ...overrides };
+  return { source_id: null, parent_id: null, level: 0, tax: false, group_id: null, transaction_count: 0, ...overrides };
 }
 
 function payee(overrides: Partial<OwnedPayee> & Pick<OwnedPayee, 'id' | 'name'>): OwnedPayee {

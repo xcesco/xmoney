@@ -69,6 +69,7 @@ public class MnyHelper {
         "CNTRY\thcntry\thcntry:LONG,szFull:TEXT,szCode:TEXT,hcrncDef:LONG,fEuroConvertible:BOOLEAN,fEuroConverted:BOOLEAN,fOnlineEnabled:BOOLEAN,dtSerial:SHORT_DATE_TIME",
         "CRNC\thcrnc\thcrnc:LONG,szName:TEXT,lcid:LONG,rgbFormat:OLE,szIsoCode:TEXT,szSymbol:TEXT,fOnline:BOOLEAN,dtSerial:SHORT_DATE_TIME",
         "CRNC_EXCHG\thcrncFrom|hcrncTo\thcrncFrom:LONG,hcrncTo:LONG,rate:DOUBLE,dt:SHORT_DATE_TIME,fReversed:BOOLEAN",
+        "CT\thct\thct:LONG,szFull:TEXT,fldTrn:LONG,szFullAlt:TEXT,ctid:LONG,dtSerial:SHORT_DATE_TIME",
         "FI\thfi\thfi:LONG,szFull:TEXT,haddr:LONG,grfsvcSupported:LONG,fHidden:BOOLEAN,mComment:MEMO,szBdsId:MEMO,fit:LONG,mBdsLookup:MEMO,fOEMDisabled:BOOLEAN,mActiveStmtURL:MEMO,mLogoLPath:MEMO,mLogoSPath:MEMO,mBankAdPath:MEMO,mBankAdURL:MEMO,dtLastBdsUpdate:SHORT_DATE_TIME,fBdsUpdate:BOOLEAN,mTradingURL:MEMO,haddrPOL:LONG,mNewsURL:MEMO,mWebPayURL:MEMO,mWebSignupURL:MEMO,mWebServicesURL:MEMO,mSetupFileURL:MEMO,mUrlMNN:MEMO,szUIDLabel:TEXT,szPwdLabel:TEXT,fMatchedFIP:BOOLEAN,fipdrv:LONG,dtSerial:SHORT_DATE_TIME,rgbLogoL:OLE,rgbLogoS:OLE,fDisallowThirdParty:BOOLEAN",
         "PAY\thpay\thpay:LONG,hpayParent:LONG,haddr:LONG,mComment:MEMO,fHidden:BOOLEAN,szAls:TEXT,szFull:TEXT,mAcctNum:MEMO,mBankId:MEMO,mBranchId:MEMO,mUserAcctAtPay:MEMO,mIntlChkSum:MEMO,mCompanyName:MEMO,mContact:MEMO,haddrBill:LONG,haddrShip:LONG,mCellPhone:MEMO,mPager:MEMO,mWebPage:MEMO,terms:LONG,mPmtType:MEMO,mCCNum:MEMO,dtCCExp:SHORT_DATE_TIME,dDiscount:DOUBLE,dRateTax:DOUBLE,fVendor:BOOLEAN,fCust:BOOLEAN,rgbEntryId:OLE,dtLastModified:SHORT_DATE_TIME,lContactData:LONG,shippref:LONG,fNoRecurringBill:BOOLEAN,dtSerial:SHORT_DATE_TIME",
         "SEC\thsec\thsec:LONG,szExchg:TEXT,szFull:TEXT,szSymbol:TEXT,mComment:MEMO,amt:MONEY,dtMaturity:SHORT_DATE_TIME,dtSplit:SHORT_DATE_TIME,sct:LONG,fHidden:BOOLEAN,fTaxExempt:BOOLEAN,sic:LONG,fOLQuotes:BOOLEAN,mUIDType:MEMO,mUID:MEMO,dtLastHistQuote:SHORT_DATE_TIME,fGetHistQuotes:BOOLEAN,d52WeekHigh:DOUBLE,d52WeekLow:DOUBLE,dSharesOutstanding:DOUBLE,cbt:LONG,hcrnc:LONG,hcntry:LONG,fEuroPriceDownloaded:BOOLEAN,fEuroDialogDisabled:BOOLEAN,fWatch:BOOLEAN,dCapitalization:DOUBLE,hsecLink:LONG,dIntRate:DOUBLE,frqIntPmt:LONG,cFrqInstIntPmt:DOUBLE,sctsub:LONG,rating:LONG,dtCall:SHORT_DATE_TIME,szIssuer:TEXT,dtLastUpdate:SHORT_DATE_TIME,dtFYI:SHORT_DATE_TIME,dBid:DOUBLE,dAsk:DOUBLE,dBeta:DOUBLE,dPercentCash:DOUBLE,dPercentEquity:DOUBLE,dPercentDebt:DOUBLE,dPercentOther:DOUBLE,dDividendYield:DOUBLE,dTargetHigh:DOUBLE,dTargetLow:DOUBLE,amtEPS:MONEY,size:LONG,dtFYILastRead:SHORT_DATE_TIME,dtNewsLastRead:SHORT_DATE_TIME,dtNews:SHORT_DATE_TIME,sat:LONG,dPercentStockS:DOUBLE,dPercentStockM:DOUBLE,dPercentStockL:DOUBLE,fViewInCrnc:BOOLEAN,dtSerial:SHORT_DATE_TIME,mCusip:MEMO,mNewsURL:MEMO,fAdvHigh:BOOLEAN,amtAdvHigh:DOUBLE,fAdvLow:BOOLEAN,amtAdvLow:DOUBLE,dAdvLast:DOUBLE",
@@ -483,10 +484,22 @@ public class MnyHelper {
                 row("hacct", 4L, "szFull", "Test altro", "szAls", "TEST ALTRO",
                         "hcrnc", 999L, "fClosed", false, "at", 63L, "hfi", 99L)));
 
+        // Issue #28: gli stessi hct di scripts/make_test_db.py —
+        // «Spese» (1) condivide il gruppo tra il sottoalbero Alimentari
+        // e il sottoalbero non correlato Tempo libero; «Redditi» (2)
+        // tiene solo Stipendio; Viaggi (figlio di Tempo libero) resta
+        // SENZA gruppo (hct null) — il caso "mai inferire".
         rows.put("CAT", List.of(
-                row("hcat", 10L, "szFull", "Alimentari", "nLevel", 0L, "fTax", false),
-                row("hcat", 11L, "szFull", "Supermercato", "hcatParent", 10L, "nLevel", 1L, "fTax", false),
-                row("hcat", 12L, "szFull", "Stipendio", "nLevel", 0L, "fTax", true)));
+                row("hcat", 10L, "szFull", "Alimentari", "hct", 1L, "nLevel", 0L, "fTax", false),
+                row("hcat", 11L, "szFull", "Supermercato", "hcatParent", 10L, "hct", 1L, "nLevel", 1L, "fTax", false),
+                row("hcat", 12L, "szFull", "Stipendio", "hct", 2L, "nLevel", 0L, "fTax", true),
+                row("hcat", 13L, "szFull", "Tempo libero", "hct", 1L, "nLevel", 0L, "fTax", false),
+                row("hcat", 14L, "szFull", "Ristoranti", "hcatParent", 13L, "hct", 1L, "nLevel", 1L, "fTax", false),
+                row("hcat", 15L, "szFull", "Viaggi", "hcatParent", 13L, "nLevel", 1L, "fTax", false)));
+
+        rows.put("CT", List.of(
+                row("hct", 1L, "szFull", "Spese"),
+                row("hct", 2L, "szFull", "Redditi")));
 
         rows.put("PAY", List.of(
                 row("hpay", 100L, "szFull", "Supermercati Test", "fHidden", false),

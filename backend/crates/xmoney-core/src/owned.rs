@@ -399,14 +399,20 @@ pub struct OwnedCategory {
     pub level: Option<i64>,
     /// Whether the category is tax-related.
     pub tax: bool,
+    /// The category's group handle (issue #28; owned
+    /// `category_groups.id`); `None` = unassigned — never inferred
+    /// from a name, a parent, a SIC code or the tax flag.
+    pub group_id: Option<i64>,
     /// How many transactions reference the category (the delete policy:
     /// a referenced category is `in use`, 409).
     pub transaction_count: i64,
 }
 
-/// The input of a category create/update (Task 008): the name is
-/// trimmed and must be non-empty; `parent_id` is an **owned** handle
-/// (unknown handles are rejected, a move into the subtree is a cycle).
+/// The input of a category create/update (Task 008, extended by
+/// issue #28): the name is trimmed and must be non-empty; `parent_id`
+/// is an **owned** handle (unknown handles are rejected, a move into
+/// the subtree is a cycle); `group_id` is an **owned** group handle
+/// (unknown handles are rejected, `None` = unassigned).
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
 pub struct CategoryInput {
     /// Display name (non-empty after trimming).
@@ -415,6 +421,39 @@ pub struct CategoryInput {
     pub parent_id: Option<i64>,
     /// Whether the category is tax-related.
     pub tax: bool,
+    /// Group handle (owned `category_groups.id`); `None` = unassigned.
+    #[serde(default)]
+    pub group_id: Option<i64>,
+}
+
+/// A category group as stored in the owned database (issue #28):
+/// Money's `CT` table as an owned, user-manageable vocabulary. The
+/// ETL re-syncs group **names** from the source but never touches
+/// the **assignments** (seed-once — the ADR-018 `status` family).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct OwnedGroup {
+    /// Owned-database handle.
+    pub id: i64,
+    /// `CT.hct` provenance; `None` = created inside XMoney.
+    pub source_id: Option<i64>,
+    /// Display name (`CT.szFull`).
+    pub name: String,
+    /// How many categories carry this group — **direct members
+    /// only**, no subtree roll-up (the delete confirmation names it).
+    pub category_count: i64,
+    /// How many transactions sit on a direct member (no roll-up: a
+    /// parent's transactions are never double-counted through its
+    /// children — the issue's acceptance case).
+    pub transaction_count: i64,
+}
+
+/// The input of a group create/update (issue #28): the name is
+/// trimmed and must be non-empty; a duplicate (trim + case-insensitive)
+/// is rejected, naming the existing group's canonical form.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct GroupInput {
+    /// Display name (non-empty after trimming).
+    pub name: String,
 }
 
 /// A payee as stored in the owned database (Task 007 read model,
@@ -1940,6 +1979,21 @@ pub trait OwnedAccess: Send + Sync {
     /// Removes a category; a category still in use (transactions,
     /// splits, budget items, children, SIC mappings) is a conflict.
     fn delete_category(&self, id: i64) -> Result<()>;
+
+    /// Every category group with its counts (issue #28): sourced
+    /// groups first-class, XMoney-created groups (`source_id IS
+    /// NULL`) included.
+    fn owned_groups(&self) -> Result<Vec<OwnedGroup>>;
+
+    /// Creates a group inside XMoney (`source_id` stays `NULL`).
+    fn create_group(&self, input: &GroupInput) -> Result<OwnedGroup>;
+
+    /// Replaces a group's name (full replace).
+    fn update_group(&self, id: i64, input: &GroupInput) -> Result<OwnedGroup>;
+
+    /// Removes a group: its categories are **unassigned**
+    /// (`group_id` NULL), never deleted.
+    fn delete_group(&self, id: i64) -> Result<()>;
 
     /// Creates a payee inside XMoney (`source_id` stays `NULL`).
     fn create_payee(&self, input: &PayeeInput) -> Result<OwnedPayee>;

@@ -141,6 +141,7 @@ fn migrate(src: &Connection, own: &mut Connection, offset: i64) -> Result<Vec<Et
         Ok(())
     };
     push("currencies", upsert_currencies(src, &tx, offset))?;
+    push("category_groups", upsert_category_groups(src, &tx, offset))?;
     push("categories", upsert_categories(src, &tx, offset))?;
     push("payees", upsert_payees(src, &tx, offset))?;
     push("sic_codes", upsert_sic_codes(src, &tx, offset))?;
@@ -183,16 +184,53 @@ fn upsert_currencies(src: &Connection, tx: &Transaction, offset: i64) -> Result<
     Ok(n)
 }
 
+/// Category groups (issue #28): the source's `CT` table. The real
+/// export carries **one degenerate row** (`hct = 0`); the fixture
+/// mirrors the Italian variant (Spese/Redditi) and a source without
+/// `CT` simply produces no groups (the sqlite_master guard). A group's
+/// **name re-syncs** on every run; the categories' `group_id`
+/// assignment is **seed-once** (see [`upsert_categories`]).
+fn upsert_category_groups(src: &Connection, tx: &Transaction, offset: i64) -> Result<i64> {
+    let has_ct: i64 = r(src.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'CT'",
+        [],
+        |row| row.get(0),
+    ))?;
+    if has_ct == 0 {
+        return Ok(0);
+    }
+    const SELECT: &str = "SELECT hct, szFull FROM CT ORDER BY hct";
+    const UPSERT: &str = "INSERT INTO category_groups (source_id, name) \
+         VALUES (?1, ?2) \
+         ON CONFLICT(source_id) DO UPDATE SET name = excluded.name";
+    let mut stmt = r(src.prepare(SELECT))?;
+    let rows = r(stmt.query_map([], |row| {
+        Ok((row.get::<_, i64>(0)?, name_opt(row, 1)?.unwrap_or_default()))
+    }))?;
+    let mut n = 0;
+    for row in rows {
+        let (source_id, group_name) = r(row)?;
+        r(tx.execute(UPSERT, params![source_id + offset, group_name]))?;
+        n += 1;
+    }
+    Ok(n)
+}
+
 /// Categories are upserted in two passes because the parent FK may point
 /// at a row that has not been inserted yet (handle order is not
 /// guaranteed): pass 1 stores name/level/tax with `parent_id = NULL`,
 /// pass 2 resolves `parent_id` through the `source_id` subquery (NULL
-/// when the parent handle is absent).
+/// when the parent handle is absent). The `group_id` is resolved from
+/// this run's groups (`CAT.hct + offset`) and is **seed-once**: the
+/// ON CONFLICT list never touches it, so a user's re-assignment (or
+/// clearing) survives every re-run — the ADR-018 status family. A
+/// NULL `hct` resolves `group_id` to NULL through the subquery (the
+/// «never infer a group» rule — no name/parent/SIC fallback).
 fn upsert_categories(src: &Connection, tx: &Transaction, offset: i64) -> Result<i64> {
     const SELECT: &str =
-        "SELECT hcat, szFull, hcatParent, nLevel, fTax FROM CAT ORDER BY hcat";
-    const UPSERT: &str = "INSERT INTO categories (source_id, name, parent_id, level, tax) \
-         VALUES (?1, ?2, NULL, ?3, ?4) \
+        "SELECT hcat, szFull, hcatParent, nLevel, fTax, hct FROM CAT ORDER BY hcat";
+    const UPSERT: &str = "INSERT INTO categories (source_id, name, parent_id, level, tax, group_id) \
+         VALUES (?1, ?2, NULL, ?3, ?4, (SELECT id FROM category_groups WHERE source_id = ?5)) \
          ON CONFLICT(source_id) DO UPDATE SET \
            name = excluded.name, level = excluded.level, tax = excluded.tax";
     const SET_PARENT: &str = "UPDATE categories \
@@ -206,14 +244,15 @@ fn upsert_categories(src: &Connection, tx: &Transaction, offset: i64) -> Result<
             opt_i64(row, 2)?,
             opt_i64(row, 3)?,
             opt_i64(row, 4)?.map(|v| v != 0).unwrap_or(false),
+            opt_i64(row, 5)?,
         ))
     }))?;
     let mut n = 0;
     for row in rows {
-        let (source_id, name, parent, level, tax) = r(row)?;
+        let (source_id, name, parent, level, tax, group) = r(row)?;
         r(tx.execute(
             UPSERT,
-            params![source_id + offset, name, level, tax as i64],
+            params![source_id + offset, name, level, tax as i64, group.map(|g| g + offset)],
         ))?;
         // Both the row and its parent live in the same namespace.
         r(tx.execute(
@@ -883,6 +922,27 @@ fn reconcile(src: &Connection, own: &Connection, offset: i64) -> Result<Vec<EtlC
         ))?;
         checks.push(check(format!("rows/{table}"), s as f64, o as f64));
     }
+
+    // 1a. Category groups (issue #28): a dedicated guarded check —
+    // `CT` is **not** in MIGRATION_ORDER because `SELECT COUNT(*) FROM
+    // CT` would error on a source that has no CT table; without CT the
+    // source side is 0 (the upsert guard above inserted nothing).
+    let has_ct: i64 = r(src.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'CT'",
+        [],
+        |row| row.get(0),
+    ))?;
+    let s: i64 = if has_ct > 0 {
+        r(src.query_row("SELECT COUNT(*) FROM CT", [], |row| row.get(0)))?
+    } else {
+        0
+    };
+    let o: i64 = r(own.query_row(
+        "SELECT COUNT(*) FROM category_groups WHERE source_id >= ?1 AND source_id < ?2",
+        params![lo, hi],
+        |row| row.get(0),
+    ))?;
+    checks.push(check("rows/category_groups".to_string(), s as f64, o as f64));
 
     // 1b. Recurrence families (Task 010): the owned count is the
     // group count of the source (one rule per account/category/payee/

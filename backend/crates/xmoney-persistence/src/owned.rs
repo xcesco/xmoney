@@ -23,9 +23,11 @@ use rusqlite::types::Value as SqlValue;
 use rusqlite::{params, params_from_iter, Connection, OpenFlags};
 use xmoney_core::owned::{
     AccountInput, AccountKind, add_months, AnnualReport, BudgetInput, BudgetItemInput,
-    BudgetVariance, BudgetVarianceItem, CashFlowProjection, CategoryInput, ListingInput,
+    BudgetVariance, BudgetVarianceItem, CashFlowProjection, CategoryInput, GroupInput,
+    ListingInput,
     OccurrenceInput, OccurrenceQuery, OccurrenceStatus, OwnedAccess, OwnedAccount, OwnedBudget,
-    OwnedBudgetItem, OwnedCategory, OwnedCurrency, OwnedInfo, OwnedInvestmentTransaction,
+    OwnedBudgetItem, OwnedCategory, OwnedCurrency, OwnedGroup, OwnedInfo,
+    OwnedInvestmentTransaction,
     OwnedMigrationInfo, OwnedOccurrence, OwnedPayee, OwnedPosition, OwnedPriceObservation,
     OwnedQuoteStatus, OwnedListing, OwnedRecurrence, OwnedSecurity, OwnedTableInfo,
     OwnedTransaction, OwnedTransactionPage, ImportLineage, OwnedTransactionQuery,
@@ -169,6 +171,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 12,
         name: "0012_securities_write",
         sql: include_str!("migrations/0012_securities_write.sql"),
+    },
+    Migration {
+        version: 13,
+        name: "0013_category_groups",
+        sql: include_str!("migrations/0013_category_groups.sql"),
     },
 ];
 
@@ -694,10 +701,12 @@ impl OwnedAccess for OwnedDatabase {
         let conn = self.connect()?;
         let name = validate_name(&input.name)?;
         require_category_parent(&conn, input.parent_id)?;
+        require_category_group(&conn, input.group_id)?;
         conn.execute(
-            "INSERT INTO categories (id, source_id, name, parent_id, level, tax) \
-             VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM categories), NULL, ?1, ?2, NULL, ?3)",
-            params![name, input.parent_id, input.tax as i64],
+            "INSERT INTO categories (id, source_id, name, parent_id, level, tax, group_id) \
+             VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM categories), NULL, \
+               ?1, ?2, NULL, ?3, ?4)",
+            params![name, input.parent_id, input.tax as i64, input.group_id],
         )
         .map_err(map_err)?;
         let id: i64 = conn
@@ -712,6 +721,7 @@ impl OwnedAccess for OwnedDatabase {
         require_category(&conn, id)?;
         let name = validate_name(&input.name)?;
         require_category_parent(&conn, input.parent_id)?;
+        require_category_group(&conn, input.group_id)?;
         // A move into the category's own subtree would orphan it (and
         // every descendant): reject before writing.
         if let Some(parent) = input.parent_id {
@@ -722,8 +732,9 @@ impl OwnedAccess for OwnedDatabase {
             }
         }
         conn.execute(
-            "UPDATE categories SET name = ?1, parent_id = ?2, tax = ?3 WHERE id = ?4",
-            params![name, input.parent_id, input.tax as i64, id],
+            "UPDATE categories SET name = ?1, parent_id = ?2, tax = ?3, group_id = ?4 \
+             WHERE id = ?5",
+            params![name, input.parent_id, input.tax as i64, input.group_id, id],
         )
         .map_err(map_err)?;
         recompute_levels(&conn)?;
@@ -775,6 +786,108 @@ impl OwnedAccess for OwnedDatabase {
             return Err(Error::Conflict(parts.join(", ")));
         }
         conn.execute("DELETE FROM categories WHERE id = ?", params![id])
+            .map_err(map_err)?;
+        Ok(())
+    }
+
+    // -- Category groups (issue #28) ------------------------------------------
+
+    fn owned_groups(&self) -> Result<Vec<OwnedGroup>> {
+        let conn = self.connect()?;
+        let mut stmt = conn.prepare(GROUPS_SELECT).map_err(map_err)?;
+        let rows = stmt.query_map([], group_from_row).map_err(map_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(map_err)?);
+        }
+        Ok(out)
+    }
+
+    fn create_group(&self, input: &GroupInput) -> Result<OwnedGroup> {
+        let conn = self.connect()?;
+        let name = validate_name(&input.name)?;
+        // The #37 duplicate guard: case-insensitive, naming the
+        // existing group's canonical form. The ETL writes source
+        // groups straight through SQL, so a source-side collision
+        // cannot reach this guard.
+        let duplicate: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM category_groups WHERE name = ?1 COLLATE NOCASE",
+                params![name],
+                |r| r.get(0),
+            )
+            .map_err(map_err)?;
+        if duplicate > 0 {
+            let existing: String = conn
+                .query_row(
+                    "SELECT name FROM category_groups WHERE name = ?1 COLLATE NOCASE LIMIT 1",
+                    params![name],
+                    |r| r.get(0),
+                )
+                .map_err(map_err)?;
+            return Err(Error::Conflict(format!(
+                "group \"{existing}\" already exists"
+            )));
+        }
+        conn.execute(
+            "INSERT INTO category_groups (id, source_id, name) \
+             VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM category_groups), NULL, ?1)",
+            params![name],
+        )
+        .map_err(map_err)?;
+        let id: i64 = conn
+            .query_row("SELECT MAX(id) FROM category_groups", [], |r| r.get(0))
+            .map_err(map_err)?;
+        fetch_group(&conn, id)
+    }
+
+    fn update_group(&self, id: i64, input: &GroupInput) -> Result<OwnedGroup> {
+        let conn = self.connect()?;
+        require_group(&conn, id)?;
+        let name = validate_name(&input.name)?;
+        // The same guard, self-excluded (a rename to one's own name is
+        // a no-op, not a conflict).
+        let duplicate: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM category_groups \
+                 WHERE name = ?1 COLLATE NOCASE AND id != ?2",
+                params![name, id],
+                |r| r.get(0),
+            )
+            .map_err(map_err)?;
+        if duplicate > 0 {
+            let existing: String = conn
+                .query_row(
+                    "SELECT name FROM category_groups \
+                     WHERE name = ?1 COLLATE NOCASE AND id != ?2 LIMIT 1",
+                    params![name, id],
+                    |r| r.get(0),
+                )
+                .map_err(map_err)?;
+            return Err(Error::Conflict(format!(
+                "group \"{existing}\" already exists"
+            )));
+        }
+        conn.execute(
+            "UPDATE category_groups SET name = ?1 WHERE id = ?2",
+            params![name, id],
+        )
+        .map_err(map_err)?;
+        fetch_group(&conn, id)
+    }
+
+    fn delete_group(&self, id: i64) -> Result<()> {
+        let conn = self.connect()?;
+        require_group(&conn, id)?;
+        // Deleting a group UNASSIGNS its categories (group_id NULL) —
+        // never deletes them, and the FK stays valid without an
+        // ON DELETE clause.
+        conn.execute(
+            "UPDATE categories SET group_id = NULL WHERE group_id = ?",
+            params![id],
+        )
+        .map_err(map_err)?;
+        conn.execute("DELETE FROM category_groups WHERE id = ?", params![id])
             .map_err(map_err)?;
         Ok(())
     }
@@ -3532,12 +3645,24 @@ fn require_account(conn: &Connection, id: i64) -> Result<()> {
 
 // -- Categories & payees helpers (Task 008) ----------------------------------
 
-/// The owned categories read model (Task 008): provenance `source_id`
-/// and the referencing-transaction count (the delete policy) travel
-/// with the row, exactly like the accounts' balance.
+/// The owned categories read model (Task 008, extended by issue #28):
+/// provenance `source_id`, the group assignment and the
+/// referencing-transaction count (the delete policy) travel with the
+/// row, exactly like the accounts' balance.
 const CATEGORIES_SELECT: &str = "SELECT c.id, c.source_id, c.name, c.parent_id, c.level, c.tax, \
+       c.group_id, \
        (SELECT COUNT(*) FROM transactions t WHERE t.category_id = c.id) \
   FROM categories c ORDER BY c.name COLLATE NOCASE, c.id";
+
+/// The owned groups read model (issue #28): provenance `source_id`,
+/// the **direct-member** category count and the transaction count on
+/// those members — no subtree roll-up, so a parent's transactions are
+/// never double-counted through its children (the acceptance case).
+const GROUPS_SELECT: &str = "SELECT g.id, g.source_id, g.name, \
+       (SELECT COUNT(*) FROM categories c WHERE c.group_id = g.id), \
+       (SELECT COUNT(*) FROM transactions t \
+         WHERE t.category_id IN (SELECT id FROM categories WHERE group_id = g.id)) \
+  FROM category_groups g ORDER BY g.name COLLATE NOCASE, g.id";
 
 /// The owned payees read model (Task 008): provenance `source_id`, the
 /// `PAY.fHidden` flag and the referencing-transaction count.
@@ -3553,7 +3678,18 @@ fn category_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OwnedCategory>
         parent_id: row.get(3)?,
         level: row.get(4)?,
         tax: row.get::<_, i64>(5)? != 0,
-        transaction_count: row.get(6)?,
+        group_id: row.get(6)?,
+        transaction_count: row.get(7)?,
+    })
+}
+
+fn group_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OwnedGroup> {
+    Ok(OwnedGroup {
+        id: row.get(0)?,
+        source_id: row.get(1)?,
+        name: row.get(2)?,
+        category_count: row.get(3)?,
+        transaction_count: row.get(4)?,
     })
 }
 
@@ -3572,6 +3708,13 @@ fn payee_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OwnedPayee> {
 fn fetch_category(conn: &Connection, id: i64) -> Result<OwnedCategory> {
     let sql = format!("SELECT * FROM ({CATEGORIES_SELECT}) WHERE id = ?");
     conn.query_row(&sql, params![id], category_from_row)
+        .map_err(map_err)
+}
+
+/// The same idiom for the groups (issue #28).
+fn fetch_group(conn: &Connection, id: i64) -> Result<OwnedGroup> {
+    let sql = format!("SELECT * FROM ({GROUPS_SELECT}) WHERE id = ?");
+    conn.query_row(&sql, params![id], group_from_row)
         .map_err(map_err)
 }
 
@@ -3599,6 +3742,30 @@ fn require_category(conn: &Connection, id: i64) -> Result<()> {
 fn require_category_parent(conn: &Connection, parent: Option<i64>) -> Result<()> {
     if let Some(pid) = parent {
         require_category(&conn, pid)?;
+    }
+    Ok(())
+}
+
+fn require_group(conn: &Connection, id: i64) -> Result<()> {
+    let exists: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM category_groups WHERE id = ?",
+            params![id],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
+    if exists == 0 {
+        return Err(Error::NotFound(format!("group {id}")));
+    }
+    Ok(())
+}
+
+/// The group handle of a category input, when set, must exist — the
+/// currency family (`require_ref` → `InvalidParameter` → 400), while
+/// the parent handle stays the 404 family (documented inconsistency).
+fn require_category_group(conn: &Connection, group: Option<i64>) -> Result<()> {
+    if let Some(gid) = group {
+        require_ref(conn, "category_groups", gid, "group")?;
     }
     Ok(())
 }
@@ -4224,8 +4391,8 @@ mod tests {
         assert!(path.exists(), "database file must be created");
         assert_eq!(owned.path(), path);
         let info = owned.info().expect("info");
-        assert_eq!(info.schema_version, 12);
-        assert_eq!(info.migrations.len(), 12);
+        assert_eq!(info.schema_version, 13);
+        assert_eq!(info.migrations.len(), 13);
         assert_eq!(info.migrations[0].name, "0001_init");
         assert_eq!(info.migrations[1].name, "0002_accounts_write");
         assert_eq!(info.migrations[2].name, "0003_transaction_status");
@@ -4238,12 +4405,14 @@ mod tests {
         assert_eq!(info.migrations[9].name, "0010_import_lineage");
         assert_eq!(info.migrations[10].name, "0011_market_data");
         assert_eq!(info.migrations[11].name, "0012_securities_write");
+        assert_eq!(info.migrations[12].name, "0013_category_groups");
         let names: Vec<&str> = info.tables.iter().map(|t| t.name.as_str()).collect();
         for expected in [
             "accounts",
             "budget_items",
             "budgets",
             "categories",
+            "category_groups",
             "currencies",
             "fx_rates",
             "import_lineage",
@@ -4274,8 +4443,8 @@ mod tests {
         drop(first);
         let second = OwnedDatabase::open(&path).expect("second open");
         let info = second.info().expect("info");
-        assert_eq!(info.schema_version, 12);
-        assert_eq!(info.migrations.len(), 12, "migrations must not re-apply");
+        assert_eq!(info.schema_version, 13);
+        assert_eq!(info.migrations.len(), 13, "migrations must not re-apply");
         assert_eq!(info.migrations[0].applied_at, applied);
         cleanup(&path);
     }
@@ -4502,7 +4671,7 @@ mod tests {
         assert_eq!(count("transactions"), 2);
         assert_eq!(count("transfers"), 1);
         assert_eq!(count("transaction_splits"), 0);
-        assert_eq!(count("schema_migrations"), 12);
+        assert_eq!(count("schema_migrations"), 13);
         cleanup(&path);
     }
 
@@ -4950,7 +5119,7 @@ mod tests {
         // fail on the FK, and the row (with its balance) must survive.
         let owned = OwnedDatabase::open(&path).expect("0002 over populated v1");
         let info = owned.info().expect("info");
-        assert_eq!(info.schema_version, 12, "0002…0012 all apply");
+        assert_eq!(info.schema_version, 13, "0002…0013 all apply");
         let accounts = owned.accounts().expect("accounts");
         assert_eq!(accounts.len(), 1);
         assert_eq!(accounts[0].name, "Conto test");
@@ -5005,7 +5174,7 @@ mod tests {
 
         let owned = OwnedDatabase::open(&path).expect("0007 over populated v6");
         let info = owned.info().expect("info");
-        assert_eq!(info.schema_version, 12);
+        assert_eq!(info.schema_version, 13);
         let budgets = owned.budgets().expect("budgets");
         assert_eq!(budgets.len(), 1, "the seeded budget survived");
         assert_eq!(budgets[0].name.as_deref(), Some("Vecchio budget"));
@@ -5087,6 +5256,7 @@ mod tests {
                 name: "  Trasporti  ".into(),
                 parent_id: None,
                 tax: false,
+                group_id: None,
             })
             .expect("create");
         assert_eq!(created.name, "Trasporti");
@@ -5099,6 +5269,7 @@ mod tests {
                 name: "Metro".into(),
                 parent_id: Some(created.id),
                 tax: false,
+                group_id: None,
             })
             .expect("create child");
         assert_eq!(child.level, Some(1));
@@ -5111,6 +5282,7 @@ mod tests {
                     name: "Supermercato".into(),
                     parent_id: Some(created.id),
                     tax: true,
+                    group_id: None,
                 },
             )
             .expect("move");
@@ -5128,6 +5300,7 @@ mod tests {
                     name: "Trasporti".into(),
                     parent_id: Some(child.id),
                     tax: false,
+                    group_id: None,
                 },
             )
             .expect_err("cycle");
@@ -5141,6 +5314,7 @@ mod tests {
                         name: "Alimentari".into(),
                         parent_id: Some(1),
                         tax: false,
+                        group_id: None,
                     },
                 )
                 .expect_err("self").code(),
@@ -5154,6 +5328,7 @@ mod tests {
                     name: "   ".into(),
                     parent_id: None,
                     tax: false,
+                    group_id: None,
                 })
                 .expect_err("empty")
                 .code(),
@@ -5175,10 +5350,112 @@ mod tests {
                     name: "Supermercato".into(),
                     parent_id: None,
                     tax: false,
+                    group_id: None,
                 },
             )
             .expect("detach");
         owned.delete_category(created.id).expect("parent deletes");
+
+        cleanup(&path);
+    }
+
+    /// Issue #28: the category-group write path — create (trimmed
+    /// name, no provenance, zero counts), the case-insensitive
+    /// duplicate guard, the rename's self-exclusion, the assignment
+    /// round trip and the delete-unassigns policy.
+    #[test]
+    fn category_group_write_path() {
+        let path = temp_path("groupwrite");
+        let owned = OwnedDatabase::open(&path).expect("open");
+
+        // Create: trimmed name, no provenance, zero counts.
+        let g = owned
+            .create_group(&GroupInput { name: "  Spese  ".into() })
+            .expect("create");
+        assert_eq!(g.name, "Spese");
+        assert_eq!(g.source_id, None);
+        assert_eq!(g.category_count, 0);
+        assert_eq!(g.transaction_count, 0);
+
+        // Duplicate: case-insensitive, the message names the existing
+        // canonical form (the #37 pattern).
+        let err = owned
+            .create_group(&GroupInput { name: "SPESE".into() })
+            .expect_err("duplicate");
+        assert_eq!(err.code(), "in_use");
+
+        // Rename: a self-rename is a no-op, a clash with another group
+        // is rejected.
+        let g2 = owned
+            .create_group(&GroupInput { name: "Redditi".into() })
+            .expect("create second");
+        owned
+            .update_group(g.id, &GroupInput { name: "Spese".into() })
+            .expect("self rename");
+        assert_eq!(
+            owned
+                .update_group(g2.id, &GroupInput { name: "spese".into() })
+                .expect_err("clash")
+                .code(),
+            "in_use"
+        );
+
+        // Assignment round trip on a category; the counts follow.
+        let cat = owned
+            .create_category(&CategoryInput {
+                name: "Alimentari".into(),
+                parent_id: None,
+                tax: false,
+                group_id: Some(g.id),
+            })
+            .expect("create category");
+        let fetched = owned
+            .owned_categories()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.id == cat.id)
+            .unwrap();
+        assert_eq!(fetched.group_id, Some(g.id));
+        let g1 = owned
+            .owned_groups()
+            .unwrap()
+            .into_iter()
+            .find(|x| x.id == g.id)
+            .unwrap();
+        assert_eq!(g1.category_count, 1);
+
+        // An unknown group in a category input is a 400 (the
+        // require_ref family — the parent stays a 404, documented).
+        assert_eq!(
+            owned
+                .create_category(&CategoryInput {
+                    name: "Orfane".into(),
+                    parent_id: None,
+                    tax: false,
+                    group_id: Some(999),
+                })
+                .expect_err("unknown group")
+                .code(),
+            "invalid_parameter"
+        );
+
+        // Delete UNASSIGNS: the category survives with group_id NULL;
+        // an unknown group is not-found.
+        owned.delete_group(g.id).expect("delete");
+        let after = owned
+            .owned_categories()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.id == cat.id)
+            .unwrap();
+        assert_eq!(after.group_id, None);
+        assert_eq!(after.name, "Alimentari");
+        assert!(owned
+            .owned_groups()
+            .unwrap()
+            .into_iter()
+            .all(|x| x.id != g.id));
+        assert_eq!(owned.delete_group(999).expect_err("missing").code(), "not_found");
 
         cleanup(&path);
     }
@@ -5610,7 +5887,7 @@ mod tests {
 
         let owned = OwnedDatabase::open(&path).expect("0012 over populated v11");
         let info = owned.info().expect("info");
-        assert_eq!(info.schema_version, 12);
+        assert_eq!(info.schema_version, 13);
         let secs = owned.securities().expect("securities");
         assert_eq!(secs.len(), 1, "the seeded security survived");
         assert_eq!(secs[0].source_id, Some(200));

@@ -357,7 +357,8 @@ fn domain_master_data_and_budgets() {
     let db = db();
 
     let cats = db.categories().unwrap();
-    assert_eq!(cats.len(), 3);
+    // Issue #28: the fixture's CAT carries six rows (two groups).
+    assert_eq!(cats.len(), 6);
     let c11 = cats.iter().find(|c| c.id.0 == 11).unwrap();
     assert_eq!(c11.name, "Supermercato");
     assert_eq!(c11.parent.map(|p| p.0), Some(10));

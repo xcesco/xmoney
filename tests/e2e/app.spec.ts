@@ -477,10 +477,11 @@ test.describe('Owned database (Task 003) + ETL (Task 004)', () => {
     // categories/payees/SIC schema (Task 008), the recurrence family
     // (Task 010), the budgets write path (Task 011), the investments
     // family (Task 012), the currencies write path (issue #1), the
-    // import lineage (issue #1) and the market-data listings
-    // (issue #7), all migrations recorded.
-    expect(body.schema_version).toBe(12);
-    expect(body.migrations).toHaveLength(12);
+    // import lineage (issue #1), the market-data listings (issue #7),
+    // the securities write path (issue #38) and the category groups
+    // (issue #28), all migrations recorded.
+    expect(body.schema_version).toBe(13);
+    expect(body.migrations).toHaveLength(13);
     expect(body.migrations[0].name).toBe('0001_init');
     expect(body.migrations[1].name).toBe('0002_accounts_write');
     expect(body.migrations[2].name).toBe('0003_transaction_status');
@@ -493,6 +494,7 @@ test.describe('Owned database (Task 003) + ETL (Task 004)', () => {
     expect(body.migrations[9].name).toBe('0010_import_lineage');
     expect(body.migrations[10].name).toBe('0011_market_data');
     expect(body.migrations[11].name).toBe('0012_securities_write');
+    expect(body.migrations[12].name).toBe('0013_category_groups');
     for (const migration of body.migrations) {
       expect(typeof migration.applied_at).toBe('string');
     }
@@ -521,17 +523,20 @@ test.describe('Owned database (Task 003) + ETL (Task 004)', () => {
     const report = await etl.json();
     expect(report.ok).toBe(true);
     expect(typeof report.ran_at).toBe('string');
-    // Fifteen families, in FK order, with row counts (Task 008 added
+    // Sixteen families, in FK order, with row counts (Task 008 added
     // `sic_codes` between payees and accounts; Task 012 splices the
-    // investment family between accounts and transactions); Task 010
-    // appends the `recurrences` backfill as the last family (outside
-    // the FK order — it only reads `transactions`, never writes it).
-    expect(report.migrated).toHaveLength(15);
+    // investment family between accounts and transactions; issue #28
+    // splices `category_groups` between currencies and categories —
+    // groups are the parents of the category tree); Task 010 appends
+    // the `recurrences` backfill as the last family (outside the FK
+    // order — it only reads `transactions`, never writes it).
+    expect(report.migrated).toHaveLength(16);
     expect(report.migrated[0].table).toBe('currencies');
-    expect(report.migrated[3].table).toBe('sic_codes');
-    expect(report.migrated[5].table).toBe('securities');
-    expect(report.migrated[13].table).toBe('budget_items');
-    expect(report.migrated[14].table).toBe('recurrences');
+    expect(report.migrated[1].table).toBe('category_groups');
+    expect(report.migrated[4].table).toBe('sic_codes');
+    expect(report.migrated[6].table).toBe('securities');
+    expect(report.migrated[14].table).toBe('budget_items');
+    expect(report.migrated[15].table).toBe('recurrences');
     for (const m of report.migrated) {
       expect(typeof m.table).toBe('string');
       expect(m.rows).toBeGreaterThan(0);
@@ -1324,6 +1329,105 @@ test.describe('Categories & payees (Task 008)', () => {
     await expect(
       page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
     ).toBeHidden({ timeout: 8000 });
+  });
+});
+
+test.describe('Category groups (issue #28)', () => {
+  test('creates a group, assigns it at creation, filters by it and deletes it', async ({
+    page,
+  }) => {
+    await page.goto('/categories');
+    await expect(page.getByTestId('group-section')).toBeVisible();
+    const groupTable = page.getByTestId('group-table');
+    await expect(groupTable).toBeVisible();
+
+    const suffix = Date.now();
+    const groupName = `E2E Gruppo ${suffix}`;
+
+    // Create the group through its dialog (the volume keeps every
+    // run's rows: the unique name + .last() keep this run's apart).
+    await page.getByTestId('group-new').click();
+    await expect(page.getByTestId('group-dialog-title')).toBeVisible();
+    await page.getByTestId('dialog-name').fill(groupName);
+    await page.getByTestId('dialog-save').click();
+    await expect(page.getByTestId('group-dialog-title')).toBeHidden();
+    const groupRow = groupTable
+      .getByTestId('group-row')
+      .filter({ hasText: groupName })
+      .last();
+    await expect(groupRow).toBeVisible();
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+
+    // A category created with the group picked in its dialog: the
+    // Raggruppamento column shows the assignment.
+    const categoryName = `E2E Categoria Gruppo ${suffix}`;
+    await page.getByTestId('categories-new').click();
+    await expect(page.getByTestId('category-dialog-title')).toBeVisible();
+    await page.getByTestId('dialog-name').fill(categoryName);
+    await page.getByTestId('dialog-group').click();
+    await page.locator('mat-option', { hasText: groupName }).first().click();
+    await page.getByTestId('dialog-save').click();
+    await expect(page.getByTestId('category-dialog-title')).toBeHidden();
+    const categoryRow = page
+      .getByTestId('category-row')
+      .filter({ hasText: categoryName })
+      .last();
+    await expect(categoryRow).toBeVisible();
+    await expect(categoryRow.getByTestId('category-group')).toHaveText(groupName);
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+
+    // An unassigned category renders the dash, never a guessed group.
+    const otherName = `E2E Categoria Senza ${suffix}`;
+    await page.getByTestId('categories-new').click();
+    await page.getByTestId('dialog-name').fill(otherName);
+    await page.getByTestId('dialog-save').click();
+    await expect(page.getByTestId('category-dialog-title')).toBeHidden();
+    const otherRow = page
+      .getByTestId('category-row')
+      .filter({ hasText: otherName })
+      .last();
+    await expect(otherRow.getByTestId('category-group')).toHaveText('—');
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+
+    // The toolbar filter narrows the tree to the group's members.
+    // The panel's open state is asserted both ways: an immediate
+    // re-click of the trigger can toggle a mid-exit panel shut (the
+    // exit animation of the first selection had not completed when
+    // the restore step fired), so the exit is waited out first.
+    const allOption = page
+      .locator('mat-option')
+      .filter({ hasText: /Tutti i raggruppamenti|All groups/ })
+      .first();
+    const groupOption = page
+      .locator('mat-option')
+      .filter({ hasText: groupName })
+      .first();
+    await page.getByTestId('group-filter').click();
+    await expect(groupOption).toBeVisible();
+    await groupOption.click();
+    await expect(categoryRow).toBeVisible();
+    await expect(otherRow).toHaveCount(0);
+    // Restore «all groups» so the delete step sees the whole tree.
+    await expect(allOption).toBeHidden();
+    await page.getByTestId('group-filter').click();
+    await expect(allOption).toBeVisible();
+    await allOption.click();
+    await expect(otherRow).toBeVisible();
+
+    // Deleting the group unassigns its categories (the row survives).
+    await groupRow.getByTestId('group-delete').click();
+    const confirm = page.getByTestId('confirm-dialog');
+    await expect(confirm).toBeVisible();
+    await expect(confirm).toContainText(groupName);
+    await confirm.getByTestId('confirm-accept').click();
+    await expect(groupRow).toHaveCount(0);
+    await expect(categoryRow.getByTestId('category-group')).toHaveText('—');
   });
 });
 

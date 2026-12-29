@@ -24,6 +24,16 @@
       </mat-select>
     </mat-form-field>
 
+    <mat-form-field>
+      <mat-label>{{ settings.t('categories.dialog.group') }}</mat-label>
+      <mat-select [formControl]="groupId" data-testid="dialog-group">
+        <mat-option [value]="null">{{ settings.t('categories.dialog.groupNone') }}</mat-option>
+        @for (group of data.groups; track group.id) {
+          <mat-option [value]="group.id">{{ group.name }}</mat-option>
+        }
+      </mat-select>
+    </mat-form-field>
+
     <mat-checkbox [formControl]="tax" data-testid="dialog-tax">
       {{ settings.t('categories.dialog.tax') }}
     </mat-checkbox>

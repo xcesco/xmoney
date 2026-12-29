@@ -16,12 +16,18 @@ import { MatCheckbox } from '@angular/material/checkbox';
 import { MatError, MatFormField, MatLabel } from '@angular/material/form-field';
 import { MatInput } from '@angular/material/input';
 import { MatProgressSpinner } from '@angular/material/progress-spinner';
+import { MatOption, MatSelect } from '@angular/material/select';
 import { MatTooltip } from '@angular/material/tooltip';
 import { forkJoin } from 'rxjs';
 
 import { ApiService } from '../../core/api.service';
 import { TranslationKey } from '../../core/i18n';
-import { OwnedCategory, OwnedPayee, SicMapping } from '../../core/models';
+import {
+  OwnedCategory,
+  OwnedGroup,
+  OwnedPayee,
+  SicMapping,
+} from '../../core/models';
 import { SettingsService } from '../../core/settings.service';
 import { UiPreferencesService } from '../../core/ui-preferences.service';
 import { ConfirmService } from '../../ui/confirm.service';
@@ -34,10 +40,18 @@ import {
   CategoryDialogResult,
 } from './category-dialog.component';
 import {
+  GroupDialogComponent,
+  GroupDialogData,
+  GroupDialogResult,
+} from './group-dialog.component';
+import {
   PayeeDialogComponent,
   PayeeDialogData,
   PayeeDialogResult,
 } from './payee-dialog.component';
+
+/** The group filter: every group, the unassigned bucket, or one group. */
+export type GroupFilter = 'all' | 'none' | number;
 
 /** A node of the category tree (pure view model — tested directly). */
 export interface CategoryNode {
@@ -137,7 +151,9 @@ export function expandableIds(nodes: readonly CategoryNode[]): number[] {
     MatIconButton,
     MatInput,
     MatLabel,
+    MatOption,
     MatProgressSpinner,
+    MatSelect,
     MatTooltip,
     XMoneyIconComponent,
   ],
@@ -155,11 +171,19 @@ export class CategoriesComponent {
   private readonly destroyRef = inject(DestroyRef);
 
   protected readonly categories = signal<OwnedCategory[]>([]);
+  protected readonly groups = signal<OwnedGroup[]>([]);
   protected readonly payees = signal<OwnedPayee[]>([]);
   protected readonly sicMappings = signal<SicMapping[]>([]);
   protected readonly loading = signal(true);
   protected readonly errorMessage = signal<string | null>(null);
   protected readonly search = signal('');
+
+  /**
+   * The group filter (issue #28): `'all'` (default), `'none'` (the
+   * unassigned bucket) or a group id. Ephemeral — a view preference,
+   * not a persisted one.
+   */
+  protected readonly groupFilter = signal<GroupFilter>('all');
 
   /** Ids of the expanded parent nodes (ephemeral — not persisted). */
   protected readonly expanded = signal<ReadonlySet<number>>(new Set());
@@ -170,8 +194,21 @@ export class CategoriesComponent {
     false,
   );
 
-  /** The tree, rebuilt whenever the category list changes. */
-  protected readonly tree = computed(() => buildCategoryTree(this.categories()));
+  /**
+   * The categories surviving the group filter. A category whose parent
+   * is filtered out still keeps its tree context: `buildCategoryTree`'s
+   * orphan rule promotes it to a root.
+   */
+  protected readonly filteredCategories = computed(() => {
+    const filter = this.groupFilter();
+    if (filter === 'all') return this.categories();
+    return this.categories().filter((category) =>
+      filter === 'none' ? category.group_id === null : category.group_id === filter,
+    );
+  });
+
+  /** The tree, rebuilt whenever the category list or filter changes. */
+  protected readonly tree = computed(() => buildCategoryTree(this.filteredCategories()));
 
   /** Rows of the tree when no filter is active. */
   protected readonly treeRows = computed(() =>
@@ -181,12 +218,13 @@ export class CategoriesComponent {
   /** Flat search results: every category whose name matches. */
   protected readonly searchRows = computed<CategoryRow[]>(() => {
     const needle = this.search().trim().toLowerCase();
-    return this.categories()
+    const visible = this.filteredCategories();
+    return visible
       .filter((category) => category.name.toLowerCase().includes(needle))
       .map((category) => ({
         category,
         depth: 0,
-        childCount: this.categories().filter((c) => c.parent_id === category.id).length,
+        childCount: visible.filter((c) => c.parent_id === category.id).length,
       }));
   });
 
@@ -214,13 +252,15 @@ export class CategoriesComponent {
     this.errorMessage.set(null);
     forkJoin({
       categories: this.api.ownedCategories(),
+      groups: this.api.ownedGroups(),
       payees: this.api.ownedPayees(),
       sicMappings: this.api.ownedSicMappings(),
     })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: ({ categories, payees, sicMappings }) => {
+        next: ({ categories, groups, payees, sicMappings }) => {
           this.categories.set(categories);
+          this.groups.set(groups);
           this.payees.set(payees);
           this.sicMappings.set(sicMappings);
           this.loading.set(false);
@@ -252,9 +292,78 @@ export class CategoriesComponent {
     this.expanded.set(new Set());
   }
 
+  /** The group name shown in the Raggruppamento column (`—` = none). */
+  protected groupLabelFor(category: OwnedCategory): string {
+    const group = this.groups().find((g) => g.id === category.group_id);
+    return group?.name ?? '—';
+  }
+
+  /** Opens the group create/edit dialog (issue #28). */
+  protected openGroupDialog(group: OwnedGroup | null): void {
+    const data: GroupDialogData = { group };
+    const ref = this.dialog.open(GroupDialogComponent, {
+      width: 'min(420px, 92vw)',
+      data,
+    });
+    ref
+      .afterClosed()
+      .subscribe((result: GroupDialogResult | undefined) => {
+        if (!result) return;
+        const doneKey: TranslationKey = group
+          ? 'categories.groups.updated'
+          : 'categories.groups.created';
+        const request = group
+          ? this.api.updateOwnedGroup(group.id, result.input)
+          : this.api.createOwnedGroup(result.input);
+        request.subscribe({
+          next: () => {
+            this.notify(this.settings.t(doneKey));
+            this.load();
+          },
+          error: (err: unknown) =>
+            this.notify(
+              err instanceof HttpErrorResponse && err.status === 409
+                ? this.settings.t('categories.groups.inUse')
+                : this.settings.t('categories.groups.actionFailed'),
+            ),
+        });
+      });
+  }
+
+  /**
+   * Deletes a group (D11 confirmation). The backend unassigns its
+   * categories — the confirmation message says so.
+   */
+  protected deleteGroup(group: OwnedGroup): void {
+    this.confirmService
+      .confirm({
+        title: this.settings.t('categories.groups.deleteConfirm.title'),
+        message: this.settings.t('categories.groups.deleteConfirm.message', {
+          name: group.name,
+        }),
+        icon: 'delete',
+        tone: 'warning',
+        confirmLabel: this.settings.t('categories.groups.delete'),
+      })
+      .subscribe((confirmed) => {
+        if (!confirmed) return;
+        this.api.deleteOwnedGroup(group.id).subscribe({
+          next: () => {
+            this.notify(this.settings.t('categories.groups.deleted'));
+            this.load();
+          },
+          error: () => this.notify(this.settings.t('categories.groups.actionFailed')),
+        });
+      });
+  }
+
   /** Opens the create/edit dialog; the result drives create-or-update. */
   protected openCategoryDialog(category: OwnedCategory | null): void {
-    const data: CategoryDialogData = { category, categories: this.categories() };
+    const data: CategoryDialogData = {
+      category,
+      categories: this.categories(),
+      groups: this.groups(),
+    };
     const ref = this.dialog.open(CategoryDialogComponent, {
       width: 'min(480px, 92vw)',
       data,

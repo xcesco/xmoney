@@ -113,8 +113,8 @@ accounts_json="$(curl -fsS "${BASE}/api/v1/domain/accounts")"
 check "domain accounts carry computed balances" \
   sh -c "echo '$accounts_json' | grep -q '\"balance\":'"
 owned_json="$(curl -fsS "${BASE}/api/v1/owned/info")"
-check "owned database migrated to schema version 12 (securities write)" \
-  sh -c "echo '$owned_json' | grep -q '\"schema_version\":12'"
+check "owned database migrated to schema version 13 (category groups)" \
+  sh -c "echo '$owned_json' | grep -q '\"schema_version\":13'"
 check "owned database records the 0002_accounts_write migration" \
   sh -c "echo '$owned_json' | grep -q '\"name\":\"0002_accounts_write\"'"
 check "owned database records the 0003_transaction_status migration" \
@@ -137,6 +137,8 @@ check "owned database records the 0011_market_data migration" \
   sh -c "echo '$owned_json' | grep -q '\"name\":\"0011_market_data\"'"
 check "owned database records the 0012_securities_write migration" \
   sh -c "echo '$owned_json' | grep -q '\"name\":\"0012_securities_write\"'"
+check "owned database records the 0013_category_groups migration" \
+  sh -c "echo '$owned_json' | grep -q '\"name\":\"0013_category_groups\"'"
 # Market data (issue #7): the listings and the freshness report answer
 # without a provider round-trip — the offline reading the dashboard
 # relies on (`configured` reflects the wired provider).
@@ -330,8 +332,8 @@ check "GET /api/v1/owned/imports answers a list" \
 preview_json="$(curl -fsS -X POST -F "file=@tests/fixtures/money_test.mny" "${BASE}/api/v1/owned/import")"
 check "POST /api/v1/owned/import previews the plain fixture" \
   env DATA="$preview_json" sh -c 'printf "%s" "$DATA" | grep -q "\"job_id\":\"job-"'
-check "the preview reports the fixture's 18 tables" \
-  env DATA="$preview_json" sh -c 'printf "%s" "$DATA" | grep -q "\"table_count\":18"'
+check "the preview reports the fixture's 19 tables" \
+  env DATA="$preview_json" sh -c 'printf "%s" "$DATA" | grep -q "\"table_count\":19"'
 check "the preview reports the fixture's EUR balance" \
   env DATA="$preview_json" sh -c 'printf "%s" "$DATA" | grep -q -- "-95434.75"'
 job_id="$(env DATA="$preview_json" sh -c 'printf "%s" "$DATA" | grep -o "job-[0-9a-f]*-[0-9]*" | head -1')"
@@ -366,6 +368,43 @@ sec_json="$(curl -s -X POST -H 'Content-Type: application/json' \
   -d "{\"name\":\"$sec_name\"}" "${BASE}/api/v1/owned/securities")"
 check "the duplicate security name 409s with in_use" \
   env DATA="$sec_json" sh -c 'printf "%s" "$DATA" | grep -q "\"code\":\"in_use\""'
+
+# Issue #28: the category-groups vocabulary — the ETL-migrated groups
+# carry the assignment counts; a user group is created (201, no source
+# id), the duplicate name is rejected (409 in_use), a category accepts
+# the group on create and the delete unassigns it. The names are
+# unique per run: the volumes accumulate rows.
+echo "== category groups (issue #28) =="
+groups_json="$(curl -fsS "${BASE}/api/v1/owned/groups")"
+check "owned groups carry the category counts" \
+  env DATA="$groups_json" sh -c 'printf "%s" "$DATA" | grep -q "\"category_count\":"'
+check "owned groups carry the transaction counts" \
+  env DATA="$groups_json" sh -c 'printf "%s" "$DATA" | grep -q "\"transaction_count\":"'
+smoke_ts="$(date +%s)"
+grp_json="$(curl -fsS -X POST -H 'Content-Type: application/json' \
+  -d "{\"name\":\"Smoke Gruppo $smoke_ts\"}" \
+  "${BASE}/api/v1/owned/groups")"
+check "POST /owned/groups creates a user group" \
+  env DATA="$grp_json" sh -c 'printf "%s" "$DATA" | grep -q "\"source_id\":null"'
+grp_id="$(printf '%s' "$grp_json" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)"
+code="$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+  -H 'Content-Type: application/json' \
+  -d "{\"name\":\"SMOKE GRUPPO $smoke_ts\"}" \
+  "${BASE}/api/v1/owned/groups")"
+check "the duplicate group name 409s with in_use" test "$code" = "409"
+cat_json="$(curl -fsS -X POST -H 'Content-Type: application/json' \
+  -d "{\"name\":\"Smoke Categoria $smoke_ts\",\"parent_id\":null,\"tax\":false,\"group_id\":$grp_id}" \
+  "${BASE}/api/v1/owned/categories")"
+check "a category accepts the group on create" \
+  env DATA="$cat_json" GID="$grp_id" sh -c \
+  'printf "%s" "$DATA" | grep -q "\"group_id\":$GID,\"transaction_count\":"'
+code="$(curl -s -o /dev/null -w '%{http_code}' -X DELETE \
+  "${BASE}/api/v1/owned/groups/${grp_id}")"
+check "DELETE /owned/groups answers 204" test "$code" = "204"
+categories_json="$(curl -fsS "${BASE}/api/v1/owned/categories")"
+check "deleting the group unassigns its categories" \
+  env DATA="$categories_json" NAME="Smoke Categoria $smoke_ts" sh -c \
+  'printf "%s" "$DATA" | grep -o "\"name\":\"$NAME\"[^}]*\"group_id\":null," | grep -q .'
 
 echo "== checksum after =="
 sha_after="$(sha256sum "$DB" | cut -d' ' -f1)"

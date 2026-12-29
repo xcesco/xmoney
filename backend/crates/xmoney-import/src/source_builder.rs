@@ -8,9 +8,10 @@
 //! developer-only original.
 //!
 //! The golden contract: `tests/fixtures/money_test_export/` (committed)
-//! builds 18 tables / 51 rows with **no issues**, and the pinned rows
+//! builds 19 tables / 56 rows with **no issues**, and the pinned rows
 //! (the ITL transaction, the NULL-date row, the control-character
-//! budget name, the SQL-injection column, the BLOB) come out verbatim.
+//! budget name, the SQL-injection column, the BLOB, the category
+//! groups) come out verbatim.
 //! The real `tools/build/` export (gitignored, 60 tables / 19,954 rows)
 //! builds clean too — gated on the files being present.
 
@@ -495,13 +496,39 @@ mod tests {
         let root = repo_root().join("tests/fixtures/money_test_export");
         let db = temp_db("golden");
         let report = build(&root, &db).expect("build");
-        assert_eq!(report.tables, 18);
-        assert_eq!(report.rows, 51);
+        assert_eq!(report.tables, 19);
+        assert_eq!(report.rows, 56);
         assert_eq!(report.issues, Vec::<String>::new(), "{:?}", report.issues);
 
         let conn = Connection::open(&db).expect("open");
         assert_eq!(count(&conn, "TRN"), 7);
         assert_eq!(count(&conn, "ACCT"), 4);
+
+        // Issue #28: the category-group table and the CAT.hct column
+        // flow through the converter verbatim (NULL stays NULL — the
+        // "never infer" case).
+        assert_eq!(count(&conn, "CT"), 2);
+        assert_eq!(count(&conn, "CAT"), 6);
+        let groups: Vec<(i64, String)> = {
+            let mut stmt = conn
+                .prepare("SELECT hct, szFull FROM CT ORDER BY hct")
+                .expect("prepare");
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .expect("query")
+                .map(|r| r.expect("row"))
+                .collect()
+        };
+        assert_eq!(groups, vec![(1, "Spese".to_string()), (2, "Redditi".to_string())]);
+        let hcts: Vec<Option<i64>> = {
+            let mut stmt = conn
+                .prepare("SELECT hct FROM CAT ORDER BY hcat")
+                .expect("prepare");
+            stmt.query_map([], |r| r.get::<_, Option<i64>>(0))
+                .expect("query")
+                .map(|r| r.expect("row"))
+                .collect()
+        };
+        assert_eq!(hcts, vec![Some(1), Some(1), Some(2), Some(1), Some(1), None]);
 
         // The ITL transaction: verbatim amounts, memo and date.
         let (amt, memo, amt_user, dt): (f64, String, f64, String) = conn

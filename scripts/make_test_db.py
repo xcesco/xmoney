@@ -54,7 +54,20 @@ CREATE TABLE CAT (
     szFull      TEXT,
     hcatParent  INTEGER,
     nLevel      INTEGER,
-    fTax        INTEGER
+    fTax        INTEGER,
+    -- Issue #28 column (present in the real export): the category-group
+    -- handle (`CT.hct`); NULL = unassigned. The real export's CAT.hct is
+    -- constant 0 over all 346 rows (a single degenerate «Categoria»
+    -- group); the fixture exercises the interesting shapes instead.
+    hct         INTEGER
+);
+
+-- Category groups (issue #28): the reduced mirror of the real export's
+-- CT (hct/szFull/fldTrn/szFullAlt/ctid/dtSerial — the extra columns are
+-- constant/unused there). The ETL imports it into `category_groups`.
+CREATE TABLE CT (
+    hct    INTEGER PRIMARY KEY,
+    szFull TEXT
 );
 
 CREATE TABLE PAY (
@@ -253,9 +266,26 @@ INSERT INTO ACCT VALUES (2, 'Test risparmi', 'TEST RISPARMI', 43, 0, NULL, NULL,
 INSERT INTO ACCT VALUES (3, 'Test lire', 'TEST LIRE', 24, 1, '1999-01-01', -90000.0, '2002-12-31', -97000.0, 5, 11);
 INSERT INTO ACCT VALUES (4, 'Test altro', 'TEST ALTRO', 999, 0, NULL, NULL, NULL, NULL, 63, 99);
 
-INSERT INTO CAT VALUES (10, 'Alimentari', NULL, 0, 0);
-INSERT INTO CAT VALUES (11, 'Supermercato', 10, 1, 0);
-INSERT INTO CAT VALUES (12, 'Stipendio', NULL, 0, 1);
+-- Issue #28 group shapes (the acceptance's three test cases):
+--   * the Alimentari subtree AND the unrelated Tempo libero subtree
+--     share one group («Spese», hct 1);
+--   * siblings in different groups: Ristoranti (hct 1) vs Viaggi
+--     (hct NULL) — both children of Tempo libero;
+--   * no double counting when a parent also has transactions:
+--     Alimentari (10) and its child Supermercato (11) are both in
+--     «Spese» and both carry transactions (TRN 1000/1004 on 10,
+--     1003 on 11) — the group's transaction_count must be exactly 3
+--     (direct members only, no subtree roll-up).
+-- «Redditi» (hct 2) holds only Stipendio (TRN 1001/1005 → 2).
+INSERT INTO CAT VALUES (10, 'Alimentari', NULL, 0, 0, 1);
+INSERT INTO CAT VALUES (11, 'Supermercato', 10, 1, 0, 1);
+INSERT INTO CAT VALUES (12, 'Stipendio', NULL, 0, 1, 2);
+INSERT INTO CAT VALUES (13, 'Tempo libero', NULL, 0, 0, 1);
+INSERT INTO CAT VALUES (14, 'Ristoranti', 13, 1, 0, 1);
+INSERT INTO CAT VALUES (15, 'Viaggi', 13, 1, 0, NULL);
+
+INSERT INTO CT VALUES (1, 'Spese');
+INSERT INTO CT VALUES (2, 'Redditi');
 
 INSERT INTO PAY VALUES (100, 'Supermercati Test', 0);
 INSERT INTO PAY VALUES (101, 'Datore Test', 1);

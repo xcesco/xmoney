@@ -47,6 +47,7 @@ import {
   Currency,
   CurrencyInput,
   DatabaseInfo,
+  GroupInput,
   HealthResponse,
   HoldingLot,
   HoldingsReport,
@@ -62,6 +63,7 @@ import {
   OwnedBudgetItem,
   OwnedCategory,
   OwnedCurrency,
+  OwnedGroup,
   OwnedInvestmentTransaction,
   OwnedOccurrence,
   OwnedPayee,
@@ -345,6 +347,22 @@ export class TauriApiService extends ApiService {
 
   override deleteOwnedCategory(id: number): Observable<void> {
     return this.call<void>('delete_owned_category', { id });
+  }
+
+  override ownedGroups(): Observable<OwnedGroup[]> {
+    return this.call<OwnedGroup[]>('owned_groups');
+  }
+
+  override createOwnedGroup(input: GroupInput): Observable<OwnedGroup> {
+    return this.call<OwnedGroup>('create_owned_group', { input });
+  }
+
+  override updateOwnedGroup(id: number, input: GroupInput): Observable<OwnedGroup> {
+    return this.call<OwnedGroup>('update_owned_group', { id, input });
+  }
+
+  override deleteOwnedGroup(id: number): Observable<void> {
+    return this.call<void>('delete_owned_group', { id });
   }
 
   override ownedPayees(): Observable<OwnedPayee[]> {

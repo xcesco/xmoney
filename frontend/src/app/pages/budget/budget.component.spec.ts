@@ -48,7 +48,7 @@ function budget(overrides: Partial<OwnedBudget> & Pick<OwnedBudget, 'id'>): Owne
 }
 
 function category(overrides: Partial<OwnedCategory> & Pick<OwnedCategory, 'id' | 'name'>): OwnedCategory {
-  return { source_id: null, parent_id: null, level: 0, tax: false, transaction_count: 0, ...overrides };
+  return { source_id: null, parent_id: null, level: 0, tax: false, group_id: null, transaction_count: 0, ...overrides };
 }
 
 /** Mirrors the ETL-seeded fixture of the api tests: budget 1 = 'Budget

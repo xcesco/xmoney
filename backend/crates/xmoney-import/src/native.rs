@@ -939,18 +939,18 @@ mod tests {
     #[test]
     fn the_native_reader_inspects_the_plain_fixture() {
         let db = JetDb::open(&fixture("money_test.mny"), None).expect("open");
-        assert_eq!(db.bytes(), 475_136);
+        assert_eq!(db.bytes(), 495_616);
         assert_eq!(db.source_name(), "money_test.mny");
         assert!(!db.password_needed());
         let facts = db.inspect().expect("inspect");
         assert!(facts.ok);
-        assert_eq!(facts.bytes, 475_136);
+        assert_eq!(facts.bytes, 495_616);
         assert_eq!(facts.format, "V2000");
         assert_eq!(facts.format_family, "JET4");
         assert_eq!(facts.product.as_deref(), Some("Standard Jet DB"));
         assert!(!facts.password_needed);
-        assert_eq!(facts.table_count, 18);
-        assert_eq!(facts.row_count, 51);
+        assert_eq!(facts.table_count, 19);
+        assert_eq!(facts.row_count, 56);
         assert!(facts.warnings.is_empty(), "{:?}", facts.warnings);
         // Byte order (Collections.sort), first/last pinned by the
         // golden export directory.
@@ -963,7 +963,7 @@ mod tests {
             Some("TRN_XFER")
         );
         assert!(facts.tables.iter().all(|t| t.rows >= 0));
-        assert!(facts.tables.iter().map(|t| t.rows).sum::<i64>() == 51);
+        assert!(facts.tables.iter().map(|t| t.rows).sum::<i64>() == 56);
         // The fixture carries no system/hidden user tables.
         assert!(facts.tables.iter().all(|t| !t.system && !t.hidden));
     }
@@ -985,8 +985,8 @@ mod tests {
         let db = JetDb::open(&pw, Some("MONEY-TEST")).expect("case-insensitive open");
         assert!(db.password_needed());
         let facts = db.inspect().expect("inspect");
-        assert_eq!(facts.table_count, 18);
-        assert_eq!(facts.row_count, 51);
+        assert_eq!(facts.table_count, 19);
+        assert_eq!(facts.row_count, 56);
         assert!(facts.warnings.is_empty(), "{:?}", facts.warnings);
     }
 
@@ -997,22 +997,22 @@ mod tests {
         let facts = db.export(&out).expect("export");
         assert!(facts.ok);
         assert_eq!(facts.source, "money_test.mny");
-        assert_eq!(facts.bytes, 475_136);
-        assert_eq!(facts.tables.len(), 18);
-        assert_eq!(facts.rows, 51);
+        assert_eq!(facts.bytes, 495_616);
+        assert_eq!(facts.tables.len(), 19);
+        assert_eq!(facts.rows, 56);
         assert!(facts.warnings.is_empty(), "{:?}", facts.warnings);
         // Per-table metadata parity: reported == exported (the
-        // golden's rowCount == exported on all 18) and no skipped
+        // golden's rowCount == exported on all 19) and no skipped
         // rows anywhere.
         for t in &facts.tables {
             let tbl = db.table(&t.name).expect("table");
             assert_eq!(tbl.reported_rows, t.rows, "{}", t.name);
             assert_eq!(tbl.skipped_rows, 0, "{}", t.name);
         }
-        // All 19 golden files, byte-for-byte.
+        // All 20 golden files, byte-for-byte.
         let golden = golden_dir();
         let names = dir_names(&golden);
-        assert_eq!(names.len(), 19, "the golden directory must hold 19 files");
+        assert_eq!(names.len(), 20, "the golden directory must hold 20 files");
         for name in &names {
             let want =
                 fs::read(golden.join(name)).unwrap_or_else(|e| panic!("golden {name}: {e}"));
@@ -1031,11 +1031,11 @@ mod tests {
             JetDb::open(&fixture("money_test_pw.mny"), Some("money-test")).expect("open");
         let facts = db.export(&out).expect("export");
         assert_eq!(facts.source, "money_test_pw.mny");
-        assert_eq!(facts.bytes, 475_136);
-        assert_eq!(facts.tables.len(), 18);
-        assert_eq!(facts.rows, 51);
+        assert_eq!(facts.bytes, 495_616);
+        assert_eq!(facts.tables.len(), 19);
+        assert_eq!(facts.rows, 56);
         assert!(facts.warnings.is_empty(), "{:?}", facts.warnings);
-        // The data contract: the 18 JSONL files are byte-identical
+        // The data contract: the 19 JSONL files are byte-identical
         // to the golden (same dataset, protected header).
         let golden = golden_dir();
         for name in dir_names(&golden) {
@@ -1052,7 +1052,7 @@ mod tests {
             schema.contains("\"source\": \"money_test_pw.mny\""),
             "{schema}"
         );
-        assert!(schema.contains("\"bytes\": 475136"), "{schema}");
+        assert!(schema.contains("\"bytes\": 495616"), "{schema}");
     }
 
     #[test]

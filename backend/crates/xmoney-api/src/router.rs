@@ -100,6 +100,11 @@ pub fn build_router(state: AppState) -> Router {
             patch(handlers::owned_category_update),
         )
         .route("/owned/categories/{id}", delete(handlers::owned_category_remove))
+        // Category groups (issue #28): management + assignment.
+        .route("/owned/groups", get(handlers::owned_groups))
+        .route("/owned/groups", post(handlers::owned_group_create))
+        .route("/owned/groups/{id}", patch(handlers::owned_group_update))
+        .route("/owned/groups/{id}", delete(handlers::owned_group_remove))
         .route("/owned/payees", get(handlers::owned_payees))
         .route("/owned/payees", post(handlers::owned_payee_create))
         .route("/owned/payees/{id}", patch(handlers::owned_payee_update))

@@ -1534,7 +1534,8 @@ stay deferred).
   returns (never claim an unrun test passed). Plain `rust:1-bookworm`
   runs skip; the JRE-augmented run
   (`apt-get update -qq; apt-get install -y -qq openjdk-17-jre-headless`)
-  executes them. Both must stay green (workspace = 246 tests). The
+  executes them. Both must stay green (workspace = 246 tests, 250
+  from issue #28 on). The
   api import suite no longer gates at all: since the 2e swap it runs
   the native path in a plain container.
 - **The traversal-order deviation (papa gate)**: Jackcess emits a
@@ -1573,3 +1574,83 @@ stay deferred).
   lockfile rule (re-run the check once so the lock normalises before
   committing) is what caught it. The Windows CI had worked because
   cargo updates the lock at build time and never commits it.
+
+## Backend/frontend pitfalls (issue #28 — category groups, ADR-034)
+
+- **CT is a degenerate source**: the real export carries exactly
+  **1 row** (`hct = 0`, «Categoria») and `CAT.hct` is **constant 0**
+  over all 346 categories — the ETL imports that as a single owned
+  group (source_id 0, zero counts). The fixture's CT (Spese/
+  Redditi) proves the mapping; `tests/fixtures/money_test_export/
+  CT.jsonl` is the ungated native-reader contract.
+- **The schema-version probe sites are five**: 0012 → 0013 bumps
+  `owned.rs` tests, `api.rs` `owned_info_endpoint` (+
+  `migrations[12]["name"]`), `smoke.sh`, `tests/e2e/app.spec.ts`
+  **and the desktop `setup.rs` bootstrap test** (the #38 fifth-site
+  lesson — the backend workspace never compiles Tauri).
+- **Seed-once assignment**: `upsert_category_groups` runs before
+  the categories upsert, guarded on `sqlite_master` for CT (a
+  source without CT → `Ok(0)`, table stays empty). Names re-sync
+  wholesale (family policy) but the categories upsert's ON CONFLICT
+  list **never touches `group_id`** (the ADR-018 `status` family) —
+  a user's regrouping/clearing survives re-runs. A NULL `hct`
+  resolves to a NULL group through the subquery (the «never infer»
+  rule: no name/parent/SIC/tax fallback).
+- **`delete_group` unassigns then deletes** — a group is a
+  vocabulary entry, not a referenced spine: no in-use 409 (contrast
+  categories' delete-in-use). Duplicate name → 409 `in_use` (the
+  #37 pattern); an unknown group on `CategoryInput` →
+  `require_category_group` → 400 (the `require_ref` precedent).
+- **`GROUPS_SELECT` counts direct members only** — no subtree
+  roll-up; the grouped-totals question belongs to #19/#22, which
+  consume `categories.group_id` + `OwnedGroup`.
+- **`CategoryInput`'s JSON requires `name`/`parent_id`/`tax`**
+  (only `group_id` has `#[serde(default)]`) — a smoke probe body
+  missing `parent_id`/`tax` gets the axum Json rejection 422 and
+  `set -e` aborts the script mid-section.
+- **The smoke probe-tail canonical form**: a grep inside
+  `sh -c '…'` ends `\"key":` + a **bare** `"` + `'` (od -c a
+  working line to compare) — ending it `\":\"'` (an escaped quote
+  before the closing single-quote) leaves the inner double-quoted
+  string unterminated and `check()` swallows the sh syntax error
+  into a FAIL. Three probes failed twice on this.
+- **The vitest fixture must pin the orphan-promotion rule**: a
+  group filter that hides an unassigned **child** of an assigned
+  parent must still render the tree — `buildCategoryTree`'s
+  defensive orphan→root rule promotes it. The categories fixture
+  carries Supermercato (id 2) with `group_id: null` under
+  Alimentari (group 1) precisely for that test; the 'none'-bucket
+  test fails on a fixture whose child shares its parent's group.
+- **`OwnedCategory.group_id` is a required field in `models.ts`** —
+  every hand-built fixture (transactions/dialog/schedule/budget
+  specs, 8 sites) must carry it (TS2322); `CategoryInput.group_id`
+  is optional (serde default). Angular 21's `expectOne` takes
+  **no options argument** — method matching goes through a
+  predicate (`(req) => req.url === … && req.method === 'POST'`).
+  happy-dom keeps closed overlay panels attached (the D11 family):
+  one select-open per test, or scope option queries to the newest
+  panel.
+- **The ETL `migrated` list grew 15 → 16**: `category_groups` is
+  spliced between `currencies` and `categories` (FK order — groups
+  are the parents of the tree), so every index after 0 shifts +1
+  (`sic_codes` 3→4, `securities` 5→6, `budget_items` 13→14,
+  `recurrences` 14→15). The e2e ETL test pins the count and the
+  indices.
+- **A mat-select re-click can toggle a mid-exit panel shut**: after
+  selecting an option, an immediate second trigger click (the
+  group filter's «restore all» step) landed while the first panel's
+  exit animation was still running — the click closed it instead of
+  reopening (the option locator then waited out the 30 s test
+  timeout). Wait the exit out (`expect(option).toBeHidden()`) and
+  assert the reopen (`toBeVisible()`) before clicking — the focused
+  rerun dropped the test from 30.9 s (timeout) to 17.2 s.
+- Desktop commands **87 → 91** (`owned_groups`,
+  `create_owned_group`, `update_owned_group`, `delete_owned_group`):
+  the `commands.rs`/`lib.rs` doc comments and the `override` count
+  in `tauri-api.service.ts` bump together (the lockstep contract).
+- Baselines after #28: cargo workspace **250** green (4 new tests:
+  `category_group_write_path`, `owned_group_endpoints`,
+  `rerun_policy_for_category_groups`, `etl_without_a_ct_table`),
+  vitest **353** (31 files), e2e **62**, smoke **110**; the initial
+  bundle warns at **714.10 kB** (the +7 kB over 707 is the 27×2 new
+  i18n keys — warning-only, the 1 MB error budget holds).

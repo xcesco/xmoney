@@ -454,6 +454,9 @@ async fn openapi_and_swagger_ui() {
         "/api/v1/owned/accounts/{id}",
         "/api/v1/owned/accounts/{id}/close",
         "/api/v1/owned/accounts/{id}/reopen",
+        // Category groups (issue #28):
+        "/api/v1/owned/groups",
+        "/api/v1/owned/groups/{id}",
         // Reports (Task 009):
         "/api/v1/owned/reports/annual",
     ] {
@@ -470,6 +473,8 @@ async fn openapi_and_swagger_ui() {
         "AccountInput",
         "OwnedAccount",
         "AnnualReport",
+        "GroupInput",
+        "OwnedGroup",
     ] {
         assert!(schemas.contains_key(schema), "missing schema {schema}");
     }
@@ -564,7 +569,7 @@ async fn domain_transfers_endpoint() {
 #[tokio::test]
 async fn domain_master_data_endpoints() {
     let cases: &[(&str, usize)] = &[
-        ("/api/v1/domain/categories", 3),
+        ("/api/v1/domain/categories", 6),
         ("/api/v1/domain/payees", 2),
         ("/api/v1/domain/currencies", 3),
         ("/api/v1/domain/securities", 5),
@@ -616,9 +621,9 @@ async fn domain_master_data_endpoints() {
 async fn owned_info_endpoint() {
     let (status, body) = get(test_app(), "/api/v1/owned/info").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["schema_version"], 12);
+    assert_eq!(body["schema_version"], 13);
     let migrations = body["migrations"].as_array().unwrap();
-    assert_eq!(migrations.len(), 12);
+    assert_eq!(migrations.len(), 13);
     assert_eq!(migrations[0]["name"], "0001_init");
     assert_eq!(migrations[1]["name"], "0002_accounts_write");
     assert_eq!(migrations[2]["name"], "0003_transaction_status");
@@ -631,6 +636,7 @@ async fn owned_info_endpoint() {
     assert_eq!(migrations[9]["name"], "0010_import_lineage");
     assert_eq!(migrations[10]["name"], "0011_market_data");
     assert_eq!(migrations[11]["name"], "0012_securities_write");
+    assert_eq!(migrations[12]["name"], "0013_category_groups");
     assert!(body["migrations"][0]["applied_at"].as_str().is_some());
     let tables = body["tables"].as_array().expect("tables array");
     let transactions = tables
@@ -974,7 +980,18 @@ async fn owned_splits_and_dropdowns() {
         .iter()
         .map(|c| c["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, vec!["Alimentari", "Stipendio", "Supermercato"]);
+    // Issue #28: the fixture's CAT carries six rows across two groups.
+    assert_eq!(
+        names,
+        vec![
+            "Alimentari",
+            "Ristoranti",
+            "Stipendio",
+            "Supermercato",
+            "Tempo libero",
+            "Viaggi"
+        ]
+    );
     let (status, payees) = get(app.clone(), "/api/v1/owned/payees").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(payees.as_array().unwrap().len(), 2);
@@ -1063,7 +1080,7 @@ async fn owned_category_payee_endpoints() {
     let (status, body) = get(app.clone(), "/api/v1/owned/categories").await;
     assert_eq!(status, StatusCode::OK);
     let cats = body.as_array().unwrap().clone();
-    assert_eq!(cats.len(), 3);
+    assert_eq!(cats.len(), 6, "issue #28: the fixture's six categories");
     let alimentari = cats.iter().find(|c| c["name"] == "Alimentari").unwrap();
     assert_eq!(alimentari["source_id"], 10);
     assert_eq!(alimentari["transaction_count"], 2, "TRN 1000 + 1004 reference hcat 10");
@@ -1220,6 +1237,174 @@ async fn owned_category_payee_endpoints() {
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+/// Issue #28 over HTTP: the group read model (counts), the write path
+/// (201/200/204 + 400 + 404 + 409) and the category assignment —
+/// including the partial-body path (`group_id` omitted = unassigned,
+/// the `#[serde(default)]` contract).
+#[tokio::test]
+async fn owned_group_endpoints() {
+    let app = fresh_app("groups");
+    post(app.clone(), "/api/v1/owned/etl").await;
+
+    // Read model: ordered by name, with the assigned-category and
+    // direct-member transaction counts (Spese: Alimentari+Supermercato+
+    // Tempo libero+Ristoranti = 4 categories; TRN 1000/1003/1004 = 3 —
+    // no subtree roll-up).
+    let (status, body) = get(app.clone(), "/api/v1/owned/groups").await;
+    assert_eq!(status, StatusCode::OK);
+    let groups = body.as_array().unwrap().clone();
+    assert_eq!(groups.len(), 2);
+    let names: Vec<&str> = groups.iter().map(|g| g["name"].as_str().unwrap()).collect();
+    assert_eq!(names, vec!["Redditi", "Spese"]);
+    let spese = groups.iter().find(|g| g["name"] == "Spese").unwrap();
+    assert_eq!(spese["source_id"], 1);
+    assert_eq!(spese["category_count"], 4);
+    assert_eq!(spese["transaction_count"], 3, "no subtree roll-up");
+    let redditi = groups.iter().find(|g| g["name"] == "Redditi").unwrap();
+    assert_eq!(redditi["category_count"], 1);
+    assert_eq!(redditi["transaction_count"], 2);
+
+    // The ETL resolved the assignments: Alimentari → Spese, Viaggi
+    // (hct NULL) → none.
+    let (status, body) = get(app.clone(), "/api/v1/owned/categories").await;
+    assert_eq!(status, StatusCode::OK);
+    let cats = body.as_array().unwrap().clone();
+    let group_of = |name: &str| {
+        cats.iter()
+            .find(|c| c["name"] == name)
+            .unwrap()["group_id"]
+            .as_i64()
+    };
+    assert_eq!(group_of("Alimentari"), Some(spese["id"].as_i64().unwrap()));
+    assert_eq!(group_of("Viaggi"), None, "hct NULL → never inferred");
+
+    // Create → 201 (trimmed name, no provenance, zero counts);
+    // duplicate → 409 in_use; rename → 200; clashing rename → 409.
+    let (status, body) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/groups",
+        serde_json::json!({"name": "  Utenze  "}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["name"], "Utenze");
+    assert_eq!(body["source_id"], serde_json::Value::Null);
+    assert_eq!(body["category_count"], 0);
+    let group_id = body["id"].as_i64().unwrap();
+    let (status, body) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/groups",
+        serde_json::json!({"name": "UTENZE"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"]["code"], "in_use");
+    let (status, body) = send_json(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/owned/groups/{group_id}"),
+        serde_json::json!({"name": "Bollette"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["name"], "Bollette");
+    let (status, _) = send_json(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/owned/groups/{group_id}"),
+        serde_json::json!({"name": "spese"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, body) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/groups",
+        serde_json::json!({"name": "   "}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_parameter");
+
+    // Assign a category → the counts follow; an unknown group → 400;
+    // a partial body without `group_id` unassigns (serde default).
+    let alimentari_id = cats
+        .iter()
+        .find(|c| c["name"] == "Alimentari")
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let (status, body) = send_json(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/owned/categories/{alimentari_id}"),
+        serde_json::json!({
+            "name": "Alimentari", "parent_id": null, "tax": false,
+            "group_id": group_id
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["group_id"], group_id);
+    let (status, _) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/categories",
+        serde_json::json!({"name": "Orfane", "parent_id": null, "tax": false, "group_id": 999}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "unknown group → 400");
+    let (status, body) = send_json(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/owned/categories/{alimentari_id}"),
+        serde_json::json!({"name": "Alimentari", "parent_id": null, "tax": false}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["group_id"], serde_json::Value::Null, "serde default");
+
+    // Delete → 204; the assigned category survives unassigned;
+    // unknown group → 404.
+    let (status, _) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/categories",
+        serde_json::json!({"name": "Trasporti", "parent_id": null, "tax": false, "group_id": group_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = send_json(
+        app.clone(),
+        "DELETE",
+        &format!("/api/v1/owned/groups/{group_id}"),
+        serde_json::json!(null),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, body) = get(app.clone(), "/api/v1/owned/categories").await;
+    assert_eq!(status, StatusCode::OK);
+    let cats = body.as_array().unwrap().clone();
+    let trasporti = cats.iter().find(|c| c["name"] == "Trasporti").unwrap();
+    assert_eq!(trasporti["group_id"], serde_json::Value::Null, "unassigned");
+    let (status, _) = send_json(
+        app.clone(),
+        "DELETE",
+        &format!("/api/v1/owned/groups/{group_id}"),
+        serde_json::json!(null),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // Alimentari kept its own assignment through all of this.
+    let (_, body) = get(app.clone(), "/api/v1/owned/categories").await;
+    let cats = body.as_array().unwrap().clone();
+    let alimentari = cats.iter().find(|c| c["name"] == "Alimentari").unwrap();
+    assert_eq!(alimentari["group_id"], serde_json::Value::Null);
+    assert_eq!(alimentari["name"], "Alimentari");
 }
 
 // ---------------------------------------------------------------------------
@@ -3056,8 +3241,8 @@ async fn import_preview_confirm_and_lineage() {
     assert!(job_id.starts_with("job-"), "opaque id shape: {job_id}");
     assert_eq!(body["format"]["family"], "jet4");
     assert_eq!(body["format"]["password_protected"], false);
-    assert_eq!(body["table_count"], 18);
-    assert_eq!(body["row_count"], 51);
+    assert_eq!(body["table_count"], 19);
+    assert_eq!(body["row_count"], 56);
     let balances = body["balances"].as_array().expect("balances");
     assert_eq!(balances.len(), 1, "the fixture is single-currency");
     assert_eq!(balances[0]["currency"], "EUR");
@@ -3156,7 +3341,7 @@ async fn import_protected_file_passwords() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["format"]["password_protected"], true);
-    assert_eq!(body["row_count"], 51);
+    assert_eq!(body["row_count"], 56);
 
     // A wrong password → 422 wrong_password, and the failed preview
     // leaves no staging behind.

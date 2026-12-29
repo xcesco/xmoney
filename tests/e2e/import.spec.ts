@@ -61,14 +61,14 @@ test.describe('Import (issue #1)', () => {
     await expect(page.getByTestId('file-name')).toContainText('money_test.mny');
     await page.getByTestId('preview-button').click();
 
-    // The preview card carries the fixture's real facts: 18 tables /
-    // 51 rows, a V2000 JET4 file, unprotected, and the EUR balance of
+    // The preview card carries the fixture's real facts: 19 tables /
+    // 56 rows, a V2000 JET4 file, unprotected, and the EUR balance of
     // the fixture dataset (Swiss apostrophe regrouping).
     await expect(page.getByTestId('preview-card')).toBeVisible();
     await expect(page.getByTestId('preview-format')).toContainText('JET4');
     await expect(page.getByTestId('preview-protected')).toHaveText('false');
-    expect(Number(await page.getByTestId('preview-table-count').textContent())).toBe(18);
-    expect(Number(await page.getByTestId('preview-row-count').textContent())).toBe(51);
+    expect(Number(await page.getByTestId('preview-table-count').textContent())).toBe(19);
+    expect(Number(await page.getByTestId('preview-row-count').textContent())).toBe(56);
     await expect(page.getByTestId('preview-balances')).toContainText('EUR');
     await expect(page.getByTestId('preview-balances')).toContainText("95'434,75");
 

@@ -17,7 +17,7 @@ import { MatError, MatFormField, MatLabel } from '@angular/material/form-field';
 import { MatInput } from '@angular/material/input';
 import { MatOption, MatSelect } from '@angular/material/select';
 
-import { CategoryInput, OwnedCategory } from '../../core/models';
+import { CategoryInput, OwnedCategory, OwnedGroup } from '../../core/models';
 import { SettingsService } from '../../core/settings.service';
 import { XMoneyIconComponent } from '../../ui/xmoney-icon.component';
 
@@ -27,6 +27,8 @@ export interface CategoryDialogData {
   category: OwnedCategory | null;
   /** Every owned category — the parent picker offers them all. */
   categories: OwnedCategory[];
+  /** Every owned group (issue #28) — the group picker offers them all. */
+  groups: OwnedGroup[];
 }
 
 /** What the dialog resolves with when saved. */
@@ -119,6 +121,11 @@ export class CategoryDialogComponent {
     nonNullable: true,
   });
 
+  /** The assigned group (issue #28); `null` = unassigned. */
+  protected readonly groupId = new FormControl<number | null>(
+    this.data.category?.group_id ?? null,
+  );
+
   /**
    * The parent options: everything except the edited category and its
    * descendants — a cycle can never be selected, so the backend's
@@ -148,6 +155,7 @@ export class CategoryDialogComponent {
       name: this.name.value.trim(),
       parent_id: this.parentId.value,
       tax: this.tax.value,
+      group_id: this.groupId.value,
     };
     this.dialogRef.close({ input } satisfies CategoryDialogResult);
   }

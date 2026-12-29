@@ -15,6 +15,7 @@ import {
   Category,
   CategoryInput,
   Currency,
+  GroupInput,
   CurrencyInput,
   DatabaseInfo,
   HealthResponse,
@@ -23,6 +24,7 @@ import {
   OwnedBudget,
   OwnedBudgetItem,
   OwnedCategory,
+  OwnedGroup,
   OwnedPayee,
   OwnedTransaction,
   OwnedTransactionPage,
@@ -303,6 +305,26 @@ export class ApiService {
   /** Removes an unused category; 409 while it is still referenced. */
   deleteOwnedCategory(id: number): Observable<void> {
     return this.http.delete<void>(`${API_BASE}/owned/categories/${id}`);
+  }
+
+  /** Category groups stored in the owned database (issue #28). */
+  ownedGroups(): Observable<OwnedGroup[]> {
+    return this.http.get<OwnedGroup[]>(`${API_BASE}/owned/groups`);
+  }
+
+  /** Creates a category group inside XMoney. */
+  createOwnedGroup(input: GroupInput): Observable<OwnedGroup> {
+    return this.http.post<OwnedGroup>(`${API_BASE}/owned/groups`, input);
+  }
+
+  /** Replaces a group's name (full replace). */
+  updateOwnedGroup(id: number, input: GroupInput): Observable<OwnedGroup> {
+    return this.http.patch<OwnedGroup>(`${API_BASE}/owned/groups/${id}`, input);
+  }
+
+  /** Removes a group; its categories become unassigned (never deleted). */
+  deleteOwnedGroup(id: number): Observable<void> {
+    return this.http.delete<void>(`${API_BASE}/owned/groups/${id}`);
   }
 
   /** Payees stored in the owned database (dropdowns + categories page). */

@@ -595,16 +595,55 @@ API surface (tag `owned`, EPIC #3 additions):
 | `GET /owned/quotes/fx?from=&to=&date=` | on-demand FX rate (Frankfurter) |
 | `GET /owned/portfolio/history?to=&from=&account=` | the reconstructed history grid (see above) |
 
-## 14. Verification
+## 14. Category groups (issue #28, migration 0013)
+
+`0013_category_groups.sql` (schema version **13**, **ADR-034**)
+turns Money's `CT` table into an owned, user-manageable vocabulary:
+
+- `category_groups (id INTEGER PRIMARY KEY, source_id INTEGER UNIQUE,
+  name TEXT NOT NULL)` — `source_id` = `CT.hct` (NULL = created in
+  XMoney, the 0005/0009/0012 provenance pattern); `name` = `CT.szFull`.
+- `categories.group_id INTEGER REFERENCES category_groups(id)` —
+  nullable; NULL = unassigned. **Never inferred**: no group comes
+  from a name, a parent, a SIC code or the tax flag (the real
+  export's classification is degenerate — one `CT` row, `CAT.hct`
+  constant 0 — and is imported as-is).
+- No index on `group_id` (the `parent_id` precedent carries none;
+  the page loads the whole hierarchy anyway).
+
+ETL policy: `upsert_category_groups` runs immediately before the
+categories upsert, guarded on `sqlite_master` for `CT` (a source
+without CT leaves the table empty, `Ok(0)`). Group **names re-sync
+wholesale**; the **assignment is seed-once** — the categories
+upsert's ON CONFLICT clause never touches `group_id` (the ADR-018
+`status` family), so a user's regrouping or clearing survives every
+re-run. A NULL `hct` resolves to a NULL `group_id`. The reconcile
+gains a range-filtered `rows/category_groups` check.
+
+Write path: duplicate names (trim + `COLLATE NOCASE`) → 409 `in_use`
+naming the existing canonical form (the #37 pattern); an unknown
+group on a category input → 400 `invalid_parameter` (not 404);
+`delete_group` **unassigns first, then deletes** (a group is a
+vocabulary entry, not a referenced spine — no in-use 409).
+
+Read model (`GROUPS_SELECT`): `category_count` = assigned
+categories; `transaction_count` = transactions whose category is a
+**direct** member — no subtree roll-up (the grouped-totals question
+belongs to #19/#22). API: `GET/POST /owned/groups` +
+`PATCH/DELETE /owned/groups/{id}`; the desktop commands
+`owned_groups`/`create_owned_group`/`update_owned_group`/
+`delete_owned_group` (lockstep count 91).
+
+## 15. Verification
 
 | Check | Where |
 |---|---|
-| Schema created, all 20 tables present (incl. `sic_codes`, `recurrences`, `recurrence_occurrences`, `positions`, `price_observations`, `investment_details`, `fx_rates`, `import_lineage`, `security_listings`), parent dirs auto-created | `xmoney-persistence/src/owned.rs` unit tests |
+| Schema created, all 21 tables present (incl. `sic_codes`, `recurrences`, `recurrence_occurrences`, `positions`, `price_observations`, `investment_details`, `fx_rates`, `import_lineage`, `security_listings`, `category_groups`), parent dirs auto-created | `xmoney-persistence/src/owned.rs` unit tests |
 | Re-opening applies nothing (idempotent migrations) | same |
 | FKs enforced (orphan account/transaction rejected) | same |
 | `source_id` UNIQUE, date `CHECK` (shape), NULL date allowed | same |
 | `budget_items` cascade + row counts via `info()` | same |
-| `GET /api/v1/owned/info` (version 11, all eleven migrations recorded) | `xmoney-api/tests/api.rs`, smoke, e2e |
+| `GET /api/v1/owned/info` (version 13, all thirteen migrations recorded, `migrations[12]` = `0013_category_groups`) | `xmoney-api/tests/api.rs`, smoke, e2e |
 | 0002 rebuild preserves rows; CHECKs survive (`account_kind`, `closed_on` shape) | `xmoney-persistence/src/owned.rs` unit tests |
 | 0005 rebuild preserves rows; `payees.hidden`/`sic_codes` shape | `xmoney-persistence/src/owned.rs` unit tests |
 | Account create/update/close/reopen + computed balances; 400/404 mapping | `xmoney-persistence` + `xmoney-api` tests |
@@ -629,4 +668,9 @@ API surface (tag `owned`, EPIC #3 additions):
 | Investment flow: registry fields, positions (account-less row), as-of valuation (fresh/stale/missing, cost allocation, ITL→EUR FX, incomplete flag), manual prices, guards | `xmoney-api/tests/api.rs` (`owned_investment_flow`) |
 | ETL: securities/positions/observations/details/fx re-sync, watchlist + bond fields, reconcile `rows/*` for the five families | `xmoney-persistence/tests/etl.rs` (`migrates_investments`) |
 | Investments page (portfolio groups + as-of, price history + manual entries, watchlist, registry search, investment ledger) | vitest + e2e (`tests/e2e/app.spec.ts`) |
+| 0012 rebuild preserves all nine `securities` columns; user-created rows survive the NULL-source_id re-run policy | `xmoney-persistence/src/owned.rs` unit tests + `tests/etl.rs` (`rerun_policy_for_user_securities`) |
+| Group write path: CRUD, duplicate-name 409 `in_use`, unknown-group category input 400, delete unassigns-then-deletes, direct-member counts (no roll-up) | `xmoney-persistence/src/owned.rs` unit tests (`category_group_write_path`) + `xmoney-api/tests/api.rs` (`owned_group_endpoints`) |
+| ETL: CT import with the lineage offset, a source without CT leaves the table empty, names re-sync while `group_id` stays seed-once, guarded `rows/category_groups` reconcile | `xmoney-persistence/tests/etl.rs` (`rerun_policy_for_category_groups`, `etl_without_a_ct_table`) |
+| Categories page (Raggruppamento column, group filter with tree context, «Raggruppamenti» section, category-dialog group picker, it/en) | vitest + e2e (`tests/e2e/app.spec.ts`) |
+| Smoke probes: group counts, create 201, duplicate 409 `in_use`, category accepts the group, delete 204 + unassignment | `scripts/smoke.sh` |
 | Source checksum unchanged after all of the above | `scripts/smoke.sh` |

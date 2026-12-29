@@ -1527,3 +1527,89 @@ from the desktop workspace. `helper.rs`, `tools/mny-helper/` and
 the dev-only parity reference. The size acceptance (setup EXE,
 application binary, installed footprint, backend image, before/after
 in MiB and %) is measured in issue #12.
+
+## ADR-034 — Category groups: CT becomes a user-manageable vocabulary; assignments are seed-once (issue #28)
+
+- **Status**: accepted (2026-12-29, issue #28, wave 2)
+- **Context**: issue #28 asks for Money's «Raggruppamento» as a
+  first-class, user-manageable dimension of the category tree —
+  distinct from hierarchy, payees, SIC and tax — with a column and a
+  filter on the `/categories` page, group management (create/rename/
+  delete), assignment/clearing of one group per category, and
+  preservation through import and repeat import. The source probe
+  (2026-12-29) established the converter-coverage facts:
+  - the real export's `CT` table carries **one degenerate row**
+    (`hct = 0`, «Categoria») and `CAT.hct` is **constant 0** over all
+    346 categories — real Money data classifies everything into a
+    single group; the dimension is real but unused.
+  - the synthetic fixture's `CT` (Spese/Redditi) proves the ETL
+    mapping end-to-end; `tests/fixtures/money_test_export/CT.jsonl`
+    is the ungated contract for the native reader (issue #36).
+  - the issue explicitly allows documenting missing source
+    information and forbids inferring a group from name, parent, SIC
+    code or tax flag.
+- **Decision**:
+  - **Migration `0013_category_groups`** (schema version **13**):
+    `category_groups (id INTEGER PRIMARY KEY, source_id INTEGER
+    UNIQUE, name TEXT NOT NULL)` — `source_id` = `CT.hct`, NULL =
+    created in XMoney (the 0005/0009/0012 provenance pattern) — plus
+    `categories.group_id INTEGER REFERENCES category_groups(id)`
+    (nullable; NULL = unassigned). No index on `group_id` (the
+    `parent_id` precedent carries none; the page loads the whole
+    hierarchy anyway).
+  - **ETL**: `upsert_category_groups` runs immediately before the
+    categories upsert, guarded on `sqlite_master` for the `CT` table —
+    a source without CT leaves the table empty and every assignment
+    NULL (Ok(0), not an error). `source_id = CT.hct + offset` (the
+    lineage namespace, ADR-027). Group **names re-sync wholesale**
+    (the family policy — same axis as `categories.name`), but the
+    **assignment is seed-once**: the categories upsert's ON CONFLICT
+    clause never touches `group_id` (the ADR-018 `status` family), so
+    a user's regrouping or clearing survives every re-run. A NULL
+    `hct` resolves `group_id` to NULL through the subquery — the
+    «never infer» rule has no name/parent/SIC/tax fallback. The
+    reconcile gains a guarded `rows/category_groups` check (range-
+    filtered like every other family).
+  - **Owned write path** (`xmoney-persistence/src/owned.rs`):
+    `owned_groups` / `create_group` / `update_group` / `delete_group`.
+    Duplicate names (trim + `COLLATE NOCASE`) → `Error::Conflict` →
+    **409 `in_use`** naming the existing canonical form (the #37
+    pattern); an unknown group on a category input →
+    `require_category_group` → `Error::InvalidParameter` → **400, not
+    404** (the T04 `require_ref` precedent). `delete_group`
+    **unassigns first** (`UPDATE categories SET group_id = NULL`)
+    then deletes — no in-use 409: a group is a vocabulary entry, not
+    a referenced spine (contrast categories' delete-in-use 409).
+  - **Read model** (`GROUPS_SELECT`): `category_count` = assigned
+    categories; `transaction_count` = transactions whose category is
+    a **direct** member of the group — **no subtree roll-up** (the
+    grouped-totals question belongs to #19/#22, which consume this
+    field). Order: `name COLLATE NOCASE, id`.
+  - **Transport**: REST `GET/POST /owned/groups` +
+    `PATCH/DELETE /owned/groups/{id}`; the desktop commands
+    `owned_groups` / `create_owned_group` / `update_owned_group` /
+    `delete_owned_group` (the lockstep count 87 → **91**); the shared
+    service layer keeps REST and Tauri behaviour identical (the
+    transport-neutral contract).
+  - **UI** (`/categories`, it/en, both themes): a **Raggruppamento
+    column** in the tree (the group name or «—»); a toolbar **group
+    filter** (`all` / unassigned / per group — filtering keeps tree
+    context: an unassigned child of an assigned parent is promoted to
+    a root by `buildCategoryTree`'s orphan rule, never dropped, so
+    there is no double counting when parents also carry
+    transactions); a **«Raggruppamenti» management section** (list
+    with the two counts, create/edit through a dedicated dialog,
+    delete through D11, the #40 origin badge on
+    `source_id !== null` rows); and a **group picker in the category
+    dialog** (null = «senza raggruppamento»). The counts make the
+    acceptance's sibling/unrelated-category/no-double-count cases
+    visible without any inference.
+- **Consequences**: the real database's single «Categoria» group
+  (source_id 0, zero counts until users assign) is the honest
+  import of a degenerate source — documented, not padded. Users get
+  a vocabulary that survives repeat imports in both directions
+  (names follow the source, assignments follow the user). #19 and
+  #22 (grouped totals / reports) consume `categories.group_id` and
+  `OwnedGroup` as the real field. The schema-version probes bump
+  12 → 13 at the usual sites (persistence, api, smoke, e2e, the
+  desktop bootstrap test).

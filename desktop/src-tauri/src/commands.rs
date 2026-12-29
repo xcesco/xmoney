@@ -1,6 +1,6 @@
 //! The typed IPC command surface (issue #2, item 3).
 //!
-//! One `#[tauri::command]` per frontend API method — the same 87
+//! One `#[tauri::command]` per frontend API method — the same 91
 //! operations the REST handlers serve, calling the **same** core
 //! services and the **same** transport-neutral [`ApiError`] codes, so
 //! the frontend's error branches (`isSourceMissing`, the 409/404/422
@@ -44,9 +44,10 @@ use xmoney_core::models::{
 };
 use xmoney_core::owned::{
     AccountInput, AnnualReport, BudgetInput, BudgetItemInput, BudgetVariance, CashFlowProjection,
-    CategoryInput, CurrencyInput, FxQuote, ImportLineage, ListingInput, OccurrenceInput,
-    OccurrenceQuery, OwnedAccess, OwnedAccount, OwnedBudget, OwnedBudgetItem, OwnedCategory,
-    OwnedCurrency, OwnedListing, OwnedInvestmentTransaction, OwnedOccurrence, OwnedPayee,
+    CategoryInput, CurrencyInput, FxQuote, GroupInput, ImportLineage, ListingInput,
+    OccurrenceInput, OccurrenceQuery, OwnedAccess, OwnedAccount, OwnedBudget, OwnedBudgetItem,
+    OwnedCategory, OwnedCurrency, OwnedGroup, OwnedListing, OwnedInvestmentTransaction,
+    OwnedOccurrence, OwnedPayee,
     OwnedPosition, OwnedPriceObservation, OwnedRecurrence, OwnedSecurity, OwnedTransaction,
     OwnedTransactionPage, OwnedTransactionQuery, QuoteHistoryInput, QuoteHistoryReport,
     QuoteStatusReport, PayeeInput, PositionInput, PortfolioHistoryQuery, PortfolioQuery,
@@ -368,6 +369,37 @@ pub async fn update_owned_category(
 pub async fn delete_owned_category(state: State<'_, AppState>, id: i64) -> CmdResult<()> {
     let owned = state.owned.clone();
     run(move || owned.delete_category(id)).await
+}
+
+#[tauri::command]
+pub async fn owned_groups(state: State<'_, AppState>) -> CmdResult<Vec<OwnedGroup>> {
+    let owned = state.owned.clone();
+    run(move || owned.owned_groups()).await
+}
+
+#[tauri::command]
+pub async fn create_owned_group(
+    state: State<'_, AppState>,
+    input: GroupInput,
+) -> CmdResult<OwnedGroup> {
+    let owned = state.owned.clone();
+    run(move || owned.create_group(&input)).await
+}
+
+#[tauri::command]
+pub async fn update_owned_group(
+    state: State<'_, AppState>,
+    id: i64,
+    input: GroupInput,
+) -> CmdResult<OwnedGroup> {
+    let owned = state.owned.clone();
+    run(move || owned.update_group(id, &input)).await
+}
+
+#[tauri::command]
+pub async fn delete_owned_group(state: State<'_, AppState>, id: i64) -> CmdResult<()> {
+    let owned = state.owned.clone();
+    run(move || owned.delete_group(id)).await
 }
 
 #[tauri::command]

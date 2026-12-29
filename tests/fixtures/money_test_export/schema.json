@@ -1,6 +1,6 @@
 {
   "source": "money_test.mny",
-  "bytes": 475136,
+  "bytes": 495616,
   "tables": [
     {
       "name": "ACCT",
@@ -9,8 +9,8 @@
       "hidden": false,
       "rowCount": 4,
       "exported": 4,
-      "created": "2026-12-28 13:49:50",
-      "updated": "2026-12-28 13:49:50",
+      "created": "2026-12-29 21:08:39",
+      "updated": "2026-12-29 21:08:39",
       "primaryKey": ["hacct"],
       "columns": [
         {"name": "hacct", "type": "LONG", "sqlType": 4, "varLen": false, "length": 4, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false},
@@ -127,8 +127,8 @@
       "hidden": false,
       "rowCount": 2,
       "exported": 2,
-      "created": "2026-12-28 13:49:50",
-      "updated": "2026-12-28 13:49:50",
+      "created": "2026-12-29 21:08:39",
+      "updated": "2026-12-29 21:08:39",
       "primaryKey": ["hbgt"],
       "columns": [
         {"name": "hbgt", "type": "LONG", "sqlType": 4, "varLen": false, "length": 4, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false},
@@ -147,8 +147,8 @@
       "hidden": false,
       "rowCount": 3,
       "exported": 3,
-      "created": "2026-12-28 13:49:50",
-      "updated": "2026-12-28 13:49:50",
+      "created": "2026-12-29 21:08:39",
+      "updated": "2026-12-29 21:08:39",
       "primaryKey": ["hbgtitm"],
       "columns": [
         {"name": "hbgtitm", "type": "LONG", "sqlType": 4, "varLen": false, "length": 4, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false},
@@ -180,10 +180,10 @@
       "file": "CAT",
       "system": false,
       "hidden": false,
-      "rowCount": 3,
-      "exported": 3,
-      "created": "2026-12-28 13:49:50",
-      "updated": "2026-12-28 13:49:50",
+      "rowCount": 6,
+      "exported": 6,
+      "created": "2026-12-29 21:08:39",
+      "updated": "2026-12-29 21:08:39",
       "primaryKey": ["hcat"],
       "columns": [
         {"name": "hcat", "type": "LONG", "sqlType": 4, "varLen": false, "length": 4, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false},
@@ -216,8 +216,8 @@
       "hidden": false,
       "rowCount": 1,
       "exported": 1,
-      "created": "2026-12-28 13:49:50",
-      "updated": "2026-12-28 13:49:50",
+      "created": "2026-12-29 21:08:39",
+      "updated": "2026-12-29 21:08:39",
       "primaryKey": ["hcntry"],
       "columns": [
         {"name": "hcntry", "type": "LONG", "sqlType": 4, "varLen": false, "length": 4, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false},
@@ -238,8 +238,8 @@
       "hidden": false,
       "rowCount": 3,
       "exported": 3,
-      "created": "2026-12-28 13:49:50",
-      "updated": "2026-12-28 13:49:50",
+      "created": "2026-12-29 21:08:39",
+      "updated": "2026-12-29 21:08:39",
       "primaryKey": ["hcrnc"],
       "columns": [
         {"name": "hcrnc", "type": "LONG", "sqlType": 4, "varLen": false, "length": 4, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false},
@@ -260,8 +260,8 @@
       "hidden": false,
       "rowCount": 1,
       "exported": 1,
-      "created": "2026-12-28 13:49:50",
-      "updated": "2026-12-28 13:49:50",
+      "created": "2026-12-29 21:08:39",
+      "updated": "2026-12-29 21:08:39",
       "primaryKey": ["hcrncFrom", "hcrncTo"],
       "columns": [
         {"name": "hcrncFrom", "type": "LONG", "sqlType": 4, "varLen": false, "length": 4, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false},
@@ -273,14 +273,34 @@
     }
     ,
     {
+      "name": "CT",
+      "file": "CT",
+      "system": false,
+      "hidden": false,
+      "rowCount": 2,
+      "exported": 2,
+      "created": "2026-12-29 21:08:39",
+      "updated": "2026-12-29 21:08:39",
+      "primaryKey": ["hct"],
+      "columns": [
+        {"name": "hct", "type": "LONG", "sqlType": 4, "varLen": false, "length": 4, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false},
+        {"name": "szFull", "type": "TEXT", "sqlType": 12, "varLen": true, "length": 510, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false},
+        {"name": "fldTrn", "type": "LONG", "sqlType": 4, "varLen": false, "length": 4, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false},
+        {"name": "szFullAlt", "type": "TEXT", "sqlType": 12, "varLen": true, "length": 510, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false},
+        {"name": "ctid", "type": "LONG", "sqlType": 4, "varLen": false, "length": 4, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false},
+        {"name": "dtSerial", "type": "SHORT_DATE_TIME", "sqlType": 93, "varLen": false, "length": 8, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false}
+      ]
+    }
+    ,
+    {
       "name": "FI",
       "file": "FI",
       "system": false,
       "hidden": false,
       "rowCount": 2,
       "exported": 2,
-      "created": "2026-12-28 13:49:50",
-      "updated": "2026-12-28 13:49:50",
+      "created": "2026-12-29 21:08:39",
+      "updated": "2026-12-29 21:08:39",
       "primaryKey": ["hfi"],
       "columns": [
         {"name": "hfi", "type": "LONG", "sqlType": 4, "varLen": false, "length": 4, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false},
@@ -326,8 +346,8 @@
       "hidden": false,
       "rowCount": 2,
       "exported": 2,
-      "created": "2026-12-28 13:49:50",
-      "updated": "2026-12-28 13:49:50",
+      "created": "2026-12-29 21:08:39",
+      "updated": "2026-12-29 21:08:39",
       "primaryKey": ["hid"],
       "columns": [
         {"name": "hid", "type": "LONG", "sqlType": 4, "varLen": false, "length": 4, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false},
@@ -343,8 +363,8 @@
       "hidden": false,
       "rowCount": 2,
       "exported": 2,
-      "created": "2026-12-28 13:49:50",
-      "updated": "2026-12-28 13:49:50",
+      "created": "2026-12-29 21:08:39",
+      "updated": "2026-12-29 21:08:39",
       "primaryKey": ["hpay"],
       "columns": [
         {"name": "hpay", "type": "LONG", "sqlType": 4, "varLen": false, "length": 4, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false},
@@ -390,8 +410,8 @@
       "hidden": false,
       "rowCount": 1,
       "exported": 1,
-      "created": "2026-12-28 13:49:50",
-      "updated": "2026-12-28 13:49:50",
+      "created": "2026-12-29 21:08:39",
+      "updated": "2026-12-29 21:08:39",
       "primaryKey": ["hReport Custom Pool"],
       "columns": [
         {"name": "hReport Custom Pool", "type": "LONG", "sqlType": 4, "varLen": false, "length": 4, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false},
@@ -414,8 +434,8 @@
       "hidden": false,
       "rowCount": 5,
       "exported": 5,
-      "created": "2026-12-28 13:49:50",
-      "updated": "2026-12-28 13:49:50",
+      "created": "2026-12-29 21:08:39",
+      "updated": "2026-12-29 21:08:39",
       "primaryKey": ["hsec"],
       "columns": [
         {"name": "hsec", "type": "LONG", "sqlType": 4, "varLen": false, "length": 4, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false},
@@ -493,8 +513,8 @@
       "hidden": false,
       "rowCount": 3,
       "exported": 3,
-      "created": "2026-12-28 13:49:50",
-      "updated": "2026-12-28 13:49:50",
+      "created": "2026-12-29 21:08:39",
+      "updated": "2026-12-29 21:08:39",
       "primaryKey": ["sic"],
       "columns": [
         {"name": "sic", "type": "LONG", "sqlType": 4, "varLen": false, "length": 4, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false},
@@ -509,8 +529,8 @@
       "hidden": false,
       "rowCount": 4,
       "exported": 4,
-      "created": "2026-12-28 13:49:50",
-      "updated": "2026-12-28 13:49:50",
+      "created": "2026-12-29 21:08:39",
+      "updated": "2026-12-29 21:08:39",
       "primaryKey": ["hsoq"],
       "columns": [
         {"name": "hsoq", "type": "LONG", "sqlType": 4, "varLen": false, "length": 4, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false},
@@ -530,8 +550,8 @@
       "hidden": false,
       "rowCount": 5,
       "exported": 5,
-      "created": "2026-12-28 13:49:50",
-      "updated": "2026-12-28 13:49:50",
+      "created": "2026-12-29 21:08:39",
+      "updated": "2026-12-29 21:08:39",
       "primaryKey": ["hsp"],
       "columns": [
         {"name": "hsp", "type": "LONG", "sqlType": 4, "varLen": false, "length": 4, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false},
@@ -567,8 +587,8 @@
       "hidden": false,
       "rowCount": 7,
       "exported": 7,
-      "created": "2026-12-28 13:49:50",
-      "updated": "2026-12-28 13:49:50",
+      "created": "2026-12-29 21:08:39",
+      "updated": "2026-12-29 21:08:39",
       "primaryKey": ["htrn"],
       "columns": [
         {"name": "htrn", "type": "LONG", "sqlType": 4, "varLen": false, "length": 4, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false},
@@ -628,8 +648,8 @@
       "hidden": false,
       "rowCount": 1,
       "exported": 1,
-      "created": "2026-12-28 13:49:50",
-      "updated": "2026-12-28 13:49:50",
+      "created": "2026-12-29 21:08:39",
+      "updated": "2026-12-29 21:08:39",
       "primaryKey": ["htrn"],
       "columns": [
         {"name": "htrn", "type": "LONG", "sqlType": 4, "varLen": false, "length": 4, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false},
@@ -650,8 +670,8 @@
       "hidden": false,
       "rowCount": 2,
       "exported": 2,
-      "created": "2026-12-28 13:49:50",
-      "updated": "2026-12-28 13:49:50",
+      "created": "2026-12-29 21:08:39",
+      "updated": "2026-12-29 21:08:39",
       "primaryKey": ["htrnFrom"],
       "columns": [
         {"name": "htrnFrom", "type": "LONG", "sqlType": 4, "varLen": false, "length": 4, "precision": 0, "scale": 0, "autoNumber": false, "calculated": false, "appendOnly": false, "hyperlink": false},

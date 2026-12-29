@@ -70,7 +70,10 @@ fn source() -> SqliteDatabase {
 /// Expected rows per table in the fixture (foreign-key migration order).
 const EXPECTED_ROWS: &[(&str, i64)] = &[
     ("currencies", 3),
-    ("categories", 3),
+    // Issue #28: the fixture's CT table (Spese/Redditi) and the six
+    // categories that carry `hct` handles.
+    ("category_groups", 2),
+    ("categories", 6),
     ("payees", 2),
     ("sic_codes", 3),
     ("accounts", 4),
@@ -111,10 +114,15 @@ fn migrates_every_table_and_reconciles() {
     // Timestamp shape: `YYYY-MM-DDTHH:MM:SS.sssZ`.
     assert!(report.ran_at.contains('T') && report.ran_at.ends_with('Z'));
 
-    // The full check set exists: 14 row counts + 1 recurrence family
-    // count + 4 balances + 8 annual.
-    assert_eq!(report.checks.len(), 27);
+    // The full check set exists: 14 row counts + 1 category-group
+    // count (issue #28) + 1 recurrence family count + 4 balances +
+    // 8 annual.
+    assert_eq!(report.checks.len(), 28);
     let find = |name: &str| report.checks.iter().find(|c| c.name == name).unwrap();
+
+    // The category-group check compares exact integers.
+    let c = find("rows/category_groups");
+    assert!(c.ok && c.source == 2.0 && c.owned == 2.0);
 
     // Row-count checks compare exact integers.
     let c = find("rows/transactions");
@@ -378,6 +386,145 @@ fn rerun_is_idempotent() {
     }
 }
 
+/// Issue #28: group **names** re-sync from `CT` on every run, while the
+/// categories' `group_id` assignments are **seed-once** — a user
+/// re-assignment (or a first assignment) survives the re-run, and
+/// XMoney-created groups are untouched.
+#[test]
+fn rerun_policy_for_category_groups() {
+    use xmoney_core::owned::{CategoryInput, GroupInput};
+
+    let owned = fresh_owned("grouppolicy");
+    let source = source();
+    xmoney_persistence::run_etl(&source, &owned).expect("first run");
+
+    let group_id = |name: &str| -> i64 {
+        owned
+            .owned_groups()
+            .unwrap()
+            .into_iter()
+            .find(|g| g.name == name)
+            .unwrap_or_else(|| panic!("group {name} missing"))
+            .id
+    };
+    let cat_id = |source_id: i64| -> i64 {
+        owned
+            .owned_categories()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.source_id == Some(source_id))
+            .unwrap()
+            .id
+    };
+    let group_of = |id: i64| -> Option<i64> {
+        owned
+            .owned_categories()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.id == id)
+            .and_then(|c| c.group_id)
+    };
+
+    // Initial state from the fixture: Alimentari (hct 1) → Spese;
+    // Viaggi (hct NULL) has no group — the «never infer» rule.
+    let cat10 = cat_id(10);
+    let cat15 = cat_id(15);
+    assert_eq!(group_of(cat10), Some(group_id("Spese")));
+    assert_eq!(group_of(cat15), None);
+
+    // The user re-assigns cat10 to Redditi, assigns cat15 to Spese and
+    // renames Spese; a hand-created group joins the picture.
+    owned
+        .update_category(
+            cat10,
+            &CategoryInput {
+                name: "Alimentari".into(),
+                parent_id: None,
+                tax: false,
+                group_id: Some(group_id("Redditi")),
+            },
+        )
+        .expect("reassign");
+    owned
+        .update_category(
+            cat15,
+            &CategoryInput {
+                name: "Viaggi".into(),
+                parent_id: Some(cat_id(13)),
+                tax: false,
+                group_id: Some(group_id("Spese")),
+            },
+        )
+        .expect("assign");
+    owned
+        .update_group(group_id("Spese"), &GroupInput { name: "Utenze".into() })
+        .expect("rename");
+    let handmade = owned
+        .create_group(&GroupInput { name: "Fatture".into() })
+        .expect("create group");
+
+    xmoney_persistence::run_etl(&source, &owned).expect("second run");
+
+    // Assignments are seed-once: both user decisions survive.
+    assert_eq!(group_of(cat10), Some(group_id("Redditi")));
+    assert_eq!(group_of(cat15), Some(group_id("Spese")));
+    // The rename re-synced from the source: Spese is back, Utenze gone.
+    let groups = owned.owned_groups().unwrap();
+    let names: Vec<&str> = groups.iter().map(|g| g.name.as_str()).collect();
+    assert!(names.contains(&"Spese"), "names: {names:?}");
+    assert!(!names.contains(&"Utenze"), "names: {names:?}");
+    // The XMoney-created group is untouched (source_id never conflicts).
+    let still = groups
+        .iter()
+        .find(|g| g.id == handmade.id)
+        .expect("hand-made group survives");
+    assert_eq!(still.source_id, None);
+    assert_eq!(still.name, "Fatture");
+}
+
+/// Issue #28: the source `CT` table is **optional** — a source without
+/// it produces no groups (the sqlite_master guard), every category
+/// keeps `group_id = NULL`, and the reconcile's dedicated check stays
+/// green at 0/0.
+#[test]
+fn etl_without_a_ct_table() {
+    let dir = std::env::temp_dir().join("xmone-etl-tests");
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    // A distinct name: `fresh_owned("noct")` removes its own path
+    // first, so the two files must not collide.
+    let db = dir.join(format!("noctsrc-{}.sqlite", std::process::id()));
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", db.display()));
+    }
+    std::fs::copy(fixture_path(), &db).expect("copy fixture");
+    {
+        let conn = rusqlite::Connection::open(&db).expect("open copy");
+        conn.execute("DROP TABLE CT", []).expect("drop CT");
+    }
+    let source = SqliteDatabase::new(&db).expect("source must open");
+
+    let owned = fresh_owned("noct");
+    let report = xmoney_persistence::run_etl(&source, &owned).expect("etl must succeed");
+    assert!(
+        report.ok,
+        "failing checks: {:?}",
+        report.checks.iter().filter(|c| !c.ok).collect::<Vec<_>>()
+    );
+
+    assert!(owned.owned_groups().expect("groups").is_empty());
+    let cats = owned.owned_categories().expect("categories");
+    assert_eq!(cats.len(), 6);
+    assert!(cats.iter().all(|c| c.group_id.is_none()));
+    let c = report
+        .checks
+        .iter()
+        .find(|c| c.name == "rows/category_groups")
+        .expect("group check present");
+    assert!(c.ok && c.source == 0.0 && c.owned == 0.0);
+
+    let _ = std::fs::remove_file(&db);
+}
+
 /// Task 006: the ETL seeds `account_kind` from the degenerate `ACCT.at`
 /// enum and `institution` from `FI.szFull` (via `ACCT.hfi`).
 #[test]
@@ -578,7 +725,7 @@ fn migrates_payee_hidden_and_sic_mappings() {
 /// the first's, each run reconciles **its own** namespace (balances
 /// rebase by `-lo`, the row counts range-filter), and a re-run of
 /// offset 0 still converges. The source is the built golden export:
-/// the same 18 tables / 51 rows an uploaded `.mny` produces.
+/// the same 19 tables / 56 rows an uploaded `.mny` produces.
 #[test]
 fn lineages_coexist_and_reconcile_their_own_namespace() {
     let owned = fresh_owned("lineage");

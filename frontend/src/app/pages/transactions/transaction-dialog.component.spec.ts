@@ -42,7 +42,7 @@ const ACCOUNTS: OwnedAccount[] = [
 ];
 
 const CATEGORIES: OwnedCategory[] = [
-  { id: 10, name: 'Alimentari', source_id: 10, parent_id: null, level: 1, tax: false, transaction_count: 0 },
+  { id: 10, name: 'Alimentari', source_id: 10, parent_id: null, level: 1, tax: false, group_id: null, transaction_count: 0 },
 ];
 
 const PAYEES: OwnedPayee[] = [

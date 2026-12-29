@@ -461,6 +461,8 @@ export interface OwnedCategory {
   parent_id: number | null;
   level: number | null;
   tax: boolean;
+  /** Category-group handle (owned `category_groups.id`); `null` = unassigned. */
+  group_id: number | null;
   /** How many transactions reference the category (delete policy). */
   transaction_count: number;
 }
@@ -471,6 +473,27 @@ export interface CategoryInput {
   /** Parent category handle (owned `categories.id`); `null` = top level. */
   parent_id: number | null;
   tax: boolean;
+  /** Group handle; `null` = unassigned (the serde default keeps
+   *  partial bodies valid). */
+  group_id?: number | null;
+}
+
+/** A category group as stored in the owned database (issue #28). */
+export interface OwnedGroup {
+  id: number;
+  /** `CT.hct` provenance; `null` = created inside XMoney. */
+  source_id: number | null;
+  name: string;
+  /** How many categories carry the group. */
+  category_count: number;
+  /** How many transactions reference a **direct** member (no
+   *  subtree roll-up). */
+  transaction_count: number;
+}
+
+/** The input of a group create/update. */
+export interface GroupInput {
+  name: string;
 }
 
 /** A payee as stored in the owned database (Task 008 write path). */

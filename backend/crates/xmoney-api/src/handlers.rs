@@ -14,8 +14,9 @@ use xmoney_core::domain::{
 };
 use xmoney_core::owned::{
     AccountInput, AnnualReport, BudgetInput, BudgetItemInput, BudgetVariance, CashFlowProjection,
-    CategoryInput, CurrencyInput, FxQuote, ListingInput, OccurrenceInput, OccurrenceQuery,
-    OwnedAccess, OwnedAccount, OwnedBudget, OwnedBudgetItem, OwnedCategory, OwnedCurrency,
+    CategoryInput, CurrencyInput, FxQuote, GroupInput, ListingInput, OccurrenceInput,
+    OccurrenceQuery, OwnedAccess, OwnedAccount, OwnedBudget, OwnedBudgetItem, OwnedCategory,
+    OwnedCurrency, OwnedGroup,
     OwnedInfo, OwnedInvestmentTransaction, OwnedOccurrence, OwnedPayee, OwnedPosition,
     OwnedPriceObservation, OwnedRecurrence, OwnedSecurity, OwnedListing, OwnedTransaction,
     OwnedTransactionPage, OwnedTransactionQuery, PayeeInput, PositionInput, PortfolioHistoryQuery,
@@ -940,6 +941,108 @@ pub async fn owned_category_remove(
         .await
         .map_err(api_error)?;
     tracing::info!(category_id = id, "category deleted");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /api/v1/owned/groups` — every category group with its owned
+/// handle, the assigned-category count and the direct-member
+/// transaction count (the categories page; ordered by name).
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/groups",
+    tag = "owned",
+    responses(
+        (status = 200, description = "Groups ordered by name", body = Vec<OwnedGroup>),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_groups(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<OwnedGroup>>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(blocking(move || owned.owned_groups()).await.map_err(api_error)?))
+}
+
+/// `POST /api/v1/owned/groups` — creates a category group inside
+/// XMoney (`source_id` stays `NULL`); names are case-insensitively
+/// unique (409 `in_use` naming the existing canonical form).
+#[utoipa::path(
+    post,
+    path = "/api/v1/owned/groups",
+    tag = "owned",
+    request_body = GroupInput,
+    responses(
+        (status = 201, description = "The created group", body = OwnedGroup),
+        (status = 400, description = "Invalid input (empty name)", body = ErrorResponse),
+        (status = 409, description = "Group name already exists", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_group_create(
+    State(state): State<AppState>,
+    Json(input): Json<GroupInput>,
+) -> Result<(StatusCode, Json<OwnedGroup>), ErrorResponse> {
+    let owned = state.owned.clone();
+    let group = blocking(move || owned.create_group(&input))
+        .await
+        .map_err(api_error)?;
+    // Log-safe: the handle only, never the name.
+    tracing::info!(group_id = group.id, "group created");
+    Ok((StatusCode::CREATED, Json(group)))
+}
+
+/// `PATCH /api/v1/owned/groups/{id}` — renames a group (full replace);
+/// the case-insensitive uniqueness guard excludes the group itself.
+#[utoipa::path(
+    patch,
+    path = "/api/v1/owned/groups/{id}",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned group handle")),
+    request_body = GroupInput,
+    responses(
+        (status = 200, description = "The updated group", body = OwnedGroup),
+        (status = 400, description = "Invalid input (empty name)", body = ErrorResponse),
+        (status = 404, description = "Unknown group", body = ErrorResponse),
+        (status = 409, description = "Group name already exists", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_group_update(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<GroupInput>,
+) -> Result<Json<OwnedGroup>, ErrorResponse> {
+    let owned = state.owned.clone();
+    let group = blocking(move || owned.update_group(id, &input))
+        .await
+        .map_err(api_error)?;
+    tracing::info!(group_id = group.id, "group updated");
+    Ok(Json(group))
+}
+
+/// `DELETE /api/v1/owned/groups/{id}` — removes a group; its assigned
+/// categories are **unassigned** (`group_id` becomes NULL), never
+/// deleted.
+#[utoipa::path(
+    delete,
+    path = "/api/v1/owned/groups/{id}",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned group handle")),
+    responses(
+        (status = 204, description = "The group was removed; its categories are unassigned"),
+        (status = 404, description = "Unknown group", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_group_remove(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ErrorResponse> {
+    let owned = state.owned.clone();
+    blocking(move || owned.delete_group(id))
+        .await
+        .map_err(api_error)?;
+    tracing::info!(group_id = id, "group deleted");
     Ok(StatusCode::NO_CONTENT)
 }
 
