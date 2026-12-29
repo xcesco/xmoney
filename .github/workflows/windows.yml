@@ -102,6 +102,11 @@ jobs:
       # WebView2 and the offline installer covers its absence. Silent
       # install (NSIS `/S`, currentUser mode), launch, require the
       # process alive and the bootstrapped owned database on disk.
+      # The installed binary keeps its Cargo bin name: tauri-bundler's
+      # installer.nsi copies MAINBINARYSRCPATH verbatim (`File` with no
+      # /oname), so the exe is xmoney-desktop.exe — only old tauri
+      # installed the product name (the OldMainBinaryName migration
+      # comment in the template).
       - name: Installed-app verification (silent install + launch)
         shell: pwsh
         run: |
@@ -109,7 +114,7 @@ jobs:
           $setup = "dist/XMoney-$v-x64-setup.exe"
           $installer = Start-Process -FilePath $setup -ArgumentList "/S" -Wait -PassThru
           if ($installer.ExitCode -ne 0) { throw "silent install exit $($installer.ExitCode)" }
-          $app = Join-Path $env:LOCALAPPDATA "Programs\XMoney\XMoney.exe"
+          $app = Join-Path $env:LOCALAPPDATA "Programs\XMoney\xmoney-desktop.exe"
           if (-not (Test-Path $app)) { throw "installed app missing at $app" }
           $running = Start-Process -FilePath $app -PassThru
           Start-Sleep -Seconds 12
@@ -120,10 +125,22 @@ jobs:
           $db = Join-Path $env:APPDATA "it.xmoney\xmoney.sqlite"
           if (-not (Test-Path $db)) { throw "bootstrap did not create $db" }
           Stop-Process -Id $running.Id -Force
-          "`nInstalled app verified: $app bootstrapped the schema database and stayed alive." |
+          # Issue #12: installed disk usage, reported separately from
+          # the installer size (the acceptance asks for both). The
+          # WebView2 runtime is machine-wide and the runner already
+          # ships it, so this measures the per-user app tree only.
+          $instBytes = (Get-ChildItem -Recurse -File (Split-Path $app) |
+            Measure-Object Length -Sum).Sum
+          $instMiB = [math]::Round($instBytes / 1MB, 1)
+          Add-Content dist/size.txt "installed: $instMiB MiB ($instBytes bytes)"
+          "`nInstalled app verified: $app bootstrapped the schema database and stayed alive. Installed disk usage: **$instMiB MiB**." |
             Add-Content $env:GITHUB_STEP_SUMMARY
 
+      # `!cancelled()` (not the default success-only): the artefacts are
+      # the record issue #12 compares against — a failing verification
+      # gate must not lose them.
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
         with:
           name: xmoney-windows-${{ steps.version.outputs.version }}
           path: |
