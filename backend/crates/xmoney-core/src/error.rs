@@ -43,8 +43,10 @@ pub enum Error {
     /// The `.mny` file is not a supported Access/Money format (issue
     /// #1). Maps to HTTP 422.
     UnsupportedFormat(String),
-    /// The Java helper — or its transport — failed (issue #1). Maps
-    /// to HTTP 500: an infrastructure failure, not a client error.
+    /// The Money reader failed on the file (issue #36: an unreadable
+    /// upload, a vanished staging file). The `helper_failed` code
+    /// predates the native port and stays. Maps to HTTP 500: an
+    /// infrastructure failure, not a client error.
     HelperFailed(String),
     /// An import job exceeded its time budget (issue #1). Maps to
     /// HTTP 504: the job's staging stays on disk and may be retried.

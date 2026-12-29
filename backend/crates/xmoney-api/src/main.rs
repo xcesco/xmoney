@@ -24,11 +24,8 @@
 //!   directories older than [`xmoney_api::import::STAGING_TTL_SECS`]
 //!   are swept at startup);
 //! - `XMONEY_IMPORT_MAX_UPLOAD_MB` — the `.mny` upload budget
-//!   (default 64 MB);
-//! - `XMONEY_JAVA_BIN` / `XMONEY_MNY_HELPER_JAR` / `XMONEY_LIB_DIR` —
-//!   the Java helper transport (issue #1 / ADR-026; the defaults
-//!   target the backend image layout: `java` on PATH,
-//!   `/opt/xmoney/mny-helper.jar`, `/opt/xmoney/lib`);
+//!   (default 64 MB). The Money reader is pure Rust (issue #36 /
+//!   ADR-033): no Java helper environment remains;
 //! - `XMONEY_QUOTE_TTL_SECS` / `XMONEY_QUOTE_RATE_LIMIT_SECS` /
 //!   `XMONEY_QUOTE_STALE_SECS` — the quote refresh windows (issue
 //!   #7: cache TTL, per-listing call spacing, staleness; defaults
@@ -36,7 +33,8 @@
 //! - `RUST_LOG` — standard tracing env-filter.
 //!
 //! No financial data is logged: only paths, counts and status. The
-//! `.mny` password never appears in a log line (stdin to the helper).
+//! `.mny` password never appears in a log line (the reader verifies
+//! it when the file opens).
 
 use std::sync::Arc;
 
@@ -140,10 +138,9 @@ async fn main() {
     }
     let backup = xmoney_api::BackupConfig::from_env();
 
-    // Issue #1: the import service (staging directory, helper
-    // transport, upload budget) and the ephemeral job store. Stale
-    // staging directories — crash leftovers, abandoned previews — are
-    // swept before serving.
+    // Issue #1: the import service (staging directory, upload budget)
+    // and the ephemeral job store. Stale staging directories — crash
+    // leftovers, abandoned previews — are swept before serving.
     let import = ImportConfig::from_env();
     let jobs = ImportJobs::new();
     let swept =

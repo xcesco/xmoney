@@ -1,8 +1,7 @@
 # syntax=docker/dockerfile:1
-# XMoney backend — multi-stage Rust build (axum + rusqlite bundled)
-# plus the packaged Jackcess helper (issue #1 / ADR-026): the helper is
-# compiled here with a JDK, while the runtime layers carry only a
-# headless JRE + the jars.
+# XMoney backend — multi-stage Rust build (axum + rusqlite bundled).
+# The Money reader is pure Rust (issue #36 / ADR-033): the runtime
+# image carries no JRE and no jars.
 
 FROM rust:1-bookworm AS build
 WORKDIR /src
@@ -37,20 +36,6 @@ RUN touch crates/xmoney-core/src/lib.rs \
           crates/xmoney-api/src/main.rs \
     && cargo build --release -p xmoney-api
 
-# The Jackcess helper (issue #1): compiled with a JDK — the runtime
-# image carries no compiler. Same recipe as scripts/build-helper.sh
-# (the source of truth is tools/mny-helper/MnyHelper.java).
-FROM eclipse-temurin:17-jdk AS helper
-WORKDIR /build
-COPY tools/mny-helper/MnyHelper.java ./
-COPY tools/lib/jackcess-5.0.4.jar \
-     tools/lib/jackcess-encrypt-5.0.2.jar ./
-RUN mkdir classes \
-    && javac -encoding UTF-8 \
-         -cp "jackcess-5.0.4.jar:jackcess-encrypt-5.0.2.jar" \
-         -d classes MnyHelper.java \
-    && cd classes && jar cf ../mny-helper.jar .
-
 FROM debian:bookworm-slim AS runtime
 
 RUN apt-get update \
@@ -64,27 +49,15 @@ RUN apt-get update \
 # and /imports the per-job staging directories of the import service
 # (issue #1). A fresh named volume inherits this ownership, so the
 # runtime user can write all of them without any host setup.
-RUN mkdir -p /owned /backups /source /imports /opt/xmoney/lib \
+RUN mkdir -p /owned /backups /source /imports \
     && chown 10001:10001 /owned /backups /source /imports
 
 COPY --from=build /src/target/release/xmoney-api /usr/local/bin/xmoney-api
 
-# The import service's Java side (issue #1 / ADR-026): the compiled
-# helper jar + its runtime libraries, and a headless JRE (no compiler,
-# no host Java needed). Multi-arch: eclipse-temurin:17-jre publishes
-# linux/amd64 + linux/arm64 (verified for ADR-026).
-COPY --from=helper /build/mny-helper.jar /opt/xmoney/mny-helper.jar
-COPY tools/lib/jackcess-5.0.4.jar \
-     tools/lib/jackcess-encrypt-5.0.2.jar \
-     tools/lib/bcprov-jdk18on-1.78.jar /opt/xmoney/lib/
-COPY --from=eclipse-temurin:17-jre /opt/java/openjdk /opt/java/openjdk
-
 USER xmoney
 WORKDIR /home/xmoney
 
-ENV JAVA_HOME=/opt/java/openjdk \
-    PATH=/opt/java/openjdk/bin:$PATH \
-    XMONEY_GENERATED_DB_PATH=/source/money.sqlite \
+ENV XMONEY_GENERATED_DB_PATH=/source/money.sqlite \
     XMONEY_DB_PATH=/data/money.sqlite \
     XMONEY_OWN_DB_PATH=/owned/xmoney.sqlite \
     XMONEY_BACKUP_DIR=/backups \

@@ -46,13 +46,6 @@
       "icons/128x128@2x.png",
       "icons/icon.ico"
     ],
-    "resources": {
-      "../../tools/mny-helper/build/mny-helper.jar": "",
-      "../../tools/lib/jackcess-5.0.4.jar": "",
-      "../../tools/lib/jackcess-encrypt-5.0.2.jar": "",
-      "../../tools/lib/bcprov-jdk18on-1.78.jar": "",
-      "jre": "jre"
-    },
     "windows": {
       "webviewInstallMode": {
         "type": "offlineInstaller"

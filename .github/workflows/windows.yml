@@ -6,14 +6,11 @@
 # moves no tags (the issue's release rule); publishing waits for an
 # explicit authorization.
 #
-# The importer travels inside the installer: the Jackcess helper jar is
-# compiled here (same recipe as docker/backend/Dockerfile) and a
-# Temurin 17 JRE (x64) is downloaded and bundled as the resource
-# `jre/` — the installed app needs no host Java. Packaging **fails**
-# when either piece is missing. A packaged-import regression step
-# (issue #11) then probes the bundled JRE + helper jar against the
-# fixtures on the runner itself, so a broken packaging path fails the
-# build instead of the user's machine.
+# The importer is pure Rust (issue #36 / ADR-033): no jar, no JRE, no
+# resources — the native reader is compiled into the binary. A Rust
+# probe step runs `xmoney-import`'s fixture tests on the runner itself
+# (the successor of issue #11's packaged-import regression), so a
+# broken import path fails the build instead of the user's machine.
 name: Windows EXE
 
 on:
@@ -44,77 +41,22 @@ jobs:
         working-directory: frontend
         run: npm ci --no-audit --no-fund
 
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - name: Compile the Jackcess helper jar
-        shell: pwsh
-        run: |
-          $cp = "tools/lib/jackcess-5.0.4.jar;tools/lib/jackcess-encrypt-5.0.2.jar"
-          New-Item -ItemType Directory -Force tools/mny-helper/classes, tools/mny-helper/build | Out-Null
-          javac -encoding UTF-8 -cp $cp -d tools/mny-helper/classes tools/mny-helper/MnyHelper.java
-          if ($LASTEXITCODE -ne 0) { throw "javac failed" }
-          jar cf tools/mny-helper/build/mny-helper.jar -C tools/mny-helper/classes .
-          if (-not (Test-Path tools/mny-helper/build/mny-helper.jar)) { throw "mny-helper.jar missing" }
-
-      - name: Download and bundle the Temurin 17 JRE (x64)
-        shell: pwsh
-        run: |
-          $url = "https://api.adoptium.net/v3/binary/latest/17/ga/windows/x64/jre/hotspot/normal/eclipse"
-          $zip = Join-Path $env:RUNNER_TEMP "jre.zip"
-          curl.exe -fsSL -o $zip $url
-          Expand-Archive -Path $zip -DestinationPath (Join-Path $env:RUNNER_TEMP "jre") -Force
-          $inner = Get-ChildItem (Join-Path $env:RUNNER_TEMP "jre") | Select-Object -First 1
-          New-Item -ItemType Directory -Force desktop/src-tauri/jre | Out-Null
-          Copy-Item (Join-Path $inner.FullName "*") desktop/src-tauri/jre -Recurse -Force
-          if (-not (Test-Path desktop/src-tauri/jre/bin/java.exe)) { throw "bundled java.exe missing — the importer would be dead weight" }
-
-      - name: Packaged-import regression (bundled JRE + helper jar, issue #11)
-        shell: pwsh
-        run: |
-          # The installed app resolves these same pieces (the runtime
-          # classpath mirrors scripts/build-helper.sh and the Dockerfile:
-          # helper jar + Jackcess 5 + the BC engine). The Rust test
-          # helper_uses_the_bundled_jar_and_jre_when_present pins the
-          # resolution logic; this step pins the packaged artefacts
-          # themselves on a real Windows runner — no system Java.
-          $cp = "tools/mny-helper/build/mny-helper.jar;tools/lib/jackcess-5.0.4.jar;tools/lib/jackcess-encrypt-5.0.2.jar;tools/lib/bcprov-jdk18on-1.78.jar"
-          $java = "desktop/src-tauri/jre/bin/java.exe"
-          if (-not (Test-Path $java)) { throw "bundled java.exe missing" }
-          # 1. Plain fixture: opens with an empty password line, 18 tables.
-          $out = & $java -cp $cp MnyHelper inspect tests/fixtures/money_test.mny
-          if ($LASTEXITCODE -ne 0) { throw "inspect (plain) exit $LASTEXITCODE`: $($out -join "`n")" }
-          $joined = $out -join "`n"
-          if ($joined -notmatch '"ok":true') { throw "inspect (plain) not ok: $joined" }
-          if ($joined -notmatch '"tableCount":18') { throw "inspect (plain) tableCount != 18: $joined" }
-          # 2. Password fixture, correct password on stdin (first line):
-          #    opens and reports passwordNeeded.
-          $out = "money-test" | & $java -cp $cp MnyHelper inspect tests/fixtures/money_test_pw.mny
-          if ($LASTEXITCODE -ne 0) { throw "inspect (pw) exit $LASTEXITCODE`: $($out -join "`n")" }
-          $joined = $out -join "`n"
-          if ($joined -notmatch '"passwordNeeded":true') { throw "inspect (pw) passwordNeeded lost: $joined" }
-          # 3. Wrong password: actionable failure — exit 3 + the
-          #    wrong_password code (the app maps it to the dialog error).
-          $out = "nope" | & $java -cp $cp MnyHelper inspect tests/fixtures/money_test_pw.mny
-          if ($LASTEXITCODE -ne 3) { throw "wrong password exit $LASTEXITCODE (expected 3): $($out -join "`n")" }
-          $joined = $out -join "`n"
-          if ($joined -notmatch '"code":"wrong_password"') { throw "wrong password code missing: $joined" }
-          # 4. Export with the correct password: the preview/commit
-          #    payload (schema.json + per-table JSONL) is produced.
-          $exp = Join-Path $env:RUNNER_TEMP "import-check"
-          New-Item -ItemType Directory -Force $exp | Out-Null
-          $out = "money-test" | & $java -cp $cp MnyHelper export tests/fixtures/money_test_pw.mny $exp
-          if ($LASTEXITCODE -ne 0) { throw "export exit $LASTEXITCODE`: $($out -join "`n")" }
-          if (-not (Test-Path (Join-Path $exp "schema.json"))) { throw "schema.json missing after export" }
-
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
             desktop/src-tauri
+
+      # The successor of issue #11's packaged-import regression: the
+      # import path is now pure Rust (ADR-033), so the probe is a Rust
+      # test run — `xmoney-import`'s native reader against the fixtures
+      # (golden byte-parity export, password ladder, family probe,
+      # garbage rejection). The Java parity gates inside those tests
+      # self-skip on a fresh checkout (no jar, no JRE).
+      - name: Native-import regression (Rust probe, issue #36)
+        working-directory: desktop/src-tauri
+        run: cargo test -p xmoney-import --lib
 
       - name: Desktop workspace tests
         working-directory: desktop/src-tauri

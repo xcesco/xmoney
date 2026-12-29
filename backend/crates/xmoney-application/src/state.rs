@@ -113,8 +113,8 @@ pub struct AppState {
     /// Backup & restore of the owned database (Task 014): where the
     /// timestamped snapshots live and how many are kept.
     pub backup: BackupConfig,
-    /// The Money import service (issue #1): staging directory, helper
-    /// transport, upload budget and the publish target.
+    /// The Money import service (issue #1): staging directory, upload
+    /// budget and the publish target.
     pub import: ImportConfig,
     /// The import job store (issue #1): id → record, ephemeral.
     pub jobs: ImportJobs,

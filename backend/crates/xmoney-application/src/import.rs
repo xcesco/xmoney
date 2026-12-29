@@ -43,7 +43,6 @@ use utoipa::ToSchema;
 use xmoney_core::owned::ImportLineage;
 use xmoney_core::EtlReport;
 use xmoney_core::{Error, Result};
-use xmoney_import::helper::HelperConfig;
 use xmoney_import::native;
 use xmoney_import::source_builder;
 use xmoney_import::{format, sha256_file};
@@ -68,18 +67,11 @@ pub const CONFIRM_TIMEOUT_SECS: u64 = 600;
 const DEFAULT_UPLOAD_MB: usize = 64;
 
 /// Where the staging directories live, how big an upload may be and
-/// where a confirmed import publishes its source. The `helper` field
-/// is vestigial since the native reader (ADR-033) — retirement drops
-/// it.
+/// where a confirmed import publishes its source.
 #[derive(Clone, Debug)]
 pub struct ImportConfig {
     /// Per-job private staging root (created on demand).
     pub staging_dir: PathBuf,
-    /// The Java helper transport (java binary, jar, library
-    /// directory). **Vestigial since ADR-033**: the native reader
-    /// ([`xmoney_import::native`]) ignores it; retirement deletes the
-    /// field.
-    pub helper: HelperConfig,
     /// Maximum accepted `.mny` size in bytes.
     pub max_upload_bytes: usize,
     /// Where a confirmed import publishes its source database.
@@ -114,7 +106,6 @@ impl ImportConfig {
             .unwrap_or_else(|| PathBuf::from("/source/money.sqlite"));
         Self {
             staging_dir,
-            helper: HelperConfig::from_env(),
             max_upload_bytes,
             generated_db_path,
         }
@@ -428,8 +419,8 @@ fn currency_balances(source_path: &Path) -> Result<Vec<ImportBalance>> {
         .map_err(|e| Error::Database(format!("balances: {e}")))
 }
 
-/// Stages the upload, runs the helper and builds the per-job source,
-/// then assembles the preview. On any failure the job directory is
+/// Stages the upload, runs the native reader and builds the per-job
+/// source, then assembles the preview. On any failure the job directory is
 /// removed and the error propagates (a wrong password leaves nothing
 /// behind).
 pub fn preview_upload(
@@ -778,7 +769,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let cfg = ImportConfig {
             staging_dir: root.clone(),
-            helper: HelperConfig::with_paths("java", "/x.jar", "/x"),
             max_upload_bytes: 1024,
             generated_db_path: root.join("money.sqlite"),
         };

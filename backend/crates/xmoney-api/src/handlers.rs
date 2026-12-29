@@ -2197,7 +2197,7 @@ pub async fn owned_backup_restore(
 // Money import (issue #1): upload → preview → confirm, with the job
 // lifecycle over the private staging directory. The password rides the
 // multipart body (never argv/env/logs/disk); the confirm step needs no
-// password (the helper already verified it during the preview).
+// password (the reader already verified it during the preview).
 // ---------------------------------------------------------------------------
 
 /// `POST /api/v1/owned/import` — uploads a `.mny` file (multipart:
@@ -2355,7 +2355,7 @@ pub async fn owned_import_job(
 /// `POST /api/v1/owned/import/{job_id}/confirm` — claims the next
 /// lineage index, runs the namespaced ETL, records the lineage and
 /// publishes the built source as the application's Money source. No
-/// password: the helper verified it during the preview.
+/// password: the reader verified it during the preview.
 #[utoipa::path(
     post,
     path = "/api/v1/owned/import/{job_id}/confirm",

@@ -1,13 +1,18 @@
 //! The Java-helper transport (issue #1): spawning `MnyHelper`.
 //!
+//! **Dev-only since ADR-033** (issue #36): the runtime reads `.mny`
+//! files natively ([`crate::native`]); this transport survives as the
+//! executable parity reference — the JRE-gated gate in `native.rs`
+//! compares the two readers on the fixtures and on `papa.mny`, and
+//! `scripts/build-helper.sh make` regenerates the fixtures with it.
+//!
 //! `tools/mny-helper/MnyHelper.java` (compiled by
 //! `scripts/build-helper.sh` into `tools/mny-helper/build/mny-helper.jar`,
-//! gitignored) is the only reader of the `.mny` bytes: Jackcess 5
-//! verifies the password, walks the tables and writes the
-//! `DumpMoney`-identical `schema.json` + JSONL export. This module
-//! owns the **transport**: the command line, the stdin password (the
-//! first line, never argv/env/logs/disk), the JSON contracts and the
-//! error taxonomy.
+//! gitignored) is Jackcess 5's reader: it verifies the password,
+//! walks the tables and writes the `DumpMoney`-identical `schema.json`
+//! + JSONL export. This module owns the **transport**: the command
+//! line, the stdin password (the first line, never argv/env/logs/disk),
+//! the JSON contracts and the error taxonomy.
 //!
 //! Contracts (the helper's stdout):
 //!
@@ -36,9 +41,10 @@ use crate::format;
 /// Where the helper lives: the Java binary, the helper jar and the
 /// library directory holding the Jackcess/BC jars.
 ///
-/// Defaults target the backend image layout (commit E wires the same
-/// paths through `docker/backend/Dockerfile`); the environment
-/// overrides exist for the dev boxes and the tests.
+/// **Dev-only since ADR-033**: the defaults target the retired backend
+/// image layout; the parity gate and the dev boxes construct the paths
+/// explicitly (`with_paths`), and `from_env` keeps the historical
+/// environment vocabulary (`XMONEY_JAVA_BIN` and friends).
 #[derive(Debug, Clone)]
 pub struct HelperConfig {
     /// The `java` binary (default `$XMONEY_JAVA_BIN` or `java`).

@@ -30,8 +30,7 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             let app_data = app.path().app_data_dir()?;
-            let resource = app.path().resource_dir().ok();
-            let state = setup::bootstrap(&app_data, resource.as_deref())?;
+            let state = setup::bootstrap(&app_data)?;
             app.manage(state);
             Ok(())
         })

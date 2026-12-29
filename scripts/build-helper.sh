@@ -1,9 +1,10 @@
 #!/bin/sh
 # build-helper.sh — compila tools/mny-helper/MnyHelper.java in un jar.
 #
-# La sorgente di verità è il .java (il jar è gitignored): qui si usa il
-# Docker stage JDK di ADR-026 (eclipse-temurin:17-jdk), mentre il runtime
-# del backend è JRE-only — il jar gira anche su eclipse-temurin:17-jre.
+# La sorgente di verità è il .java (il jar è gitignored). **Dev-only**
+# dall'issue #36 (ADR-033): il runtime legge i .mny in Rust nativo; il
+# jar resta il riferimento di parità (gate JRE in native.rs) e il
+# generatore dei fixture (`make`). Qui si usa eclipse-temurin:17-jdk.
 #
 # Output: tools/mny-helper/build/mny-helper.jar
 #

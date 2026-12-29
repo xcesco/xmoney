@@ -12,7 +12,6 @@ use xmoney_api::quotes::{QuoteConfig, QuoteRefreshService};
 use xmoney_api::{build_router, AppState, BackupConfig, ImportJobs};
 use xmoney_api::state::SourceSlot;
 use xmoney_core::market_data::MarketDataProvider;
-use xmoney_import::helper::HelperConfig;
 use xmoney_marketdata::fake::FakeProvider;
 use xmoney_persistence::{OwnedDatabase, SqliteDatabase};
 
@@ -88,10 +87,8 @@ fn test_app_with_backup(owned: OwnedDatabase, dir: PathBuf, keep: usize) -> axum
 }
 
 /// Locates a repo-relative path by the same ancestor walk
-/// `fixture_path()` uses (the `.mny` fixtures under `tests/fixtures/`,
-/// the helper jar under `tools/` for the still-constructed
-/// `ImportConfig.helper`). When nothing matches, the manifest-relative
-/// guess is returned.
+/// `fixture_path()` uses (the `.mny` fixtures under `tests/fixtures/`).
+/// When nothing matches, the manifest-relative guess is returned.
 fn repo_path(relative: &str) -> PathBuf {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let mut dir = Some(manifest.clone());
@@ -106,18 +103,11 @@ fn repo_path(relative: &str) -> PathBuf {
 }
 
 /// An import config with per-tag staging/generated paths (parallel-safe,
-/// like every other temp path here). The `helper` transport is still
-/// part of the struct — the native reader ignores it; retirement drops
-/// the field.
+/// like every other temp path here).
 fn test_import_config(tag: &str) -> ImportConfig {
     let stem = format!("xmoney-import-{tag}-{}", std::process::id());
     ImportConfig {
         staging_dir: std::env::temp_dir().join(format!("{stem}-imports")),
-        helper: HelperConfig::with_paths(
-            "java",
-            repo_path("tools/mny-helper/build/mny-helper.jar"),
-            repo_path("tools/lib"),
-        ),
         max_upload_bytes: 64 * 1024 * 1024,
         generated_db_path: std::env::temp_dir().join(format!("{stem}-source.sqlite")),
     }
@@ -2980,8 +2970,8 @@ fn import_app(owned: OwnedDatabase, import: ImportConfig) -> axum::Router {
 
 #[tokio::test]
 async fn import_rejects_garbage_and_unknown_jobs() {
-    // No Java needed: the header probe rejects garbage before the
-    // helper is spawned — 422 corrupt_file.
+    // The header probe rejects garbage before the native reader even
+    // opens the file — 422 corrupt_file.
     let app = sourceless_app("import-garbage");
     let (status, body) = post_upload(
         app.clone(),
