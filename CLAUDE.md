@@ -1106,6 +1106,29 @@ machine/session specifics learned while building Tasks 001–003.
   warn / 8 kB error — warning-only, accepted (the gallery precedent).
   Vitest is at **319** tests (30 files).
 
+## Capture/screenshot pitfalls (EPIC #3 — T07, issue #10)
+
+- `capture.mjs` lives under `tests/e2e/`: the e2e image **COPYs** it —
+  `docker compose --profile e2e build xmoney-e2e` before every capture
+  run, or the run silently uses the stale script (the spec trap, again).
+- **The portfolio chart sums comparable positions only** (value ∧ cost ∧
+  converted): observations on a cost-less row (positions without a buy
+  transaction — the real ledger's quantities are zero) never move the
+  line. `seedSynthetic` therefore seeds every security whose holdings
+  row carries `cost !== null`, and the held-walk stays the clean-volume
+  fallback (the honest empty chart).
+- `shot()` is a viewport screenshot: anything below the fold needs
+  `scrollIntoViewIfNeeded()` on its section or `{ fullPage: true }` —
+  the first investments capture was the top of the page without the
+  chart.
+- The per-security chart's x-domain is stretched by a single old ETL row
+  (the ticks crowd at the right edge): the capture always selects the
+  seeded security, whose path is purely synthetic.
+- Repeated capture runs re-POST the same observation dates (manual
+  entries carry no UNIQUE constraint): identical prices ⇒ identical
+  chart, but the e2e volume keeps accumulating (shape-based assertions
+  everywhere, as always).
+
 ## Git
 
 - Branch `master`; remote `origin` = `git@github.com:xcesco/xmoney.git`
@@ -1248,7 +1271,13 @@ identity, lots + transaction history, filters and persisted view
 preferences, manual/60 s refresh), T06 history charts (issue #9
 ai:completed — `07905eb`: the reconstructed history grid with the
 honest null shape, the 8-period portfolio chart, the investments
-coverage chart, ADR-032); then T07 (#10 collaudo + report).
+coverage chart, ADR-032), T07 collaudo (issue #10 ai:completed —
+`39a6179`: the report `docs/reports/issue-3-portfolio.md` with the
+executed verification matrix (207 + 8 Rust, 319 vitest, 57/57 e2e on
+clean volumes, 97/97 smoke, builds, version lockstep), schema §13–14,
+the coverage/roadmap updates and the synthetic-data screenshots
+(gitignored); **the epic is complete** — XIRR/TWR and the benchmark
+stay deferred).
 
 ## Backend pitfalls (issue #1 — import crate & lineage, commit D)
 
