@@ -171,8 +171,15 @@ migration), `LOT`/`IVTY`/`SEC_SPLIT` (empty in the source — lots and
 splits are deferred, ADR-023) and the ~99 remaining `ACCT` columns
 stay in the **source** — queryable through the explorer, modelled by
 the tasks that need them. (`CRNC_EXCHG`, `SP` and `SOQ` were on this
-list until Task 012 modelled them — §12.) The owned schema adds no
-meaning the domain model does not have yet.
+list until Task 012 modelled them — §12. So are the tax columns:
+`TAXLINE` is **empty** in the source and `Tax Rate Custom Pool`
+(**5 rows** — Money's standard 26-column US tax tables) is
+**dormant and unreferenced** (no `CAT` column points at it, its only
+consumer TAXLINE is empty); `CAT.dVat` (345 NULLs + 1 zero) and
+`CAT.fBusiness` (constant 0) are dead. Issue #31's tax review
+surface reads `CAT.fTax` — the only live tax column — and defers the
+pool, ADR-036.) The owned schema adds no meaning the domain model
+does not have yet.
 
 ## 6. The accounts write path (Task 006, migration 0002)
 
@@ -287,6 +294,29 @@ API surface (`xmoney-api`, tag `owned`):
 | `PATCH /api/v1/owned/payees/{id}` | update name/hidden; `404` when absent |
 | `DELETE /api/v1/owned/payees/{id}` | delete-in-use policy above; `204` or `409 in_use` |
 | `GET /api/v1/owned/sic-mappings` | the SIC → category mapping with resolved category names (read-only) |
+
+**Tax review surface (issue #31, ADR-036).** The `/categories` page
+carries a dedicated «Categorie di imposta» section: a flat review
+list of **every** category (the API's `CATEGORIES_SELECT` order —
+`name COLLATE NOCASE, id` — no client sort), a marked-count badge, a
+tri-state **ephemeral** filter (all/marked/unmarked; a signal, never
+persisted), a `parentNameFor` breadcrumb on child rows (the
+hierarchy context a flat list needs to «find unmarked entries»), the
+per-row transaction count (balances-unchanged made visible) and the
+#40 origin badge. Toggling a row's flag is a **direct row action →
+D11 confirm** (mark: positive tone; unmark: neutral) and reuses
+`PATCH /owned/categories/{id}`: the backend UPDATE rewrites every
+column of the input and `CategoryInput.group_id` is
+`#[serde(default)]`, so the toggle **echoes** `name`/`parent_id`/
+`group_id` — omitting `group_id` would silently clear the
+assignment. The flag never propagates to children and never touches
+balances. Source verification: `CAT.fTax` is the only live tax
+column (56 of 346 in the real database); `TAXLINE` empty; `Tax Rate
+Custom Pool` dormant/unreferenced; `CAT.dVat`/`CAT.fBusiness` dead
+(§5). ETL policy: `tax` re-syncs **wholesale** (the family policy) —
+an imported category's toggle is re-synced from the source at the
+next ETL run, while user-created rows (`source_id IS NULL`) are
+never touched.
 
 ## 9. Reports (Task 009)
 
@@ -737,4 +767,5 @@ keys are `classification_1`/`classification_2`; the desktop commands
 | Register: `classification_1`/`classification_2` filters round-trip through the query; the transaction dialog assigns both dimensions | `xmoney-api/tests/api.rs` + vitest (`transactions.component.spec.ts`, `transaction-dialog.component.spec.ts`) |
 | Categories page (one panel per dimension with slot badge and counts, item tree + dialogs, D11 deletes, it/en) + register toolbar filters and dialog selects | vitest + e2e (`tests/e2e/app.spec.ts` — «Classifications (issue #30)») |
 | The live stack is honest-empty on both axes (zero `CT` dimensions): the panels render the empty state, the ETL `m.rows > 0` pin skips the two tables | e2e (`app.spec.ts`) + smoke probes (`answer (issue #30)`) |
+| Tax review surface: mark/unmark through the D11 confirm reuses the PATCH with the echoed `group_id` (pinned by the body assertion), the filter is ephemeral, the breadcrumb keeps the hierarchy context, no child propagation, the badge shows in both views and persists across reload; imported and locally created categories covered | vitest (`categories.component.spec.ts`) + e2e (`app.spec.ts` — «Tax category review (issue #31)») |
 | Source checksum unchanged after all of the above | `scripts/smoke.sh` |

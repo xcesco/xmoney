@@ -172,6 +172,13 @@ describe('CategoriesComponent', () => {
       .querySelectorAll('[data-testid="category-row"]');
   }
 
+  /** The tax review section's rows (issue #31). */
+  function taxRows(root: HTMLElement): NodeListOf<Element> {
+    return root
+      .querySelector('[data-testid="tax-table"]')!
+      .querySelectorAll('[data-testid="tax-row"]');
+  }
+
   it('renders the tree collapsed: roots visible, children hidden', () => {
     const { root } = render();
     expect(categoryRows(root).length).toBe(3);
@@ -349,11 +356,12 @@ describe('CategoriesComponent', () => {
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
     const empties = root.querySelectorAll('[data-testid="xm-empty-state"]');
-    expect(empties.length).toBe(5);
+    expect(empties.length).toBe(6);
     expect(empties[0].textContent).toContain('Nessuna categoria');
-    expect(empties[1].textContent).toContain('Nessun raggruppamento');
-    expect(empties[2].textContent).toContain('Nessuna classificazione');
-    expect(empties[3].textContent).toContain('Nessuna controparte');
+    expect(empties[1].textContent).toContain('corrisponde al filtro');
+    expect(empties[2].textContent).toContain('Nessun raggruppamento');
+    expect(empties[3].textContent).toContain('Nessuna classificazione');
+    expect(empties[4].textContent).toContain('Nessuna controparte');
   });
 
   it('shows the error card with retry when the API fails', () => {
@@ -605,6 +613,146 @@ describe('CategoriesComponent', () => {
     flushAll();
     const snackbar = document.querySelector('mat-snack-bar-container');
     expect(snackbar?.textContent).toContain('Voce eliminata.');
+  });
+
+  // --- Tax review section (issue #31) -----------------------------------------
+
+  it('renders the tax review section with the marked count, badges and the breadcrumb', () => {
+    const { root } = render();
+    const section = root.querySelector('[data-testid="tax-section"]')!;
+    // The header badge counts the marked categories (fixture: 1 — Stipendio).
+    const countBadge = section.querySelector('[data-testid="xm-badge"]')!;
+    expect(countBadge.textContent).toContain('1');
+
+    const rows = section.querySelectorAll('[data-testid="tax-row"]');
+    expect(rows.length).toBe(4);
+    const stipendio = section.querySelector('[data-testid="tax-row"][data-id="3"]')!;
+    expect(stipendio.textContent).toContain('Fiscale');
+    expect(stipendio.textContent).toContain('Importato da Money');
+    const alimentari = section.querySelector('[data-testid="tax-row"][data-id="1"]')!;
+    expect(alimentari.textContent).not.toContain('Fiscale');
+
+    // The child row carries its parent's name as review context.
+    const supermercato = section.querySelector('[data-testid="tax-row"][data-id="2"]')!;
+    expect(supermercato.querySelector('.tax-path')!.textContent).toBe('Alimentari / ');
+  });
+
+  it('filters the tax list to marked categories', () => {
+    const { fixture, root } = render();
+    root.querySelector<HTMLElement>('[data-testid="tax-filter"]')!.click();
+    fixture.detectChanges();
+    const option = Array.from(document.querySelectorAll<HTMLElement>('mat-option')).find(
+      (candidate) => candidate.textContent?.trim() === 'Solo segnate',
+    )!;
+    option.click();
+    fixture.detectChanges();
+
+    const rows = taxRows(root);
+    expect(rows.length).toBe(1);
+    expect(rows[0].getAttribute('data-id')).toBe('3');
+  });
+
+  it('filters the tax list to unmarked categories', () => {
+    // A fresh render per selection: happy-dom keeps the closed panel
+    // attached (the D11 overlay family), like the group-filter tests.
+    const { fixture, root } = render();
+    root.querySelector<HTMLElement>('[data-testid="tax-filter"]')!.click();
+    fixture.detectChanges();
+    const option = Array.from(document.querySelectorAll<HTMLElement>('mat-option')).find(
+      (candidate) => candidate.textContent?.trim() === 'Solo non segnate',
+    )!;
+    option.click();
+    fixture.detectChanges();
+
+    const rows = taxRows(root);
+    expect(Array.from(rows, (row) => (row as HTMLElement).getAttribute('data-id'))).toEqual([
+      '1',
+      '2',
+      '4',
+    ]);
+  });
+
+  it('narrows the tax list with the page search', () => {
+    const { fixture, root } = render();
+    const input = root.querySelector<HTMLInputElement>('[data-testid="categories-search"]')!;
+    input.value = 'super';
+    input.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    const rows = taxRows(root);
+    expect(rows.length).toBe(1);
+    expect(rows[0].getAttribute('data-id')).toBe('2');
+  });
+
+  it('marks an unmarked category through the D11 confirmation and reloads', async () => {
+    const { fixture, root } = render();
+    const row = root.querySelector('[data-testid="tax-row"][data-id="1"]')!;
+    expect(row.textContent).not.toContain('Fiscale');
+
+    row.querySelector<HTMLButtonElement>('[data-testid="tax-toggle"]')!.click();
+    fixture.detectChanges();
+    const dialog = document.querySelector('[data-testid="confirm-dialog"]');
+    expect(dialog).toBeTruthy();
+    expect(dialog!.textContent).toContain('Alimentari');
+
+    (dialog!.querySelector('[data-testid="confirm-accept"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => {
+      const request = http.expectOne(
+        (req) => req.url === '/api/v1/owned/categories/1' && req.method === 'PATCH',
+      );
+      // The group_id echo: the backend's UPDATE rewrites every column
+      // of the input, so the toggle must re-send the assignment (the
+      // serde-default trap) — the body pins it.
+      expect(request.request.body).toEqual({
+        name: 'Alimentari',
+        parent_id: null,
+        tax: true,
+        group_id: 1,
+      });
+      request.flush({ ...CATEGORIES[0], tax: true });
+    });
+    // The reload comes back with the flag set: visible in BOTH views
+    // (the acceptance's «visible in both views»).
+    const marked = CATEGORIES.map((category) =>
+      category.id === 1 ? { ...category, tax: true } : category,
+    );
+    http.expectOne('/api/v1/owned/categories').flush(marked);
+    http.expectOne('/api/v1/owned/groups').flush(GROUPS);
+    http.expectOne('/api/v1/owned/classifications').flush(CLASSIFICATIONS);
+    http.expectOne('/api/v1/owned/classification-items').flush(CLASSIFICATION_ITEMS);
+    http.expectOne('/api/v1/owned/payees').flush(PAYEES);
+    http.expectOne('/api/v1/owned/sic-mappings').flush(SIC_MAPPINGS);
+    fixture.detectChanges();
+    const snackbar = document.querySelector('mat-snack-bar-container');
+    expect(snackbar?.textContent).toContain('Categoria aggiornata.');
+    expect(
+      root.querySelector('[data-testid="category-row"][data-id="1"]')!.textContent,
+    ).toContain('Fiscale');
+    expect(
+      root.querySelector('[data-testid="tax-row"][data-id="1"]')!.textContent,
+    ).toContain('Fiscale');
+    // The dialog's exit animation keeps it in the DOM (happy-dom trap).
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="confirm-dialog"]')).toBeNull();
+    });
+  });
+
+  it('sends nothing when the tax confirmation is cancelled', async () => {
+    const { fixture, root } = render();
+    const row = root.querySelector('[data-testid="tax-row"][data-id="3"]')!;
+
+    row.querySelector<HTMLButtonElement>('[data-testid="tax-toggle"]')!.click();
+    fixture.detectChanges();
+    const dialog = document.querySelector('[data-testid="confirm-dialog"]')!;
+    expect(dialog.textContent).toContain('Stipendio');
+    expect(dialog.textContent).toContain('Rimuovere');
+
+    (dialog.querySelector('[data-testid="confirm-cancel"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="confirm-dialog"]')).toBeNull();
+    });
+    // The six initial GETs are consumed: the cancel path sent none.
+    expect(http.match(() => true).length).toBe(0);
   });
 });
 

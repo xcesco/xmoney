@@ -97,6 +97,17 @@
   }
 }
 
+// --- Tax review section (issue #31) ---------------------------------------------
+
+.tax-filter {
+  width: 240px;
+}
+
+.tax-path {
+  color: var(--xmoney-text-muted);
+  font-size: var(--xmoney-text-sm-size);
+}
+
 // --- Classification panels (issue #30) ------------------------------------------
 
 .classification-panel {

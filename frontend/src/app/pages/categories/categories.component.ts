@@ -65,6 +65,12 @@ import {
 /** The group filter: every group, the unassigned bucket, or one group. */
 export type GroupFilter = 'all' | 'none' | number;
 
+/**
+ * The tax review filter (issue #31): every category, the marked-only
+ * or the unmarked-only bucket.
+ */
+export type TaxFilter = 'all' | 'marked' | 'unmarked';
+
 /** A node of the category tree (pure view model — tested directly). */
 export interface CategoryNode {
   category: OwnedCategory;
@@ -248,6 +254,35 @@ export class CategoriesComponent {
   );
 
   /**
+   * The tax review filter (issue #31). Ephemeral — a review
+   * convenience, like the group filter (not persisted).
+   */
+  protected readonly taxFilter = signal<TaxFilter>('all');
+
+  /** How many categories carry the tax flag (the section's badge). */
+  protected readonly markedCount = computed(
+    () => this.categories().filter((category) => category.tax).length,
+  );
+
+  /**
+   * The tax review list (issue #31): every category surviving the tax
+   * filter, narrowed by the page search. The API orders the flat list
+   * by name (`CATEGORIES_SELECT`), so no sort of its own. The tax
+   * axis is independent of the group filter (the acceptance's
+   * «separate from Raggruppamento»).
+   */
+  protected readonly taxRows = computed(() => {
+    const needle = this.search().trim().toLowerCase();
+    const filter = this.taxFilter();
+    return this.categories().filter((category) => {
+      if (filter === 'marked' && !category.tax) return false;
+      if (filter === 'unmarked' && category.tax) return false;
+      if (needle.length === 0) return true;
+      return category.name.toLowerCase().includes(needle);
+    });
+  });
+
+  /**
    * The classification panels (issue #30): one per dimension, in the
    * API's order (slot-ordered, then name). The item list stays flat
    * and indented by `level` — the API orders items by name, so the
@@ -329,6 +364,15 @@ export class CategoriesComponent {
   protected groupLabelFor(category: OwnedCategory): string {
     const group = this.groups().find((g) => g.id === category.group_id);
     return group?.name ?? '—';
+  }
+
+  /**
+   * The parent name shown before a child's name in the tax review
+   * list (`null` = root or a dangling parent — no breadcrumb).
+   */
+  protected parentNameFor(category: OwnedCategory): string | null {
+    if (category.parent_id === null) return null;
+    return this.categories().find((c) => c.id === category.parent_id)?.name ?? null;
   }
 
   /** Opens the group create/edit dialog (issue #28). */
@@ -568,6 +612,49 @@ export class CategoriesComponent {
                 : this.settings.t('categories.actionFailed'),
             ),
         });
+      });
+  }
+
+  /**
+   * Flips a category's tax flag without opening the edit dialog
+   * (issue #31): the D11 confirmation first, then the full
+   * `CategoryInput`. `group_id` is echoed on purpose — the backend's
+   * UPDATE rewrites **every** column of the input, so omitting it
+   * (its serde default) would silently clear the assignment. The
+   * flag never propagates to children (the UPDATE is per-row), and
+   * the confirmation message says so.
+   */
+  protected toggleTax(category: OwnedCategory): void {
+    const marking = !category.tax;
+    const titleKey: TranslationKey = marking
+      ? 'categories.tax.confirmMark.title'
+      : 'categories.tax.confirmUnmark.title';
+    const messageKey: TranslationKey = marking
+      ? 'categories.tax.confirmMark.message'
+      : 'categories.tax.confirmUnmark.message';
+    this.confirmService
+      .confirm({
+        title: this.settings.t(titleKey),
+        message: this.settings.t(messageKey, { name: category.name }),
+        icon: 'receipt_long',
+        tone: marking ? 'positive' : 'neutral',
+      })
+      .subscribe((confirmed) => {
+        if (!confirmed) return;
+        this.api
+          .updateOwnedCategory(category.id, {
+            name: category.name,
+            parent_id: category.parent_id,
+            tax: marking,
+            group_id: category.group_id,
+          })
+          .subscribe({
+            next: () => {
+              this.notify(this.settings.t('categories.updated'));
+              this.load();
+            },
+            error: () => this.notify(this.settings.t('categories.actionFailed')),
+          });
       });
   }
 

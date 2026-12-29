@@ -1728,3 +1728,58 @@ stay deferred).
   exists (`tools/mny-helper/build/`) and trust the recipe), vitest
   **365** (31 files), e2e **63**, smoke **113**, desktop **6**;
   schema version **14** at the five probe sites.
+
+## Frontend pitfalls (issue #31 — tax review surface, ADR-036)
+
+- **The toggle echoes the whole input**: the owned.rs categories
+  UPDATE rewrites `name`/`parent_id`/`tax`/`group_id` and
+  `CategoryInput.group_id` is `#[serde(default)]` — a PATCH sending
+  only `{name, parent_id, tax}` would silently **clear the group
+  assignment**. `toggleTax` echoes `group_id: category.group_id`;
+  the vitest PATCH-body `toEqual` assertion pins it. (The endpoint
+  is a full replace — the client must carry the echo; contrast the
+  ADR-018 `status` family where the ETL's conflict clause is the
+  one that never touches the column.)
+- **D11 scope reading** (for future direct-action toggles):
+  dialog-edited fields do **not** confirm (the dialog is the
+  affordance — the category dialog's `dialog-tax` checkbox); direct
+  row-level state actions **do** (close/reopen, clearing status,
+  delete, record/skip) — the tax toggle is the latter. A bare
+  `mat-checkbox` on the row would also desync under zoneless CD (a
+  cancelled confirm leaves it visually toggled).
+- **The review list needs no sort**: `CATEGORIES_SELECT` already
+  orders `name COLLATE NOCASE, id` — the tax section reuses it as-is.
+  The breadcrumb (`parentNameFor`) is the hierarchy context a flat
+  346-row list needs; child rows render `parent / child`, so the
+  e2e row lookup must scope to `.name-cell__text` (a bare
+  `hasText: parentName` matches the parent row AND the child's
+  breadcrumb — the `.last()` would then be wrong).
+- **Ephemeral filters stay plain signals**: `taxFilter` is a
+  `signal()`, not a `persistedSignal` (like the group filter) — a
+  reload resets it to 'all'; the e2e persistence step relies on
+  that. The marked-count badge is a `computed` over `categories()`.
+- **The e2e `pickTaxFilter` helper** waits the previous panel's exit
+  out (`expect(option).toBeHidden()`) before the next trigger click —
+  the #28 mid-exit trap returns on every re-clicked select.
+- The /categories empty-state count test is **6** now (tree, tax
+  noResults at index 1, groups, classifications, payees) — a new
+  section shifts the indices; the tax no-results empty state renders
+  even when the whole page is empty (consistent with the other
+  sections' empty branches).
+- **Tax-axis verification facts** (the acceptance's «additional tax
+  mappings?» clause — ADR-036 documents them): `CAT.fTax` 56/346
+  live; `TAXLINE` **0 rows** (honest-empty); `Tax Rate Custom Pool`
+  **5 rows dormant/unreferenced** (Money's standard 26-column US tax
+  tables — deferred, no new storage); `CAT.dVat` 345 NULL + 1 zero;
+  `CAT.fBusiness` constant 0. No migration, no new endpoints, no
+  schema bump — the five schema-version probe sites stay at 14.
+- ETL policy for tax: `upsert_categories`' conflict clause includes
+  `tax` (wholesale re-sync, family policy) — a user toggle on an
+  imported category survives restarts but re-syncs from the source
+  at the next ETL re-run; user-created rows (`source_id IS NULL`)
+  never conflict. The section subtitle documents this.
+- Baselines after #31: vitest **371** (31 files, +6 tax tests),
+  e2e **64** (+1), smoke **113** and cargo workspace **255** /
+  desktop **6** unchanged (frontend-only issue); initial bundle
+  **724.56 kB** (warn-only against the 600 kB line — the 14×2 new
+  i18n keys; the 1 MB error budget holds).

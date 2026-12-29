@@ -542,3 +542,48 @@ version 14 · version 0.1.0.
 
 #31 (tax view) moves to `ai:ready`→`ai:in-progress` when started;
 the remaining waves stay `ai:planned` until started.
+
+### Wave 2 — #31 complete (2026-12-30); wave 2 closed
+
+- **#31** (tax category review surface) — **frontend-only, no
+  migration** (**ADR-036**): a «Categorie di imposta» section on
+  `/categories` between the tree and the groups — a flat review list
+  of **every** category (the API's `CATEGORIES_SELECT` order `name
+  COLLATE NOCASE, id`, no client sort), the marked-count badge, a
+  tri-state **ephemeral** filter (all/marked/unmarked), the
+  `parentNameFor` breadcrumb on child rows (the hierarchy context a
+  flat list needs to «find unmarked entries»), the per-row
+  transaction count (balances-unchanged made visible) and the #40
+  origin badge. The per-row toggle is a direct action → **D11
+  confirm** (mark: positive tone; unmark: neutral) reusing `PATCH
+  /owned/categories/{id}` and the existing desktop command (the
+  lockstep stays **99**): the toggle **echoes** `name`/`parent_id`/
+  `group_id` — the backend UPDATE rewrites every column of the input
+  and `CategoryInput.group_id` is `#[serde(default)]`, so omitting
+  it would silently clear the group assignment (pinned by a vitest
+  PATCH-body assertion). Source verification: `CAT.fTax` is the only
+  live tax column (56 of 346 in the real database); `TAXLINE` is
+  **empty**; `Tax Rate Custom Pool` (5 rows — Money's standard
+  26-column US tax tables) is **dormant and unreferenced** →
+  deferred, **no new storage**; `CAT.dVat`/`CAT.fBusiness` are dead.
+  ETL policy unchanged: `tax` re-syncs **wholesale** (the family
+  policy) — an imported toggle re-syncs from the source at the next
+  ETL run, user-created rows never touched; no child propagation, no
+  balance change. it/en (14 keys × 2 dictionaries), both themes,
+  source immutable, synthetic data only. Tests: vitest **371** (31
+  files, +6 tax tests — the render/filters/search/mark-body-echo/
+  cancel flows + the empty-state count 5→6), e2e **64** (+1
+  «Tax category review» test: D11 mark/unmark, no child propagation,
+  the imported-row round trip, persistence across reload in both
+  views), smoke **113** and cargo workspace **255** unchanged (the
+  backend is untouched — no new endpoints, no schema bump).
+
+**Post-wave-2 (#31) baseline**: vitest 371 (31 files) · e2e 64 ·
+smoke 113 · cargo workspace 255 · desktop 99 commands · schema
+version 14 · version 0.1.0 · initial bundle 724.56 kB (warn-only
+against the 600 kB line — the 14×2 new i18n keys; the 1 MB error
+budget holds, the page chunk is lazy).
+
+Wave 2 is **closed** (#28, #30, #31 — all `ai:verified`); wave 3
+(EPIC Reports #27: #18 ∥ #19 → #20 → #21 → #24 → #25 → #26 → #22 →
+#23) is next under the standing «falli tutti» work order.

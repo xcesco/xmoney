@@ -1740,3 +1740,95 @@ in MiB and %) is measured in issue #12.
   bump 13 → 14 at the **five** sites (persistence, api, smoke, e2e,
   the desktop bootstrap test); the ETL `migrated` list pins 18
   families with the two new indices.
+
+## ADR-036 — Tax category surface: a review view over the existing `fTax` flag; Money's other tax columns are dormant (issue #31)
+
+- **Status**: accepted (2026-12-30, issue #31, wave 2)
+- **Context**: issue #31 asks for a dedicated tax-category setup view
+  (Money's «Imposta categorie di imposta»). XMoney already imports
+  `CAT.fTax` (`categories.tax` since migration 0001:
+  `tax INTEGER NOT NULL DEFAULT 0 CHECK (tax IN (0,1))`, re-synced by
+  the ETL), exposes the flag in the edit dialog (`dialog-tax`) and as
+  a badge in the tree. The acceptance adds: a view/filter to review
+  tax categories, find unmarked entries and change the status
+  **without opening each edit form**; a verification of whether Money
+  stores additional tax mappings beyond the flag; separation from
+  Raggruppamento/Classificazione; persistence after restart; visible
+  in both views; no silent propagation to children or balance
+  changes; imported **and** locally created categories tested; it/en
+  in both themes; the source immutable; synthetic data only. The
+  source probes (2026-12-29, `data/money.sqlite` +
+  `tools/build/schema.json`) established the semantics:
+  - `CAT.fTax` is **the only live tax column**: 56 of the 346 real
+    categories are flagged true.
+  - `TAXLINE` (Money's per-transaction tax lines) is **empty — 0
+    rows**: honest-empty, nothing to import or document beyond that.
+  - `Tax Rate Custom Pool` holds **5 rows** (TRSingle/TRJoint/
+    TRSeparate/TRHHouse/TRCustom — Money's standard 26-column US
+    tax tables: standard deduction 4250, marginal rates
+    15/28/31/36/39, cap-gains 20, …) but is **dormant and
+    unreferenced**: TAXLINE is empty and no `CAT` column points at
+    the pool.
+  - `CAT.dVat` is dead (345 NULLs + 1 zero) and `CAT.fBusiness` is
+    constant 0 over the whole tree.
+- **Decision**:
+  - **No new storage, no migration**: the flag is the contract. The
+    custom pool is **deferred** (a 26-column table with zero
+    consumers does not justify a migration; the wave-3 reports do not
+    read it) and the four dormant/dead columns are documented here
+    and in the schema doc as the verification result. The plan doc's
+    escape hatch («no new storage unless Money carries more than the
+    flag — verify») is honoured by the probes above.
+  - **The surface**: a **«Categorie di imposta» section on
+    `/categories`** between the tree and the groups — a flat review
+    list of **every** category (the API's `CATEGORIES_SELECT` order
+    `name COLLATE NOCASE, id`: no client-side sort), the marked-count
+    badge, a **tri-state ephemeral filter** (all/marked/unmarked —
+    a signal, never persisted, like the group filter), the page
+    search intersected with it, a `parentNameFor` **breadcrumb** on
+    child rows (the hierarchy context a flat 346-row list needs to
+    «find unmarked entries»), the per-row transaction count (the
+    balances-unchanged check made visible) and the #40 origin badge.
+    The filter is independent of the group filter — the tax axis
+    stays separate from Raggruppamento/Classificazione.
+  - **The toggle is a direct row action → D11 confirm** (mark: tone
+    positive; unmark: tone neutral; icon `receipt_long`). D11's
+    scope reading: dialog-edited fields do **not** confirm (the
+    dialog is the affordance — the existing `dialog-tax` checkbox
+    proves it); direct row-level state actions **do** (close/reopen,
+    clearing status, delete, record/skip). A bare mat-checkbox on the
+    row would also desync under zoneless change detection (a
+    cancelled confirm would leave it visually toggled).
+  - **The write path is reused, not extended**: `PATCH
+    /owned/categories/{id}` + the desktop `update_owned_category`
+    (the lockstep count stays **99**). The toggle **echoes**
+    `name`/`parent_id`/`group_id` with the new flag: the backend
+    UPDATE rewrites every column of the input and
+    `CategoryInput.group_id` is `#[serde(default)]` — omitting it
+    would silently clear the group assignment (the echo trap; pinned
+    by a vitest PATCH-body assertion).
+  - **No propagation, no balance change**: the flag lives on its own
+    row — children keep theirs (pinned by the e2e); the toggle
+    touches only `tax`, so transaction counts and balances are
+    untouched.
+  - **Persistence**: the owned-DB write survives restarts; the ETL
+    policy re-syncs `tax` **wholesale** on re-runs (the family
+    policy — `upsert_categories`' conflict clause includes `tax`),
+    so an imported category's toggle is re-synced from the source at
+    the next ETL, while locally created rows (`source_id IS NULL`)
+    never conflict. The section subtitle documents this. `group_id`
+    stays seed-once (ADR-034) — the echo above is what keeps it.
+  - **Transport/UI**: it/en (14 new keys × 2 dictionaries), both
+    themes through the existing tokens, the source immutable (read
+    probes only), synthetic data only (the e2e creates uniquely
+    named rows on the accumulating volume).
+- **Consequences**: the acceptance's «additional tax mappings»
+  clause is resolved by **verification, not storage**: TAXLINE
+  honest-empty, the custom pool dormant/unreferenced (deferred),
+  dVat/fBusiness dead — a future tax view (wave-3 reports) can pick
+  the pool up without re-probing. The tax surface is **frontend-
+  only**: cargo 255, desktop 6, schema version 14 and the 99-command
+  lockstep are untouched; the baselines move only on the frontend
+  (vitest 365 → 371, e2e 63 → 64). The review list makes the flag
+  auditable at a glance (marked count + unmarked filter) and the
+  breadcrumb keeps the hierarchy legible on a flat list.

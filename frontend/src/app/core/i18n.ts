@@ -379,6 +379,24 @@ export const it = {
   'categories.classifications.item.dialog.parent': 'Voce padre',
   'categories.classifications.item.dialog.parentNone': '— primo livello —',
   'categories.classifications.item.dialog.save': 'Salva',
+  // Issue #31 — the tax category review surface (CAT.fTax).
+  'categories.tax.title': 'Categorie di imposta',
+  'categories.tax.subtitle':
+    'La segnalazione fiscale di ogni categoria (CAT.fTax): revisionala e cambiala qui senza aprire la modifica. Non si propaga alle categorie figlie; un ri-import la ri-sincronizza dal sorgente.',
+  'categories.tax.filter': 'Filtro fiscali',
+  'categories.tax.filter.all': 'Tutte le categorie',
+  'categories.tax.filter.marked': 'Solo segnate',
+  'categories.tax.filter.unmarked': 'Solo non segnate',
+  'categories.tax.count': 'categorie segnate come fiscali',
+  'categories.tax.mark': 'Segna come fiscale',
+  'categories.tax.unmark': 'Rimuovi segnalazione fiscale',
+  'categories.tax.confirmMark.title': 'Segnare la categoria come fiscale?',
+  'categories.tax.confirmMark.message':
+    '«{name}» sarà segnalata come categoria fiscale. I figli non ereditano la segnalazione.',
+  'categories.tax.confirmUnmark.title': 'Rimuovere la segnalazione fiscale?',
+  'categories.tax.confirmUnmark.message':
+    '«{name}» non sarà più segnalata come categoria fiscale.',
+  'categories.tax.noResults': 'Nessuna categoria corrisponde al filtro.',
   'categories.payees.title': 'Controparti',
   'categories.payees.new': 'Nuova controparte',
   'categories.payees.showHidden': 'Mostra le nascoste',
@@ -1410,6 +1428,23 @@ export const en: Record<TranslationKey, string> = {
   'categories.classifications.item.dialog.parent': 'Parent item',
   'categories.classifications.item.dialog.parentNone': '— top level —',
   'categories.classifications.item.dialog.save': 'Save',
+  'categories.tax.title': 'Tax categories',
+  'categories.tax.subtitle':
+    'The tax flag of every category (CAT.fTax): review and change it here without opening the edit form. It never propagates to child categories; a re-import re-syncs it from the source.',
+  'categories.tax.filter': 'Tax filter',
+  'categories.tax.filter.all': 'All categories',
+  'categories.tax.filter.marked': 'Marked only',
+  'categories.tax.filter.unmarked': 'Unmarked only',
+  'categories.tax.count': 'categories marked as tax-related',
+  'categories.tax.mark': 'Mark as tax category',
+  'categories.tax.unmark': 'Remove the tax flag',
+  'categories.tax.confirmMark.title': 'Mark the category as tax-related?',
+  'categories.tax.confirmMark.message':
+    '"{name}" will be marked as a tax category. Children do not inherit the flag.',
+  'categories.tax.confirmUnmark.title': 'Remove the tax flag?',
+  'categories.tax.confirmUnmark.message':
+    '"{name}" will no longer be marked as a tax category.',
+  'categories.tax.noResults': 'No category matches the filter.',
   'categories.payees.title': 'Payees',
   'categories.payees.new': 'New payee',
   'categories.payees.showHidden': 'Show hidden',

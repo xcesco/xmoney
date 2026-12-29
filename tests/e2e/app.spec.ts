@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '@playwright/test';
 
 /**
  * XMoney end-to-end flows (Tasks 001–005):
@@ -1528,6 +1528,145 @@ test.describe('Classifications (issue #30)', () => {
     await expect(confirm3).toContainText(dimName);
     await confirm3.getByTestId('confirm-accept').click();
     await expect(panel).toHaveCount(0);
+  });
+});
+
+/**
+ * Selects a tax-filter option, waiting the panel's exit out before the
+ * next trigger click (the #28 mid-exit trap: an immediate re-click can
+ * toggle a mid-exit panel shut).
+ */
+async function pickTaxFilter(page: Page, label: RegExp): Promise<void> {
+  await page.getByTestId('tax-filter').click();
+  const option = page.locator('mat-option', { hasText: label }).first();
+  await expect(option).toBeVisible();
+  await option.click();
+  await expect(option).toBeHidden();
+}
+
+test.describe('Tax category review (issue #31)', () => {
+  test('marks and unmarks through the D11 confirm, never propagates to children and persists across reloads', async ({
+    page,
+  }) => {
+    // The ETL carries the source's CAT.fTax flags: a fresh volume still
+    // has imported marked categories (real: 56 marked, fixture: 1 —
+    // shape-based assertions, never the exact count).
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/categories');
+    const section = page.getByTestId('tax-section');
+    await expect(section).toBeVisible();
+
+    const suffix = Date.now();
+    const parentName = `E2E Tasse ${suffix}`;
+    const childName = `E2E Figlio Tasse ${suffix}`;
+
+    // Locally created parent + child (the acceptance tests imported
+    // AND locally created categories). Both start unmarked. The row
+    // lookup scopes to the name cell: a child's breadcrumb carries
+    // its parent's name, a bare row hasText would match both.
+    const taxRow = (name: string) =>
+      section
+        .getByTestId('tax-row')
+        .filter({ has: page.locator('.name-cell__text', { hasText: new RegExp(`^${name}$`) }) })
+        .last();
+    const taxBadge = (row: Locator) =>
+      row.getByTestId('xm-badge').filter({ hasText: /Fiscale|Tax/ });
+
+    await page.getByTestId('categories-new').click();
+    await expect(page.getByTestId('category-dialog-title')).toBeVisible();
+    await page.getByTestId('dialog-name').fill(parentName);
+    await page.getByTestId('dialog-save').click();
+    await expect(page.getByTestId('category-dialog-title')).toBeHidden();
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+
+    await page.getByTestId('categories-new').click();
+    await page.getByTestId('dialog-name').fill(childName);
+    await page.getByTestId('dialog-parent').click();
+    await page.locator('mat-option', { hasText: parentName }).last().click();
+    await page.getByTestId('dialog-save').click();
+    await expect(page.getByTestId('category-dialog-title')).toBeHidden();
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+
+    const parentRow = taxRow(parentName);
+    const childRow = taxRow(childName);
+    await expect(parentRow).toBeVisible();
+    await expect(childRow).toBeVisible();
+    await expect(taxBadge(parentRow)).toHaveCount(0);
+
+    // Mark the parent through the D11 confirmation.
+    await parentRow.getByTestId('tax-toggle').click();
+    const confirm = page.getByTestId('confirm-dialog');
+    await expect(confirm).toContainText(parentName);
+    await confirm.getByTestId('confirm-accept').click();
+    await expect(taxBadge(parentRow)).toBeVisible();
+    // The child never inherits the flag (the acceptance's «do not
+    // silently propagate to child categories»).
+    await expect(taxBadge(childRow)).toHaveCount(0);
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+
+    // The marked filter keeps the flagged rows only; an imported
+    // marked row exists in either source — toggle it off (it leaves
+    // the filtered view) and back on.
+    await pickTaxFilter(page, /Solo segnate|Marked only/);
+    await expect(taxBadge(parentRow)).toBeVisible();
+    const importedMarked = section
+      .getByTestId('tax-row')
+      .filter({ has: page.getByTestId('xm-badge').filter({ hasText: /Fiscale|Tax/ }) })
+      .filter({ has: page.getByTestId('xm-badge').filter({ hasText: /Importato|Imported/ }) })
+      .first();
+    await expect(importedMarked).toBeVisible();
+    const importedId = await importedMarked.getAttribute('data-id');
+    await importedMarked.getByTestId('tax-toggle').click();
+    const confirmOff = page.getByTestId('confirm-dialog');
+    await expect(confirmOff).toContainText(/Rimuovere|Remove/);
+    await confirmOff.getByTestId('confirm-accept').click();
+    const importedRow = section.locator(`[data-testid="tax-row"][data-id="${importedId}"]`);
+    await expect(importedRow).toHaveCount(0);
+
+    // Restore the source state and check the unmarked filter: the
+    // parent (now marked) drops out, the child stays.
+    await pickTaxFilter(page, /Tutte le categorie|All categories/);
+    await importedRow.getByTestId('tax-toggle').click();
+    const confirmOn = page.getByTestId('confirm-dialog');
+    await expect(confirmOn).toContainText(/Segnare|Mark the/);
+    await confirmOn.getByTestId('confirm-accept').click();
+    await expect(taxBadge(importedRow)).toBeVisible();
+    await pickTaxFilter(page, /Solo non segnate|Unmarked only/);
+    await expect(parentRow).toHaveCount(0);
+    await expect(childRow).toBeVisible();
+    await expect(taxBadge(childRow)).toHaveCount(0);
+
+    // The change persists across a reload (the owned database is the
+    // store) and is visible in BOTH views: the tree badge and the
+    // tax row's badge. The filter is ephemeral: the reload resets it.
+    await page.reload();
+    await expect(section).toBeVisible();
+    const treeRow = page
+      .getByTestId('category-table')
+      .getByTestId('category-row')
+      .filter({ has: page.locator('.name-cell__text', { hasText: new RegExp(`^${parentName}$`) }) })
+      .last();
+    await expect(treeRow.getByTestId('xm-badge').filter({ hasText: /Fiscale|Tax/ })).toBeVisible();
+    await expect(taxBadge(taxRow(parentName))).toBeVisible();
+
+    // Unmark again: the locally created row goes back to unmarked and
+    // the child is untouched (still unmarked, still parented).
+    const markedParent = taxRow(parentName);
+    await markedParent.getByTestId('tax-toggle').click();
+    const confirm2 = page.getByTestId('confirm-dialog');
+    await expect(confirm2).toContainText(parentName);
+    await expect(confirm2).toContainText(/Rimuovere|Remove/);
+    await confirm2.getByTestId('confirm-accept').click();
+    await expect(taxBadge(markedParent)).toHaveCount(0);
+    await expect(taxBadge(taxRow(childName))).toHaveCount(0);
   });
 });
 
