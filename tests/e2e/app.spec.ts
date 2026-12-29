@@ -1216,9 +1216,12 @@ test.describe('Categories & payees (Task 008)', () => {
       .filter({ hasText: categoryName })
       .last();
     await expect(categoryRow).toBeVisible();
-    // Migrated-source provenance badge on the fixture rows; the new
-    // row carries no provenance badge.
-    await expect(page.getByTestId('category-table')).toContainText(/Creato in XMoney|Created in XMoney/);
+    // The provenance badge is reserved for imports: the ETL rows
+    // carry it, the new row (source_id null) carries none.
+    await expect(page.getByTestId('category-table')).toContainText(
+      /Importato da Money|Imported from Money/,
+    );
+    await expect(categoryRow).not.toContainText(/Importato da Money|Imported from Money/);
     // Wait the snackbar out so it does not intercept the next click.
     await expect(
       page.locator('.mdc-snackbar, mat-snack-bar-container').first(),

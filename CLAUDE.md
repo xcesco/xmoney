@@ -1224,6 +1224,19 @@ machine/session specifics learned while building Tasks 001–003.
   stamp keeps accumulated volumes apart); the 409 body is probed with
   the `env DATA=… sh -c 'printf "%s" "$DATA" | grep …'` idiom.
 
+## Frontend pitfalls (issue #40 — origin badge)
+
+- **The origin badge is reserved for Money imports**: it renders only
+  on `source_id !== null` («Importato da Money» / "Imported from
+  Money"); `null` carries **no badge** (the absence IS the
+  "created in XMoney" marker). The keys
+  `accounts.source.xmoney`/`categories.source.xmoney` were deleted
+  from both dictionaries (the typed union enforces that no template
+  still references them); the budget page reuses
+  `accounts.source.money`. Tax/status badges and the investments
+  manual/market quote-source badges are untouched — future pages
+  showing provenance follow the same axis.
+
 ## Git
 
 - Branch `master`; remote `origin` = `git@github.com:xcesco/xmoney.git`

@@ -125,9 +125,9 @@
                 >
                   <td class="name-cell">
                     {{ lineLabel(row.item.category_name) }}
-                    @if (row.item.source_id === null) {
+                    @if (row.item.source_id !== null) {
                       <xm-badge
-                        [label]="settings.t('accounts.source.xmoney')"
+                        [label]="settings.t('accounts.source.money')"
                         tone="info"
                       />
                     }

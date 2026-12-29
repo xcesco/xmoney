@@ -144,8 +144,8 @@
                             {{ account.institution }}
                           </span>
                         }
-                        @if (account.source_id === null) {
-                          <xm-badge [label]="settings.t('accounts.source.xmoney')" tone="info" />
+                        @if (account.source_id !== null) {
+                          <xm-badge [label]="settings.t('accounts.source.money')" tone="info" />
                         }
                       </span>
                     </div>

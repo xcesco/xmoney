@@ -216,19 +216,20 @@ describe('AccountsComponent', () => {
     );
   });
 
-  it('marks XMoney-created accounts (source_id null) with the provenance badge', () => {
+  it('marks Money-imported accounts with the provenance badge', () => {
     const root = render();
+    const imported = Array.from(root.querySelectorAll('[data-testid="account-row"]')).find((row) =>
+      row.textContent?.includes('Conto corrente'),
+    );
+    expect(imported?.querySelector('[data-testid="xm-badge"]')?.textContent).toContain(
+      'Importato da Money',
+    );
     const created = Array.from(root.querySelectorAll('[data-testid="account-row"]')).find((row) =>
       row.textContent?.includes('Conto creato'),
     );
-    expect(created?.querySelector('[data-testid="xm-badge"]')?.textContent).toContain(
-      'Creato in XMoney',
-    );
-    const migrated = Array.from(root.querySelectorAll('[data-testid="account-row"]')).find((row) =>
-      row.textContent?.includes('Conto corrente'),
-    );
-    // No provenance badge for migrated rows.
-    expect(migrated?.querySelector('[data-testid="xm-badge"]')?.textContent).toContain('Aperto');
+    // The badge is reserved for imports: an XMoney-created row carries
+    // no provenance badge — the status badge is the only one left.
+    expect(created?.querySelector('[data-testid="xm-badge"]')?.textContent).toContain('Aperto');
   });
 
   it('filters rows by the search box on name or institution', () => {

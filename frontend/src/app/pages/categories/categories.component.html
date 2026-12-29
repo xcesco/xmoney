@@ -102,8 +102,8 @@
                   @if (row.category.tax) {
                     <xm-badge [label]="settings.t('categories.tax')" tone="info" />
                   }
-                  @if (row.category.source_id === null) {
-                    <xm-badge [label]="settings.t('categories.source.xmoney')" tone="info" />
+                  @if (row.category.source_id !== null) {
+                    <xm-badge [label]="settings.t('categories.source.money')" tone="info" />
                   }
                   @if (row.childCount > 0) {
                     <span class="child-count" [matTooltip]="settings.t('categories.childCount')">
@@ -195,8 +195,8 @@
                     @if (payee.hidden) {
                       <xm-badge [label]="settings.t('categories.payees.hidden')" tone="neutral" />
                     }
-                    @if (payee.source_id === null) {
-                      <xm-badge [label]="settings.t('categories.source.xmoney')" tone="info" />
+                    @if (payee.source_id !== null) {
+                      <xm-badge [label]="settings.t('categories.source.money')" tone="info" />
                     }
                   </span>
                 </div>

@@ -142,13 +142,19 @@ describe('CategoriesComponent', () => {
     // The child sits in the SIC table as a category *name*, so scope
     // the assertion to the category table itself.
     expect(table.textContent).not.toContain('Supermercato');
-    // Provenance badge on the XMoney-created row, tax badge on Stipendio.
+    // The provenance badge is reserved for imports: imported rows
+    // carry it (the tax badge stays FIRST on Stipendio), and the
+    // XMoney-created row carries none.
+    const alimentari = Array.from(categoryRows(root)).find((row) =>
+      row.textContent?.includes('Alimentari'),
+    );
+    expect(alimentari?.querySelector('[data-testid="xm-badge"]')?.textContent).toContain(
+      'Importato da Money',
+    );
     const libera = Array.from(categoryRows(root)).find((row) =>
       row.textContent?.includes('Libera'),
     );
-    expect(libera?.querySelector('[data-testid="xm-badge"]')?.textContent).toContain(
-      'Creato in XMoney',
-    );
+    expect(libera?.querySelector('[data-testid="xm-badge"]')).toBeNull();
     const stipendio = Array.from(categoryRows(root)).find((row) =>
       row.textContent?.includes('Stipendio'),
     );
