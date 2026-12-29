@@ -1,6 +1,6 @@
 //! The typed IPC command surface (issue #2, item 3).
 //!
-//! One `#[tauri::command]` per frontend API method — the same 91
+//! One `#[tauri::command]` per frontend API method — the same 99
 //! operations the REST handlers serve, calling the **same** core
 //! services and the **same** transport-neutral [`ApiError`] codes, so
 //! the frontend's error branches (`isSourceMissing`, the 409/404/422
@@ -44,7 +44,8 @@ use xmoney_core::models::{
 };
 use xmoney_core::owned::{
     AccountInput, AnnualReport, BudgetInput, BudgetItemInput, BudgetVariance, CashFlowProjection,
-    CategoryInput, CurrencyInput, FxQuote, GroupInput, ImportLineage, ListingInput,
+    CategoryInput, ClassificationInput, ClassificationItemInput, CurrencyInput, FxQuote,
+    GroupInput, ImportLineage, ListingInput, OwnedClassification, OwnedClassificationItem,
     OccurrenceInput, OccurrenceQuery, OwnedAccess, OwnedAccount, OwnedBudget, OwnedBudgetItem,
     OwnedCategory, OwnedCurrency, OwnedGroup, OwnedListing, OwnedInvestmentTransaction,
     OwnedOccurrence, OwnedPayee,
@@ -315,6 +316,8 @@ pub async fn owned_transactions(
     account: Option<i64>,
     category: Option<i64>,
     payee: Option<i64>,
+    classification_1: Option<i64>,
+    classification_2: Option<i64>,
     status: Option<String>,
     q: Option<String>,
     from: Option<String>,
@@ -324,8 +327,20 @@ pub async fn owned_transactions(
 ) -> CmdResult<OwnedTransactionPage> {
     let owned = state.owned.clone();
     run(move || {
-        OwnedTransactionQuery::new(account, category, payee, status, q, from, to, limit, offset)
-            .and_then(|query| owned.owned_transactions(&query))
+        OwnedTransactionQuery::new(
+            account,
+            category,
+            payee,
+            classification_1,
+            classification_2,
+            status,
+            q,
+            from,
+            to,
+            limit,
+            offset,
+        )
+        .and_then(|query| owned.owned_transactions(&query))
     })
     .await
 }
@@ -400,6 +415,77 @@ pub async fn update_owned_group(
 pub async fn delete_owned_group(state: State<'_, AppState>, id: i64) -> CmdResult<()> {
     let owned = state.owned.clone();
     run(move || owned.delete_group(id)).await
+}
+
+// -- Classifications (issue #30) ----------------------------------------------
+
+#[tauri::command]
+pub async fn owned_classifications(
+    state: State<'_, AppState>,
+) -> CmdResult<Vec<OwnedClassification>> {
+    let owned = state.owned.clone();
+    run(move || owned.owned_classifications()).await
+}
+
+#[tauri::command]
+pub async fn create_owned_classification(
+    state: State<'_, AppState>,
+    input: ClassificationInput,
+) -> CmdResult<OwnedClassification> {
+    let owned = state.owned.clone();
+    run(move || owned.create_classification(&input)).await
+}
+
+#[tauri::command]
+pub async fn update_owned_classification(
+    state: State<'_, AppState>,
+    id: i64,
+    input: ClassificationInput,
+) -> CmdResult<OwnedClassification> {
+    let owned = state.owned.clone();
+    run(move || owned.update_classification(id, &input)).await
+}
+
+#[tauri::command]
+pub async fn delete_owned_classification(state: State<'_, AppState>, id: i64) -> CmdResult<()> {
+    let owned = state.owned.clone();
+    run(move || owned.delete_classification(id)).await
+}
+
+#[tauri::command]
+pub async fn owned_classification_items(
+    state: State<'_, AppState>,
+) -> CmdResult<Vec<OwnedClassificationItem>> {
+    let owned = state.owned.clone();
+    run(move || owned.owned_classification_items()).await
+}
+
+#[tauri::command]
+pub async fn create_owned_classification_item(
+    state: State<'_, AppState>,
+    input: ClassificationItemInput,
+) -> CmdResult<OwnedClassificationItem> {
+    let owned = state.owned.clone();
+    run(move || owned.create_classification_item(&input)).await
+}
+
+#[tauri::command]
+pub async fn update_owned_classification_item(
+    state: State<'_, AppState>,
+    id: i64,
+    input: ClassificationItemInput,
+) -> CmdResult<OwnedClassificationItem> {
+    let owned = state.owned.clone();
+    run(move || owned.update_classification_item(id, &input)).await
+}
+
+#[tauri::command]
+pub async fn delete_owned_classification_item(
+    state: State<'_, AppState>,
+    id: i64,
+) -> CmdResult<()> {
+    let owned = state.owned.clone();
+    run(move || owned.delete_classification_item(id)).await
 }
 
 #[tauri::command]

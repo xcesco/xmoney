@@ -65,9 +65,14 @@ CREATE TABLE CAT (
 -- Category groups (issue #28): the reduced mirror of the real export's
 -- CT (hct/szFull/fldTrn/szFullAlt/ctid/dtSerial — the extra columns are
 -- constant/unused there). The ETL imports it into `category_groups`.
+-- Issue #30: the same table doubles as the CLASSIFICATION dimensions
+-- when `hct <> 0`; `ctid` is the newer-schema column that fixes the
+-- positional slot (1 = Classificazione 1, 2 = Classificazione 2) the
+-- `TRN.hcls1`/`hcls2` assignment columns reference.
 CREATE TABLE CT (
     hct    INTEGER PRIMARY KEY,
-    szFull TEXT
+    szFull TEXT,
+    ctid   INTEGER
 );
 
 CREATE TABLE PAY (
@@ -98,7 +103,12 @@ CREATE TABLE TRN (
     fFlag       INTEGER,
     lHcrncUser  INTEGER,
     amtUser     REAL,
-    frq         INTEGER
+    frq         INTEGER,
+    -- Issue #30 columns: the classification assignment handles
+    -- (Classificazione 1/2). `-1` and NULL both mean "none"; the
+    -- handle names a CAT row whose `hct <> 0` (a classification item).
+    hcls1       INTEGER,
+    hcls2       INTEGER
 );
 
 CREATE TABLE TRN_XFER (
@@ -284,8 +294,8 @@ INSERT INTO CAT VALUES (13, 'Tempo libero', NULL, 0, 0, 1);
 INSERT INTO CAT VALUES (14, 'Ristoranti', 13, 1, 0, 1);
 INSERT INTO CAT VALUES (15, 'Viaggi', 13, 1, 0, NULL);
 
-INSERT INTO CT VALUES (1, 'Spese');
-INSERT INTO CT VALUES (2, 'Redditi');
+INSERT INTO CT VALUES (1, 'Spese', 1);
+INSERT INTO CT VALUES (2, 'Redditi', 2);
 
 INSERT INTO PAY VALUES (100, 'Supermercati Test', 0);
 INSERT INTO PAY VALUES (101, 'Datore Test', 1);
@@ -338,14 +348,20 @@ INSERT INTO CRNC_EXCHG VALUES (43, 24, 1936.27, '2001-01-10', 0);
 -- frq mirrors the real export's repetition enum (-1 = none, 3 =
 -- monthly, 4 = quarterly, 5 = yearly). Rows 1001/1004 are the two
 -- recurrence families the ETL backfill groups (Task 010, ADR-021).
-INSERT INTO TRN (htrn, hacct, hcat, hpay, hsec, dt, amt, amtVat, mMemo, fFlag, lHcrncUser, amtUser, frq) VALUES
-    (1000, 1, 10, 100, NULL, '2026-01-05', -50.25, 11.05, 'spesa test', 0, 43, -50.25, -1),
-    (1001, 1, 12, 101, NULL, '2026-02-01', 1500.00, NULL, 'stipendio test', 0, 43, 1500.00, 3),
-    (1002, 2, NULL, NULL, NULL, '2026-03-15', 100.00, NULL, NULL, 0, 43, 100.00, -1),
-    (1003, 3, 11, 100, NULL, '2001-06-01', -97000.00, NULL, 'spesa in lire', 0, 43, -97.0, -1),
-    (1004, 1, 10, NULL, 200, '2026-04-20', -10.00, NULL, NULL, 0, 43, -10.00, 5),
-    (1005, 2, 12, 101, NULL, '2026-05-05', 25.50, NULL, NULL, 1, 43, 25.50, -1),
-    (1006, 1, NULL, NULL, NULL, NULL, 0.0, NULL, NULL, 0, 43, 0.0, -1);
+-- hcls1/hcls2 (issue #30) exercise every assignment shape: a valid
+-- handle (1000→10 dim 1, 1001→12 dim 2), the `-1`/NULL "none"
+-- sentinels (1002, 1004), a dangling handle naming a NON-item category
+-- (1006→15: Viaggi has hct NULL, so the assignment resolves NULL),
+-- and a cross-slot assignment (1005: hcls2 names item 14, a dim-1
+-- item — the ETL never enforces the slot coupling, ADR-035).
+INSERT INTO TRN (htrn, hacct, hcat, hpay, hsec, dt, amt, amtVat, mMemo, fFlag, lHcrncUser, amtUser, frq, hcls1, hcls2) VALUES
+    (1000, 1, 10, 100, NULL, '2026-01-05', -50.25, 11.05, 'spesa test', 0, 43, -50.25, -1, 10, NULL),
+    (1001, 1, 12, 101, NULL, '2026-02-01', 1500.00, NULL, 'stipendio test', 0, 43, 1500.00, 3, NULL, 12),
+    (1002, 2, NULL, NULL, NULL, '2026-03-15', 100.00, NULL, NULL, 0, 43, 100.00, -1, -1, NULL),
+    (1003, 3, 11, 100, NULL, '2001-06-01', -97000.00, NULL, 'spesa in lire', 0, 43, -97.0, -1, 11, NULL),
+    (1004, 1, 10, NULL, 200, '2026-04-20', -10.00, NULL, NULL, 0, 43, -10.00, 5, NULL, -1),
+    (1005, 2, 12, 101, NULL, '2026-05-05', 25.50, NULL, NULL, 1, 43, 25.50, -1, NULL, 14),
+    (1006, 1, NULL, NULL, NULL, NULL, 0.0, NULL, NULL, 0, 43, 0.0, -1, 15, NULL);
 
 INSERT INTO TRN_XFER VALUES (1001, 1002);
 INSERT INTO TRN_XFER VALUES (1005, 1006);

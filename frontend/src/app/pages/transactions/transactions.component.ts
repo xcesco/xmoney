@@ -27,6 +27,8 @@ import { TranslationKey } from '../../core/i18n';
 import {
   OwnedAccount,
   OwnedCategory,
+  OwnedClassification,
+  OwnedClassificationItem,
   OwnedPayee,
   OwnedTransaction,
   OwnedTransactionPage,
@@ -180,6 +182,8 @@ export class TransactionsComponent {
   protected readonly accountFilter = signal<number | null>(null);
   protected readonly categoryFilter = signal<number | null>(null);
   protected readonly payeeFilter = signal<number | null>(null);
+  protected readonly classification1Filter = signal<number | null>(null);
+  protected readonly classification2Filter = signal<number | null>(null);
   protected readonly statusFilter = signal<TransactionStatus | null>(null);
   protected readonly memoQuery = signal('');
   protected readonly fromFilter = signal('');
@@ -193,8 +197,22 @@ export class TransactionsComponent {
   protected readonly accounts = signal<OwnedAccount[]>([]);
   protected readonly categories = signal<OwnedCategory[]>([]);
   protected readonly payees = signal<OwnedPayee[]>([]);
+  protected readonly classifications = signal<OwnedClassification[]>([]);
+  protected readonly classificationItems = signal<OwnedClassificationItem[]>([]);
   protected readonly loading = signal(true);
   protected readonly errorMessage = signal<string | null>(null);
+
+  /**
+   * Filter vocabulary for one classification dimension: the items of
+   * the dimension sitting at that column slot. Money's schema has
+   * exactly two dimensions; a third one (user-created or an exotic
+   * source) has no register column and stays unfiltered.
+   */
+  protected dimensionItems(slot: number): OwnedClassificationItem[] {
+    const dimension = this.classifications().find((c) => c.slot === slot);
+    if (!dimension) return [];
+    return this.classificationItems().filter((i) => i.classification_id === dimension.id);
+  }
 
   /** True when any filter deviates from its default (empty vs no-results). */
   protected readonly anyFilterActive = computed(
@@ -202,6 +220,8 @@ export class TransactionsComponent {
       this.accountFilter() !== null ||
       this.categoryFilter() !== null ||
       this.payeeFilter() !== null ||
+      this.classification1Filter() !== null ||
+      this.classification2Filter() !== null ||
       this.statusFilter() !== null ||
       this.memoQuery().trim().length > 0 ||
       this.fromFilter().trim().length > 0 ||
@@ -243,13 +263,17 @@ export class TransactionsComponent {
       accounts: this.api.ownedAccounts(),
       categories: this.api.ownedCategories(),
       payees: this.api.ownedPayees(),
+      classifications: this.api.ownedClassifications(),
+      classificationItems: this.api.ownedClassificationItems(),
     })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: ({ accounts, categories, payees }) => {
+        next: ({ accounts, categories, payees, classifications, classificationItems }) => {
           this.accounts.set(accounts);
           this.categories.set(categories);
           this.payees.set(payees);
+          this.classifications.set(classifications);
+          this.classificationItems.set(classificationItems);
         },
         error: () => undefined,
       });
@@ -294,6 +318,8 @@ export class TransactionsComponent {
     this.accountFilter.set(null);
     this.categoryFilter.set(null);
     this.payeeFilter.set(null);
+    this.classification1Filter.set(null);
+    this.classification2Filter.set(null);
     this.statusFilter.set(null);
     this.memoQuery.set('');
     this.fromFilter.set('');
@@ -356,6 +382,8 @@ export class TransactionsComponent {
         accounts: this.accounts(),
         categories: this.categories(),
         payees: this.payees(),
+        classifications: this.classifications(),
+        classificationItems: this.classificationItems(),
       },
     });
     ref.afterClosed().subscribe((result: { saved: boolean } | undefined) => {
@@ -403,6 +431,8 @@ export class TransactionsComponent {
         account: this.accountFilter() ?? undefined,
         category: this.categoryFilter() ?? undefined,
         payee: this.payeeFilter() ?? undefined,
+        classification1: this.classification1Filter() ?? undefined,
+        classification2: this.classification2Filter() ?? undefined,
         status: this.statusFilter() ?? undefined,
         q: memo.length > 0 ? memo : undefined,
         from: from.length > 0 ? from : undefined,

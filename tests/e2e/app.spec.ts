@@ -478,10 +478,11 @@ test.describe('Owned database (Task 003) + ETL (Task 004)', () => {
     // (Task 010), the budgets write path (Task 011), the investments
     // family (Task 012), the currencies write path (issue #1), the
     // import lineage (issue #1), the market-data listings (issue #7),
-    // the securities write path (issue #38) and the category groups
-    // (issue #28), all migrations recorded.
-    expect(body.schema_version).toBe(13);
-    expect(body.migrations).toHaveLength(13);
+    // the securities write path (issue #38), the category groups
+    // (issue #28) and the classifications (issue #30), all migrations
+    // recorded.
+    expect(body.schema_version).toBe(14);
+    expect(body.migrations).toHaveLength(14);
     expect(body.migrations[0].name).toBe('0001_init');
     expect(body.migrations[1].name).toBe('0002_accounts_write');
     expect(body.migrations[2].name).toBe('0003_transaction_status');
@@ -495,6 +496,7 @@ test.describe('Owned database (Task 003) + ETL (Task 004)', () => {
     expect(body.migrations[10].name).toBe('0011_market_data');
     expect(body.migrations[11].name).toBe('0012_securities_write');
     expect(body.migrations[12].name).toBe('0013_category_groups');
+    expect(body.migrations[13].name).toBe('0014_classifications');
     for (const migration of body.migrations) {
       expect(typeof migration.applied_at).toBe('string');
     }
@@ -527,18 +529,26 @@ test.describe('Owned database (Task 003) + ETL (Task 004)', () => {
     // `sic_codes` between payees and accounts; Task 012 splices the
     // investment family between accounts and transactions; issue #28
     // splices `category_groups` between currencies and categories —
-    // groups are the parents of the category tree); Task 010 appends
-    // the `recurrences` backfill as the last family (outside the FK
-    // order — it only reads `transactions`, never writes it).
-    expect(report.migrated).toHaveLength(16);
+    // groups are the parents of the category tree; issue #30 splices
+    // `classifications`/`classification_items` right after the groups
+    // (the dimensions are the parents of the item tree); Task 010
+    // appends the `recurrences` backfill as the last family (outside
+    // the FK order — it only reads `transactions`, never writes it).
+    expect(report.migrated).toHaveLength(18);
     expect(report.migrated[0].table).toBe('currencies');
     expect(report.migrated[1].table).toBe('category_groups');
-    expect(report.migrated[4].table).toBe('sic_codes');
-    expect(report.migrated[6].table).toBe('securities');
-    expect(report.migrated[14].table).toBe('budget_items');
-    expect(report.migrated[15].table).toBe('recurrences');
+    expect(report.migrated[2].table).toBe('classifications');
+    expect(report.migrated[3].table).toBe('classification_items');
+    expect(report.migrated[6].table).toBe('sic_codes');
+    expect(report.migrated[8].table).toBe('securities');
+    expect(report.migrated[16].table).toBe('budget_items');
+    expect(report.migrated[17].table).toBe('recurrences');
     for (const m of report.migrated) {
       expect(typeof m.table).toBe('string');
+      // Issue #30: the REAL source carries zero dimension rows (its
+      // single CT row is the degenerate hct = 0 «Categoria») — the
+      // honest count is 0, so the strict pin only applies elsewhere.
+      if (m.table === 'classifications' || m.table === 'classification_items') continue;
       expect(m.rows).toBeGreaterThan(0);
     }
     // Reconciliation checks exist and all passed.
@@ -1428,6 +1438,96 @@ test.describe('Category groups (issue #28)', () => {
     await confirm.getByTestId('confirm-accept').click();
     await expect(groupRow).toHaveCount(0);
     await expect(categoryRow.getByTestId('category-group')).toHaveText('—');
+  });
+});
+
+test.describe('Classifications (issue #30)', () => {
+  test('creates a dimension with an item tree, promotes on delete and cleans up', async ({
+    page,
+  }) => {
+    await page.goto('/categories');
+    const section = page.getByTestId('classification-section');
+    await expect(section).toBeVisible();
+
+    const suffix = Date.now();
+    const dimName = `E2E Dim ${suffix}`;
+    const rootName = `E2E Radice ${suffix}`;
+    const childName = `E2E Figlio ${suffix}`;
+
+    // The real source carries no dimension rows (its single CT row is
+    // the degenerate hct = 0 «Categoria») — the create path is what
+    // makes the vocabulary usable from a clean volume. The volume
+    // keeps every run's rows: unique names + .last() keep this run's
+    // apart (user-created dimensions have no slot, so they sort
+    // first and by name — the newest timestamp lands last).
+    await page.getByTestId('classification-new').click();
+    await expect(page.getByTestId('classification-dialog-title')).toBeVisible();
+    await page.getByTestId('dialog-name').fill(dimName);
+    await page.getByTestId('dialog-save').click();
+    await expect(page.getByTestId('classification-dialog-title')).toBeHidden();
+    const panel = section
+      .getByTestId('classification-panel')
+      .filter({ hasText: dimName })
+      .last();
+    await expect(panel).toBeVisible();
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+
+    // Root item under the new dimension.
+    await panel.getByTestId('classification-item-new').click();
+    await expect(page.getByTestId('item-dialog-title')).toBeVisible();
+    await page.getByTestId('dialog-name').fill(rootName);
+    await page.getByTestId('dialog-classification').click();
+    await page.locator('mat-option', { hasText: dimName }).last().click();
+    await page.getByTestId('dialog-save').click();
+    await expect(page.getByTestId('item-dialog-title')).toBeHidden();
+    await expect(
+      panel.getByTestId('classification-item-row').filter({ hasText: rootName }),
+    ).toBeVisible();
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+
+    // Child item with a same-dimension parent (indented one level).
+    await panel.getByTestId('classification-item-new').click();
+    await page.getByTestId('dialog-name').fill(childName);
+    await page.getByTestId('dialog-classification').click();
+    await page.locator('mat-option', { hasText: dimName }).last().click();
+    await page.getByTestId('dialog-parent').click();
+    await page.locator('mat-option', { hasText: rootName }).first().click();
+    await page.getByTestId('dialog-save').click();
+    await expect(page.getByTestId('item-dialog-title')).toBeHidden();
+    const childRow = panel
+      .getByTestId('classification-item-row')
+      .filter({ hasText: childName });
+    await expect(childRow).toBeVisible();
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+
+    // Deleting the parent promotes the child: it survives, unassigned.
+    const rootRow = panel
+      .getByTestId('classification-item-row')
+      .filter({ hasText: rootName });
+    await rootRow.getByTestId('classification-item-delete').click();
+    const confirm = page.getByTestId('confirm-dialog');
+    await expect(confirm).toContainText(rootName);
+    await confirm.getByTestId('confirm-accept').click();
+    await expect(rootRow).toHaveCount(0);
+    await expect(childRow).toBeVisible();
+
+    // Empty the dimension, then delete it (409 while items exist).
+    await childRow.getByTestId('classification-item-delete').click();
+    const confirm2 = page.getByTestId('confirm-dialog');
+    await expect(confirm2).toContainText(childName);
+    await confirm2.getByTestId('confirm-accept').click();
+    await expect(childRow).toHaveCount(0);
+    await panel.getByTestId('classification-delete').click();
+    const confirm3 = page.getByTestId('confirm-dialog');
+    await expect(confirm3).toContainText(dimName);
+    await confirm3.getByTestId('confirm-accept').click();
+    await expect(panel).toHaveCount(0);
   });
 });
 

@@ -7,6 +7,8 @@ import { FormControl } from '@angular/forms';
 import {
   OwnedAccount,
   OwnedCategory,
+  OwnedClassification,
+  OwnedClassificationItem,
   OwnedPayee,
   OwnedTransaction,
   TransactionStatus,
@@ -49,6 +51,17 @@ const PAYEES: OwnedPayee[] = [
   { id: 100, name: 'Supermercati Test', source_id: 100, hidden: false, transaction_count: 0 },
 ];
 
+// Issue #30: dimension 1 owns slot 1 (items 10/11), dimension 2 slot 2.
+const CLASSIFICATIONS: OwnedClassification[] = [
+  { id: 1, source_id: 1, slot: 1, name: 'Spese', item_count: 2 },
+  { id: 2, source_id: 2, slot: 2, name: 'Redditi', item_count: 1 },
+];
+const CLASSIFICATION_ITEMS: OwnedClassificationItem[] = [
+  { id: 10, source_id: 10, classification_id: 1, name: 'Alimentari', parent_id: null, level: 0, assignment_count: 1 },
+  { id: 11, source_id: 11, classification_id: 1, name: 'Supermercato', parent_id: 10, level: 1, assignment_count: 0 },
+  { id: 12, source_id: 12, classification_id: 2, name: 'Stipendio', parent_id: null, level: 0, assignment_count: 0 },
+];
+
 function savedRow(overrides: Partial<OwnedTransaction> & Pick<OwnedTransaction, 'id'>): OwnedTransaction {
   return {
     source_id: null,
@@ -65,6 +78,8 @@ function savedRow(overrides: Partial<OwnedTransaction> & Pick<OwnedTransaction, 
     memo: null,
     status: 'uncleared',
     transfer: null,
+    classification_1_id: null,
+    classification_2_id: null,
     ...overrides,
   };
 }
@@ -76,7 +91,10 @@ interface Instance {
   amount: FormControl<string>;
   categoryId: FormControl<number | null>;
   payeeId: FormControl<number | null>;
+  classification1Id: FormControl<number | null>;
+  classification2Id: FormControl<number | null>;
   memo: FormControl<string>;
+  dimensionItems(slot: number): OwnedClassificationItem[];
   save(): void;
 }
 
@@ -90,7 +108,10 @@ describe('TransactionDialogComponent', () => {
       imports: [TransactionDialogComponent, HttpClientTestingModule],
       providers: [
         provideZonelessChangeDetection(),
-        { provide: MAT_DIALOG_DATA, useValue: { transaction: null, ...data } },
+        {
+          provide: MAT_DIALOG_DATA,
+          useValue: { transaction: null, classifications: [], classificationItems: [], ...data },
+        },
         { provide: MatDialogRef, useValue: { close: closeSpy } },
       ],
     });
@@ -136,6 +157,8 @@ describe('TransactionDialogComponent', () => {
         account_id: 1,
         category_id: null,
         payee_id: null,
+        classification_1_id: null,
+        classification_2_id: null,
         date: '2026-03-02',
         amount: -12.5,
         memo: null,
@@ -170,15 +193,26 @@ describe('TransactionDialogComponent', () => {
       category_name: 'Alimentari',
       payee_id: 100,
       payee_name: 'Supermercati Test',
+      classification_1_id: 10,
+      classification_2_id: 12,
       memo: 'SPESA spesa',
       status: 'cleared',
     });
-    const { root, instance, closeSpy } = setup({ transaction: edited, accounts: ACCOUNTS, categories: CATEGORIES, payees: PAYEES });
+    const { root, instance, closeSpy } = setup({
+      transaction: edited,
+      accounts: ACCOUNTS,
+      categories: CATEGORIES,
+      payees: PAYEES,
+      classifications: CLASSIFICATIONS,
+      classificationItems: CLASSIFICATION_ITEMS,
+    });
 
     // The form opens pre-filled (selects through the instance, inputs in the DOM).
     expect(instance.accountId.value).toBe(1);
     expect(instance.categoryId.value).toBe(10);
     expect(instance.payeeId.value).toBe(100);
+    expect(instance.classification1Id.value).toBe(10);
+    expect(instance.classification2Id.value).toBe(12);
     expect(instance.memo.value).toBe('SPESA spesa');
     const amountInput = root.querySelector<HTMLInputElement>('[data-testid="dialog-amount"]')!;
     expect(amountInput.value).toBe('-50,25');
@@ -192,13 +226,30 @@ describe('TransactionDialogComponent', () => {
         account_id: 1,
         category_id: 10,
         payee_id: 100,
+        classification_1_id: 10,
+        classification_2_id: 12,
         date: '2026-03-01',
         amount: -51,
         memo: 'SPESA spesa',
       });
-      req.flush(savedRow({ id: 7, amount: -51, status: 'cleared' }));
+      req.flush(
+        savedRow({ id: 7, amount: -51, classification_1_id: 10, classification_2_id: 12, status: 'cleared' }),
+      );
     });
     expect(closeSpy).toHaveBeenCalledWith({ saved: true });
+  });
+
+  it('offers each dimension its own items in the two selects (issue #30)', () => {
+    const { instance } = setup({
+      accounts: ACCOUNTS,
+      classifications: CLASSIFICATIONS,
+      classificationItems: CLASSIFICATION_ITEMS,
+    });
+    // Dimension 1 (slot 1) offers its items only — dimension 2's stay out.
+    expect(instance.dimensionItems(1).map((item) => item.id)).toEqual([10, 11]);
+    expect(instance.dimensionItems(2).map((item) => item.id)).toEqual([12]);
+    // A dimension without a register column (or without any) offers none.
+    expect(instance.dimensionItems(3)).toEqual([]);
   });
 
   it('disables the save and explains itself when the register has no account', () => {

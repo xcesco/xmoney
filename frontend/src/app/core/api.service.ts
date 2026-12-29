@@ -14,6 +14,8 @@ import {
   BudgetVariance,
   Category,
   CategoryInput,
+  ClassificationInput,
+  ClassificationItemInput,
   Currency,
   GroupInput,
   CurrencyInput,
@@ -24,6 +26,8 @@ import {
   OwnedBudget,
   OwnedBudgetItem,
   OwnedCategory,
+  OwnedClassification,
+  OwnedClassificationItem,
   OwnedGroup,
   OwnedPayee,
   OwnedTransaction,
@@ -269,6 +273,10 @@ export class ApiService {
     if (params.account !== undefined) httpParams = httpParams.set('account', params.account);
     if (params.category !== undefined) httpParams = httpParams.set('category', params.category);
     if (params.payee !== undefined) httpParams = httpParams.set('payee', params.payee);
+    if (params.classification1 !== undefined)
+      httpParams = httpParams.set('classification_1', params.classification1);
+    if (params.classification2 !== undefined)
+      httpParams = httpParams.set('classification_2', params.classification2);
     if (params.status !== undefined) httpParams = httpParams.set('status', params.status);
     if (params.q !== undefined) httpParams = httpParams.set('q', params.q);
     if (params.from !== undefined) httpParams = httpParams.set('from', params.from);
@@ -325,6 +333,57 @@ export class ApiService {
   /** Removes a group; its categories become unassigned (never deleted). */
   deleteOwnedGroup(id: number): Observable<void> {
     return this.http.delete<void>(`${API_BASE}/owned/groups/${id}`);
+  }
+
+  // -- Classifications (issue #30) --------------------------------------------
+
+  /** Classification dimensions (slot-ordered; the two assignment
+   *  vocabularies). */
+  ownedClassifications(): Observable<OwnedClassification[]> {
+    return this.http.get<OwnedClassification[]>(`${API_BASE}/owned/classifications`);
+  }
+
+  /** Creates a classification dimension inside XMoney. */
+  createOwnedClassification(input: ClassificationInput): Observable<OwnedClassification> {
+    return this.http.post<OwnedClassification>(`${API_BASE}/owned/classifications`, input);
+  }
+
+  /** Renames a dimension (full replace). */
+  updateOwnedClassification(id: number, input: ClassificationInput): Observable<OwnedClassification> {
+    return this.http.patch<OwnedClassification>(`${API_BASE}/owned/classifications/${id}`, input);
+  }
+
+  /** Removes a dimension; 409 while items exist. */
+  deleteOwnedClassification(id: number): Observable<void> {
+    return this.http.delete<void>(`${API_BASE}/owned/classifications/${id}`);
+  }
+
+  /** Classification items (name-ordered; the UI rebuilds the trees). */
+  ownedClassificationItems(): Observable<OwnedClassificationItem[]> {
+    return this.http.get<OwnedClassificationItem[]>(`${API_BASE}/owned/classification-items`);
+  }
+
+  /** Creates a classification item inside XMoney. */
+  createOwnedClassificationItem(
+    input: ClassificationItemInput,
+  ): Observable<OwnedClassificationItem> {
+    return this.http.post<OwnedClassificationItem>(`${API_BASE}/owned/classification-items`, input);
+  }
+
+  /** Replaces an item's managed fields (full replace; cycle guard). */
+  updateOwnedClassificationItem(
+    id: number,
+    input: ClassificationItemInput,
+  ): Observable<OwnedClassificationItem> {
+    return this.http.patch<OwnedClassificationItem>(
+      `${API_BASE}/owned/classification-items/${id}`,
+      input,
+    );
+  }
+
+  /** Removes an item: assignments unassign, children promote. */
+  deleteOwnedClassificationItem(id: number): Observable<void> {
+    return this.http.delete<void>(`${API_BASE}/owned/classification-items/${id}`);
   }
 
   /** Payees stored in the owned database (dropdowns + categories page). */

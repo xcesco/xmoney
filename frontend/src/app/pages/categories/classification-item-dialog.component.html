@@ -1,0 +1,55 @@
+<h2 mat-dialog-title data-testid="item-dialog-title">{{ title() }}</h2>
+<mat-dialog-content>
+  <form class="item-form">
+    <mat-form-field>
+      <mat-label>{{ settings.t('categories.classifications.item.dialog.name') }}</mat-label>
+      <input matInput [formControl]="name" data-testid="dialog-name" required />
+      @if (name.invalid && name.touched) {
+        <mat-error data-testid="dialog-name-error">
+          {{ settings.t('categories.classifications.item.dialog.nameError') }}
+        </mat-error>
+      }
+    </mat-form-field>
+    <mat-form-field>
+      <mat-label>
+        {{ settings.t('categories.classifications.item.dialog.classification') }}
+      </mat-label>
+      <mat-select
+        [formControl]="classificationId"
+        (selectionChange)="onClassificationChange()"
+        data-testid="dialog-classification"
+        required
+      >
+        @for (classification of data.classifications; track classification.id) {
+          <mat-option [value]="classification.id">{{ classification.name }}</mat-option>
+        }
+      </mat-select>
+      @if (classificationId.invalid && classificationId.touched) {
+        <mat-error data-testid="dialog-classification-error">
+          {{ settings.t('categories.classifications.item.dialog.classificationError') }}
+        </mat-error>
+      }
+    </mat-form-field>
+    <mat-form-field>
+      <mat-label>
+        {{ settings.t('categories.classifications.item.dialog.parent') }}
+      </mat-label>
+      <mat-select [formControl]="parentId" data-testid="dialog-parent">
+        <mat-option [value]="null">
+          {{ settings.t('categories.classifications.item.dialog.parentNone') }}
+        </mat-option>
+        @for (candidate of parentCandidates(); track candidate.id) {
+          <mat-option [value]="candidate.id">{{ candidate.name }}</mat-option>
+        }
+      </mat-select>
+    </mat-form-field>
+  </form>
+</mat-dialog-content>
+<mat-dialog-actions align="end">
+  <button mat-button type="button" (click)="cancel()" data-testid="dialog-cancel">
+    {{ settings.t('common.cancel') }}
+  </button>
+  <button mat-flat-button type="button" (click)="save()" data-testid="dialog-save">
+    {{ settings.t('categories.classifications.item.dialog.save') }}
+  </button>
+</mat-dialog-actions>

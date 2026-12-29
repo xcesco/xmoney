@@ -73,6 +73,11 @@ const EXPECTED_ROWS: &[(&str, i64)] = &[
     // Issue #28: the fixture's CT table (Spese/Redditi) and the six
     // categories that carry `hct` handles.
     ("category_groups", 2),
+    // Issue #30: the fixture's classification dimensions (the CT rows
+    // with `hct <> 0`) and the five CAT rows they own (Viaggi has
+    // `hct` NULL, so it is NOT an item).
+    ("classifications", 2),
+    ("classification_items", 5),
     ("categories", 6),
     ("payees", 2),
     ("sic_codes", 3),
@@ -115,14 +120,20 @@ fn migrates_every_table_and_reconciles() {
     assert!(report.ran_at.contains('T') && report.ran_at.ends_with('Z'));
 
     // The full check set exists: 14 row counts + 1 category-group
-    // count (issue #28) + 1 recurrence family count + 4 balances +
-    // 8 annual.
-    assert_eq!(report.checks.len(), 28);
+    // count (issue #28) + 2 classification counts (issue #30) +
+    // 1 recurrence family count + 4 balances + 8 annual.
+    assert_eq!(report.checks.len(), 30);
     let find = |name: &str| report.checks.iter().find(|c| c.name == name).unwrap();
 
     // The category-group check compares exact integers.
     let c = find("rows/category_groups");
     assert!(c.ok && c.source == 2.0 && c.owned == 2.0);
+
+    // The classification checks compare exact integers too.
+    let c = find("rows/classifications");
+    assert!(c.ok && c.source == 2.0 && c.owned == 2.0);
+    let c = find("rows/classification_items");
+    assert!(c.ok && c.source == 5.0 && c.owned == 5.0);
 
     // Row-count checks compare exact integers.
     let c = find("rows/transactions");
@@ -522,7 +533,303 @@ fn etl_without_a_ct_table() {
         .expect("group check present");
     assert!(c.ok && c.source == 0.0 && c.owned == 0.0);
 
+    // Issue #30: the classification axes are empty for the same
+    // reason — and TRN's `hcls` handles (the table survives) resolve
+    // NULL through the empty items table.
+    assert!(owned.owned_classifications().expect("dimensions").is_empty());
+    assert!(owned.owned_classification_items().expect("items").is_empty());
+    let page = owned
+        .owned_transactions(
+            &xmoney_core::owned::OwnedTransactionQuery::new(
+                None, None, None, None, None, None, None, None, None, None, None,
+            )
+            .expect("query"),
+        )
+        .expect("transactions");
+    assert_eq!(page.transactions.len(), 7);
+    assert!(
+        page.transactions
+            .iter()
+            .all(|t| t.classification_1_id.is_none() && t.classification_2_id.is_none()),
+        "no item exists, so no assignment can resolve"
+    );
+    for name in ["rows/classifications", "rows/classification_items"] {
+        let c = report
+            .checks
+            .iter()
+            .find(|c| c.name == name)
+            .expect("classification check present");
+        assert!(c.ok && c.source == 0.0 && c.owned == 0.0, "{name}");
+    }
+
     let _ = std::fs::remove_file(&db);
+}
+
+/// Issue #30: dimensions come from the `CT` rows with `hct <> 0` (the
+/// slot is pinned by `ctid`), items from the `CAT` rows they own, and
+/// the assignments from `TRN.hcls1`/`hcls2` — every "none" shape, a
+/// dangling handle and the cross-slot looseness included.
+#[test]
+fn migrates_classifications() {
+    let owned = fresh_owned("classes");
+    xmoney_persistence::run_etl(&source(), &owned).expect("etl must succeed");
+
+    // Dimensions: ordered by slot (ctid), provenance kept, per-
+    // dimension item counts.
+    let dims = owned.owned_classifications().expect("dimensions");
+    assert_eq!(dims.len(), 2);
+    assert_eq!(dims[0].name, "Spese");
+    assert_eq!(dims[0].slot, Some(1));
+    assert_eq!(dims[0].source_id, Some(1));
+    assert_eq!(dims[0].item_count, 4, "Alimentari/Supermercato/Tempo libero/Ristoranti");
+    assert_eq!(dims[1].name, "Redditi");
+    assert_eq!(dims[1].slot, Some(2));
+    assert_eq!(dims[1].source_id, Some(2));
+    assert_eq!(dims[1].item_count, 1, "Stipendio only");
+
+    // Items: the five CAT rows with `hct <> 0`; Viaggi (hct NULL) is
+    // NOT one. Levels are RECOMPUTED (the source nLevel measures the
+    // full category tree): children of item parents sit at level 1.
+    let items = owned.owned_classification_items().expect("items");
+    assert_eq!(items.len(), 5);
+    let item_of = |sid: i64| -> xmoney_core::owned::OwnedClassificationItem {
+        items
+            .iter()
+            .find(|i| i.source_id == Some(sid))
+            .cloned()
+            .unwrap_or_else(|| panic!("item {sid} missing"))
+    };
+    let (alimento, supermercato) = (item_of(10), item_of(11));
+    assert_eq!(alimento.level, 0);
+    assert_eq!(supermercato.level, 1);
+    assert_eq!(supermercato.parent_id, Some(alimento.id));
+    assert_eq!(item_of(12).level, 0);
+    let (tempo, ristoranti) = (item_of(13), item_of(14));
+    assert_eq!(tempo.level, 0);
+    assert_eq!(ristoranti.level, 1);
+    assert_eq!(ristoranti.parent_id, Some(tempo.id));
+    assert!(
+        items.iter().all(|i| i.source_id != Some(15)),
+        "Viaggi (hct NULL) is not an item"
+    );
+
+    // Assignments: every fixture shape, read through the owned
+    // columns (source handles compared via joins).
+    let conn = owned.connect().unwrap();
+    let assigned: Vec<(i64, Option<i64>, Option<i64>)> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT t.source_id, c1.source_id, c2.source_id FROM transactions t \
+                 LEFT JOIN classification_items c1 ON c1.id = t.classification_1_id \
+                 LEFT JOIN classification_items c2 ON c2.id = t.classification_2_id \
+                 ORDER BY t.source_id",
+            )
+            .unwrap();
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap();
+        rows.map(|r| r.unwrap()).collect()
+    };
+    assert_eq!(
+        assigned,
+        vec![
+            // 1000: valid dim-1 handle.
+            (1000, Some(10), None),
+            // 1001: valid dim-2 handle.
+            (1001, None, Some(12)),
+            // 1002: the `-1` sentinel — none.
+            (1002, None, None),
+            // 1003: valid dim-1 handle (a child item).
+            (1003, Some(11), None),
+            // 1004: NULL + `-1` — none.
+            (1004, None, None),
+            // 1005: cross-slot — hcls2 names a dim-1 item; the ETL
+            // never enforces the slot coupling (ADR-035).
+            (1005, None, Some(14)),
+            // 1006: dangling handle (15 = Viaggi, not an item) — NULL.
+            (1006, None, None),
+        ]
+    );
+
+    // The register filters by the new columns.
+    let page = owned
+        .owned_transactions(
+            &xmoney_core::owned::OwnedTransactionQuery::new(
+                None, None, None, Some(alimento.id), None, None, None, None, None, None, None,
+            )
+            .expect("query"),
+        )
+        .expect("filtered register");
+    assert_eq!(page.total, 1);
+    assert_eq!(page.transactions[0].source_id, Some(1000));
+}
+
+/// Issue #30: a source whose CT lacks the newer `ctid` column falls
+/// back to the 1-based rank among the dimension rows (ordered by
+/// `hct`) — the slots stay 1/2 and the assignments keep resolving.
+#[test]
+fn etl_classifications_without_ctid() {
+    let dir = std::env::temp_dir().join("xmone-etl-tests");
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let db = dir.join(format!("noctidsrc-{}.sqlite", std::process::id()));
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", db.display()));
+    }
+    std::fs::copy(fixture_path(), &db).expect("copy fixture");
+    {
+        let conn = rusqlite::Connection::open(&db).expect("open copy");
+        conn.execute_batch(
+            "CREATE TABLE CT_old (hct INTEGER PRIMARY KEY, szFull TEXT); \
+             INSERT INTO CT_old SELECT hct, szFull FROM CT; \
+             DROP TABLE CT; \
+             ALTER TABLE CT_old RENAME TO CT;",
+        )
+        .expect("rebuild CT without ctid");
+    }
+    let source = SqliteDatabase::new(&db).expect("source must open");
+
+    let owned = fresh_owned("noctid");
+    let report = xmoney_persistence::run_etl(&source, &owned).expect("etl must succeed");
+    assert!(
+        report.ok,
+        "failing checks: {:?}",
+        report.checks.iter().filter(|c| !c.ok).collect::<Vec<_>>()
+    );
+
+    let dims = owned.owned_classifications().expect("dimensions");
+    assert_eq!(dims.len(), 2);
+    assert_eq!(dims[0].name, "Spese");
+    assert_eq!(dims[0].slot, Some(1), "rank fallback: hct 1 is first");
+    assert_eq!(dims[1].name, "Redditi");
+    assert_eq!(dims[1].slot, Some(2));
+    assert_eq!(owned.owned_classification_items().expect("items").len(), 5);
+
+    let conn = owned.connect().unwrap();
+    let n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM transactions \
+             WHERE classification_1_id IS NOT NULL OR classification_2_id IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 4, "1000/1001/1003/1005 keep their assignments");
+
+    let _ = std::fs::remove_file(&db);
+}
+
+/// Issue #30: dimension and item **names re-sync** from the source on
+/// every run, while the transactions' assignments are **seed-once**
+/// (the ADR-018 family) and XMoney-created dimensions/items survive
+/// untouched.
+#[test]
+fn rerun_policy_for_classifications() {
+    use xmoney_core::owned::{ClassificationInput, ClassificationItemInput, TransactionInput};
+
+    let owned = fresh_owned("classpolicy");
+    let source = source();
+    xmoney_persistence::run_etl(&source, &owned).expect("first run");
+
+    // The user renames a dimension and an item, reassigns txn 1002
+    // (the source says "none") and hand-creates a dimension + item.
+    let dims = owned.owned_classifications().expect("dimensions");
+    let spese = dims.iter().find(|d| d.name == "Spese").expect("Spese");
+    owned
+        .update_classification(spese.id, &ClassificationInput { name: "Utenze".into() })
+        .expect("rename dimension");
+    let items = owned.owned_classification_items().expect("items");
+    let alimento = items.iter().find(|i| i.source_id == Some(10)).expect("item 10");
+    owned
+        .update_classification_item(
+            alimento.id,
+            &ClassificationItemInput {
+                name: "Dispensa".into(),
+                classification_id: alimento.classification_id,
+                parent_id: None,
+            },
+        )
+        .expect("rename item");
+    let handmade = owned
+        .create_classification(&ClassificationInput { name: "Fatture".into() })
+        .expect("create dimension");
+    owned
+        .create_classification_item(&ClassificationItemInput {
+            name: "Luce".into(),
+            classification_id: handmade.id,
+            parent_id: None,
+        })
+        .expect("create item");
+    let txn1002 = {
+        let page = owned
+            .owned_transactions(
+                &xmoney_core::owned::OwnedTransactionQuery::new(
+                    None, None, None, None, None, None, None, None, None, None, None,
+                )
+                .expect("query"),
+            )
+            .expect("register");
+        page.transactions
+            .into_iter()
+            .find(|t| t.source_id == Some(1002))
+            .expect("txn 1002")
+    };
+    owned
+        .update_transaction(
+            txn1002.id,
+            &TransactionInput {
+                account_id: txn1002.account_id,
+                category_id: txn1002.category_id,
+                payee_id: txn1002.payee_id,
+                date: txn1002.date.clone(),
+                amount: txn1002.amount,
+                memo: txn1002.memo.clone(),
+                classification_1_id: Some(alimento.id),
+                classification_2_id: txn1002.classification_2_id,
+            },
+        )
+        .expect("reassign");
+
+    let second = xmoney_persistence::run_etl(&source, &owned).expect("second run");
+    assert!(second.ok, "reconcile verdict after re-run");
+
+    // Names re-synced from the source: Spese is back, Utenze gone;
+    // the item rename is overwritten too.
+    let names = owned.owned_classifications().expect("dimensions");
+    let dim_names: Vec<&str> = names.iter().map(|d| d.name.as_str()).collect();
+    assert!(dim_names.contains(&"Spese"), "{dim_names:?}");
+    assert!(!dim_names.contains(&"Utenze"), "{dim_names:?}");
+    let items = owned.owned_classification_items().expect("items");
+    let item_names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
+    assert!(item_names.contains(&"Alimentari"), "{item_names:?}");
+    assert!(!item_names.contains(&"Dispensa"), "{item_names:?}");
+
+    // The assignment is seed-once: the user's decision survives.
+    let again = owned
+        .owned_transactions(
+            &xmoney_core::owned::OwnedTransactionQuery::new(
+                None, None, None, None, None, None, None, None, None, None, None,
+            )
+            .expect("query"),
+        )
+        .expect("register");
+    let txn = again
+        .transactions
+        .into_iter()
+        .find(|t| t.source_id == Some(1002))
+        .expect("txn 1002 still there");
+    assert_eq!(txn.classification_1_id, Some(alimento.id), "seed-once");
+
+    // The hand-made dimension and item are untouched (their source_id
+    // never conflicts).
+    let still = names.iter().find(|d| d.id == handmade.id).expect("hand-made dimension");
+    assert_eq!(still.source_id, None);
+    assert_eq!(still.name, "Fatture");
+    let still_item = items
+        .iter()
+        .find(|i| i.name == "Luce")
+        .expect("hand-made item");
+    assert_eq!(still_item.source_id, None);
+    assert_eq!(still_item.classification_id, handmade.id);
 }
 
 /// Task 006: the ETL seeds `account_kind` from the degenerate `ACCT.at`

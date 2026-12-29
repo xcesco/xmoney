@@ -44,6 +44,8 @@ import {
   CashFlowProjection,
   Category,
   CategoryInput,
+  ClassificationInput,
+  ClassificationItemInput,
   Currency,
   CurrencyInput,
   DatabaseInfo,
@@ -62,6 +64,8 @@ import {
   OwnedBudget,
   OwnedBudgetItem,
   OwnedCategory,
+  OwnedClassification,
+  OwnedClassificationItem,
   OwnedCurrency,
   OwnedGroup,
   OwnedInvestmentTransaction,
@@ -319,6 +323,8 @@ export class TauriApiService extends ApiService {
         'account',
         'category',
         'payee',
+        'classification1',
+        'classification2',
         'status',
         'q',
         'from',
@@ -363,6 +369,46 @@ export class TauriApiService extends ApiService {
 
   override deleteOwnedGroup(id: number): Observable<void> {
     return this.call<void>('delete_owned_group', { id });
+  }
+
+  override ownedClassifications(): Observable<OwnedClassification[]> {
+    return this.call<OwnedClassification[]>('owned_classifications');
+  }
+
+  override createOwnedClassification(input: ClassificationInput): Observable<OwnedClassification> {
+    return this.call<OwnedClassification>('create_owned_classification', { input });
+  }
+
+  override updateOwnedClassification(
+    id: number,
+    input: ClassificationInput,
+  ): Observable<OwnedClassification> {
+    return this.call<OwnedClassification>('update_owned_classification', { id, input });
+  }
+
+  override deleteOwnedClassification(id: number): Observable<void> {
+    return this.call<void>('delete_owned_classification', { id });
+  }
+
+  override ownedClassificationItems(): Observable<OwnedClassificationItem[]> {
+    return this.call<OwnedClassificationItem[]>('owned_classification_items');
+  }
+
+  override createOwnedClassificationItem(
+    input: ClassificationItemInput,
+  ): Observable<OwnedClassificationItem> {
+    return this.call<OwnedClassificationItem>('create_owned_classification_item', { input });
+  }
+
+  override updateOwnedClassificationItem(
+    id: number,
+    input: ClassificationItemInput,
+  ): Observable<OwnedClassificationItem> {
+    return this.call<OwnedClassificationItem>('update_owned_classification_item', { id, input });
+  }
+
+  override deleteOwnedClassificationItem(id: number): Observable<void> {
+    return this.call<void>('delete_owned_classification_item', { id });
   }
 
   override ownedPayees(): Observable<OwnedPayee[]> {

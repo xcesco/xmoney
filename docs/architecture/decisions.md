@@ -1613,3 +1613,130 @@ in MiB and %) is measured in issue #12.
   `OwnedGroup` as the real field. The schema-version probes bump
   12 → 13 at the usual sites (persistence, api, smoke, e2e, the
   desktop bootstrap test).
+
+## ADR-035 — Classification dimensions: CT `hct ≠ 0` rows are the dimensions, items live inside CAT, assignments are seed-once (issue #30)
+
+- **Status**: accepted (2026-12-29, issue #30, wave 2)
+- **Context**: issue #30 asks to verify and support Money's two
+  classification dimensions as first-class, user-manageable
+  vocabularies — separate from the category hierarchy, the ADR-034
+  groups, payees, SIC and tax — with independent management views,
+  per-dimension item trees, transaction assignment/filtering, and
+  preservation through repeat imports. The source probe (2026-12-29)
+  established the semantics:
+  - Money keeps the classification vocabulary in `CT` — one row per
+    dimension — but the **real source's single CT row** (`hct = 0`,
+    «Categoria») **is the category tree itself and is NOT a
+    dimension**: only `hct ≠ 0` rows are dimensions. Over the real
+    12,988 transactions `TRN.hcls1`/`hcls2` are all NULL, so the
+    live stack is **honest-empty on both axes** (zero dimensions,
+    zero items, zero assignments).
+  - The per-transaction assignment lives on `TRN.hcls1`/`hcls2`
+    (older schemas: `lHcls1`/`lHcls2`) — handles into the `CAT` rows
+    whose `hct` names a dimension: **classification items live in the
+    SAME `CAT` table as categories**, told apart by `hct ≠ 0`. Both
+    the `-1` sentinel and NULL mean "none"; a dangling handle
+    resolves to NULL.
+  - The synthetic fixture (`CT` Spese/Redditi; five `hct ≠ 0` CAT
+    rows) proves the mapping end-to-end, including the cross-slot
+    assignment (an `hcls1` handle into dimension 2's tree) and the
+    dangling-handle row.
+- **Decision**:
+  - **Migration `0014_classifications`** (schema version **14**):
+    `classifications (id, source_id UNIQUE, slot, name NOT NULL)` and
+    `classification_items (id, source_id UNIQUE, classification_id
+    NOT NULL REFERENCES classifications(id), name, parent_id FK,
+    level)`; `transactions` gains `classification_1_id`/
+    `classification_2_id` via **plain ALTERs** (the 0004 precedent —
+    no table rebuild). No indexes on the two FK columns (the 0013
+    no-index rationale: low-cardinality filters on fixture-sized
+    tables).
+  - **`slot` is the coupling to the assignment columns**: `CT.ctid`
+    when it is 1 or 2 (the slots `hcls1`/`hcls2` reference), else the
+    1-based rank of the dimension among the `hct ≠ 0` rows (ordered
+    by `hct`); a dimension created in XMoney carries `slot = NULL`.
+    **Unresolved mapping gap (recorded for the acceptance)**: the
+    register's two filter selects and the transaction dialog's two
+    assignment selects are keyed by slot 1|2 — a user-created
+    dimension (slot NULL) is fully manageable on `/categories` but
+    **offers no register filter/dialog option** until a schema with
+    more assignment columns exists.
+  - **Item `level` is recomputed**, never imported: the source
+    `nLevel` measures the **full** category tree, not the `hct ≠ 0`
+    subset — a child whose parent's `hct` is NULL would carry a wrong
+    imported level. `recompute_item_levels` (a recursive CTE, root
+    seed 0) runs after every item create/update/delete and after the
+    ETL upsert. A `CAT` row whose `hct` names no dimension (dangling)
+    is skipped at import.
+  - **ETL**: the family list grows 16 → **18** — `classifications`
+    (index 2) and `classification_items` (index 3) sit between
+    `category_groups` and `categories` (FK order: dimensions are the
+    parents of the item tree). Dimension names and item names
+    **re-sync wholesale** (the family policy); the **assignment is
+    seed-once** — the transactions upsert's ON CONFLICT list never
+    touches the two columns (the ADR-018 `status` family), so user
+    assignments survive every re-run; the `-1` sentinel never takes
+    the lineage offset; the dangling `hct` is filtered at import.
+    `upsert_classifications` guards on `sqlite_master` for `CT` and
+    probes the `ctid` column (a schema without it falls back to the
+    rank rule). The reconcile gains `rows/classifications` +
+    `rows/classification_items` (check count 28 → **30**).
+  - **Owned write path** (`xmoney-persistence/src/owned.rs`):
+    `owned_classifications` / `create|update|delete_classification`
+    and the four item counterparts. Dimension duplicate names (trim
+    + `COLLATE NOCASE`) → `Error::Conflict` → **409 `in_use`** naming
+    the existing canonical form (the #37 pattern). Item duplicates
+    are scoped to the **same dimension** (two dimensions may share a
+    name) → 409; an unknown dimension on an item input →
+    `require_ref` → **400**; an unknown parent → **404**; a
+    cross-dimension parent → 400; a cycle on update → 400 (the
+    categories guard, mirrored). **Deleting a dimension with items is
+    a 409** (the items' NOT NULL FK — contrast groups'
+    unassign-then-delete: an item without its dimension has nothing
+    left to name it); **deleting an item** unassigns the transactions
+    through **both** columns and **promotes its children to roots**
+    (the ADR-034 group precedent — vocabulary entries never block a
+    delete), then recomputes levels.
+  - **Read model**: `CLASSIFICATIONS_SELECT` orders
+    `(slot IS NULL), slot, name COLLATE NOCASE, id` — slotted (source
+    imported) dimensions first, user-created ones last by name;
+    `item_count` counts direct items. `CLASSIFICATION_ITEMS_SELECT`
+    orders `name COLLATE NOCASE, id`; its assignment count goes
+    through **either** transaction column.
+  - **Transport**: REST `GET/POST /owned/classifications[/{id}]` +
+    `PATCH/DELETE /owned/classification-items[/{id}]`; the register
+    query keys are `classification_1`/`classification_2`; the desktop
+    commands `owned_classifications`, `create|update|delete_owned_
+    classification`, `owned_classification_items`,
+    `create|update|delete_owned_classification_item` (the lockstep
+    count 91 → **99**; the TS params `classification1`/`classification2`
+    ride the camel↔snake round trip like `orderBy`→`order_by`). The
+    shared service layer keeps REST and Tauri behaviour identical.
+  - **UI** (`/categories` + `/transactions`, it/en, both themes): a
+    **«Classificazioni» section with one management panel per
+    dimension** (the dimension name, its `slot` badge «Colonna 1/2»,
+    the item and assignment counts, the #40 origin badge on
+    `source_id !== null` rows, create/edit through a dedicated
+    dialog, delete through D11); an **item tree** inside each panel
+    (create/edit with a dimension picker and a «primo livello» parent
+    picker, delete through D11). The register gains **two toolbar
+    filter selects** (`Classificazione 1/2`, scoped to each
+    dimension's items via `dimensionItems(slot)`) and the transaction
+    dialog gains the **two assignment selects** (null = «— nessuna
+    —»); `clearFilters` resets both. The honest-empty live stack
+    renders the empty-state panel, never a padded vocabulary.
+- **Consequences**: classification is provably distinct from every
+  neighbouring axis (hierarchy, groups, payees, SIC, tax) — a
+  transaction carries up to two item assignments through dedicated
+  columns, and the counts on both read models make the independence
+  visible. The real source's degenerate CT row («Categoria» = the
+  tree itself) is documented as **not** a dimension, so the live
+  stack starts empty and only grows through user creation (or a
+  future source whose CT carries `hct ≠ 0` rows). The slot coupling
+  above is the recorded mapping gap: more than two dimensions import
+  and manage fine, but only slots 1|2 surface in the register.
+  Assignments survive repeat imports in both directions (names follow
+  the source, assignments follow the user). The schema-version probes
+  bump 13 → 14 at the **five** sites (persistence, api, smoke, e2e,
+  the desktop bootstrap test); the ETL `migrated` list pins 18
+  families with the two new indices.

@@ -97,6 +97,37 @@
   }
 }
 
+// --- Classification panels (issue #30) ------------------------------------------
+
+.classification-panel {
+  margin: var(--xmoney-space-3) 0;
+  padding: var(--xmoney-space-3);
+  border: 1px solid var(--xmoney-border);
+  border-radius: var(--xmoney-radius-md);
+  background: var(--xmoney-surface);
+
+  .panel-header {
+    display: flex;
+    align-items: center;
+    gap: var(--xmoney-space-2);
+    margin-bottom: var(--xmoney-space-2);
+    flex-wrap: wrap;
+  }
+
+  .panel-title {
+    margin: 0;
+    font-size: var(--xmoney-text-md-size);
+    line-height: var(--xmoney-text-md-line);
+    font-weight: var(--xmoney-weight-semibold);
+  }
+
+  .panel-empty {
+    margin: 0;
+    font-size: var(--xmoney-text-sm-size);
+    color: var(--xmoney-text-muted);
+  }
+}
+
 // --- Shared row table (categories, payees, SIC) --------------------------------
 
 .row-table {

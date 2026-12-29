@@ -7,6 +7,8 @@ import { ActivatedRoute } from '@angular/router';
 import {
   OwnedAccount,
   OwnedCategory,
+  OwnedClassification,
+  OwnedClassificationItem,
   OwnedPayee,
   OwnedTransaction,
   OwnedTransactionPage,
@@ -62,6 +64,8 @@ function tx(overrides: Partial<OwnedTransaction> & Pick<OwnedTransaction, 'id'>)
     memo: null,
     status: 'uncleared',
     transfer: null,
+    classification_1_id: null,
+    classification_2_id: null,
     ...overrides,
   };
 }
@@ -138,6 +142,16 @@ describe('TransactionsComponent', () => {
   const PAYEES: OwnedPayee[] = [
     { id: 100, name: 'Supermercati Test', source_id: 100, hidden: false, transaction_count: 0 },
   ];
+  // Issue #30: dimension 1 owns slot 1, dimension 2 owns slot 2.
+  const CLASSIFICATIONS: OwnedClassification[] = [
+    { id: 1, source_id: 1, slot: 1, name: 'Spese', item_count: 2 },
+    { id: 2, source_id: 2, slot: 2, name: 'Redditi', item_count: 1 },
+  ];
+  const CLASSIFICATION_ITEMS: OwnedClassificationItem[] = [
+    { id: 10, source_id: 10, classification_id: 1, name: 'Alimentari', parent_id: null, level: 0, assignment_count: 1 },
+    { id: 11, source_id: 11, classification_id: 1, name: 'Supermercato', parent_id: 10, level: 1, assignment_count: 0 },
+    { id: 12, source_id: 12, classification_id: 2, name: 'Stipendio', parent_id: null, level: 0, assignment_count: 0 },
+  ];
 
   const ROW_A = tx({
     id: 1,
@@ -191,6 +205,8 @@ describe('TransactionsComponent', () => {
     http.expectOne('/api/v1/owned/accounts').flush(ACCOUNTS);
     http.expectOne('/api/v1/owned/categories').flush(CATEGORIES);
     http.expectOne('/api/v1/owned/payees').flush(PAYEES);
+    http.expectOne('/api/v1/owned/classifications').flush(CLASSIFICATIONS);
+    http.expectOne('/api/v1/owned/classification-items').flush(CLASSIFICATION_ITEMS);
   }
 
   function renderFixture(rows: OwnedTransaction[] = [ROW_A, ROW_B], total?: number) {
@@ -299,6 +315,43 @@ describe('TransactionsComponent', () => {
     fixture.detectChanges();
 
     expect(root.querySelectorAll('[data-testid="transaction-row"]').length).toBe(1);
+  });
+
+  it('filters the register by the two classification dimensions (issue #30)', () => {
+    const fixture = renderFixture();
+
+    const instance = fixture.componentInstance as unknown as {
+      classification1Filter: WritableSignal<number | null>;
+      classification2Filter: WritableSignal<number | null>;
+      applyFilters: () => void;
+    };
+    // Alimentari sits in dimension 1 (slot 1), Stipendio in dimension 2.
+    instance.classification1Filter.set(10);
+    instance.classification2Filter.set(12);
+    instance.applyFilters();
+    fixture.detectChanges();
+
+    const request = http.expectOne((candidate) => candidate.url === '/api/v1/owned/transactions');
+    expect(request.request.params.get('classification_1')).toBe('10');
+    expect(request.request.params.get('classification_2')).toBe('12');
+    request.flush(pageOf([ROW_A], 1));
+    fixture.detectChanges();
+  });
+
+  it('offers each dimension its own items in the toolbar selects', async () => {
+    const root = render();
+
+    // Dimension 1's select offers dimension 1's items only.
+    (root.querySelector('[data-testid="filter-classification-1"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      const options = Array.from(document.querySelectorAll('.mat-mdc-option')).map((option) =>
+        normalize(option.textContent),
+      );
+      expect(options).toContain('Tutti');
+      expect(options).toContain('Alimentari');
+      expect(options).toContain('Supermercato');
+      expect(options).not.toContain('Stipendio'); // dimension 2's item
+    });
   });
 
   it('seeds the account filter from the ?account= query param (accounts deep link)', () => {
@@ -778,6 +831,8 @@ describe('TransactionsComponent — row context menu (issue #39)', () => {
     http.expectOne('/api/v1/owned/accounts').flush(ACCOUNTS);
     http.expectOne('/api/v1/owned/categories').flush(CATEGORIES);
     http.expectOne('/api/v1/owned/payees').flush(PAYEES);
+    http.expectOne('/api/v1/owned/classifications').flush([]);
+    http.expectOne('/api/v1/owned/classification-items').flush([]);
     http
       .expectOne((request) => request.url === '/api/v1/owned/transactions')
       .flush(pageOf(rows));

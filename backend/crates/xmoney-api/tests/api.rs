@@ -621,9 +621,9 @@ async fn domain_master_data_endpoints() {
 async fn owned_info_endpoint() {
     let (status, body) = get(test_app(), "/api/v1/owned/info").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["schema_version"], 13);
+    assert_eq!(body["schema_version"], 14);
     let migrations = body["migrations"].as_array().unwrap();
-    assert_eq!(migrations.len(), 13);
+    assert_eq!(migrations.len(), 14);
     assert_eq!(migrations[0]["name"], "0001_init");
     assert_eq!(migrations[1]["name"], "0002_accounts_write");
     assert_eq!(migrations[2]["name"], "0003_transaction_status");
@@ -637,6 +637,7 @@ async fn owned_info_endpoint() {
     assert_eq!(migrations[10]["name"], "0011_market_data");
     assert_eq!(migrations[11]["name"], "0012_securities_write");
     assert_eq!(migrations[12]["name"], "0013_category_groups");
+    assert_eq!(migrations[13]["name"], "0014_classifications");
     assert!(body["migrations"][0]["applied_at"].as_str().is_some());
     let tables = body["tables"].as_array().expect("tables array");
     let transactions = tables
@@ -1405,6 +1406,289 @@ async fn owned_group_endpoints() {
     let alimentari = cats.iter().find(|c| c["name"] == "Alimentari").unwrap();
     assert_eq!(alimentari["group_id"], serde_json::Value::Null);
     assert_eq!(alimentari["name"], "Alimentari");
+}
+
+/// Issue #30 over HTTP: the classification read models (slot-ordered
+/// dimensions, name-ordered items with recomputed levels and
+/// assignment counts), the ETL assignment matrix on the ledger and
+/// the register filter, plus the full write path (201/200/204 + 400
+/// unknown dimension / cross-dimension parent / cycle + 404 + 409 +
+/// the delete promotions).
+#[tokio::test]
+async fn owned_classification_endpoints() {
+    let app = fresh_app("classifications");
+    post(app.clone(), "/api/v1/owned/etl").await;
+
+    // Read model: two dimensions ordered (slot IS NULL), slot, name —
+    // Spese (slot 1) precedes Redditi (slot 2), with the DIRECT item
+    // counts (Spese 4: Alimentari+Supermercato+Tempo libero+Ristoranti;
+    // Redditi 1). Viaggi (hct NULL) is not an item.
+    let (status, body) = get(app.clone(), "/api/v1/owned/classifications").await;
+    assert_eq!(status, StatusCode::OK);
+    let dims = body.as_array().unwrap().clone();
+    assert_eq!(dims.len(), 2);
+    let names: Vec<&str> = dims.iter().map(|d| d["name"].as_str().unwrap()).collect();
+    assert_eq!(names, vec!["Spese", "Redditi"]);
+    let spese = &dims[0];
+    assert_eq!(spese["source_id"], 1);
+    assert_eq!(spese["slot"], 1);
+    assert_eq!(spese["item_count"], 4);
+    let redditi = &dims[1];
+    assert_eq!(redditi["source_id"], 2);
+    assert_eq!(redditi["slot"], 2);
+    assert_eq!(redditi["item_count"], 1);
+
+    // Items ordered by name: Alimentari, Ristoranti, Stipendio,
+    // Supermercato, Tempo libero — with the recomputed levels and the
+    // per-item assignment counts through EITHER column.
+    let (status, body) = get(app.clone(), "/api/v1/owned/classification-items").await;
+    assert_eq!(status, StatusCode::OK);
+    let items = body.as_array().unwrap().clone();
+    assert_eq!(items.len(), 5, "Viaggi (hct NULL) is not an item");
+    let item = |name: &str| {
+        items
+            .iter()
+            .find(|i| i["name"] == name)
+            .unwrap_or_else(|| panic!("item {name} must exist"))
+            .clone()
+    };
+    let alimentari = item("Alimentari");
+    assert_eq!(alimentari["classification_id"], spese["id"]);
+    assert_eq!(alimentari["parent_id"], serde_json::Value::Null);
+    assert_eq!(alimentari["level"], 0);
+    assert_eq!(alimentari["assignment_count"], 1, "TRN 1000");
+    let supermercato = item("Supermercato");
+    assert_eq!(supermercato["parent_id"], alimentari["id"]);
+    assert_eq!(supermercato["level"], 1);
+    assert_eq!(supermercato["assignment_count"], 1, "TRN 1003");
+    let stipendio = item("Stipendio");
+    assert_eq!(stipendio["classification_id"], redditi["id"]);
+    assert_eq!(stipendio["level"], 0);
+    let tempo = item("Tempo libero");
+    assert_eq!(tempo["assignment_count"], 0);
+
+    // The ledger carries the ETL assignment matrix and the register
+    // filters on it.
+    let (_, body) = get(app.clone(), "/api/v1/owned/transactions").await;
+    let txns = body["transactions"].as_array().unwrap().clone();
+    let by_source = |source: i64| {
+        txns.iter()
+            .find(|t| t["source_id"] == serde_json::json!(source))
+            .unwrap_or_else(|| panic!("TRN {source} must exist"))
+            .clone()
+    };
+    assert_eq!(by_source(1000)["classification_1_id"], alimentari["id"]);
+    assert_eq!(
+        by_source(1000)["classification_2_id"],
+        serde_json::Value::Null
+    );
+    assert_eq!(by_source(1001)["classification_2_id"], stipendio["id"]);
+    assert_eq!(
+        by_source(1002)["classification_1_id"],
+        serde_json::Value::Null,
+        "hcls1 = -1 sentinel"
+    );
+    assert_eq!(by_source(1003)["classification_1_id"], supermercato["id"]);
+    assert_eq!(
+        by_source(1006)["classification_1_id"],
+        serde_json::Value::Null,
+        "dangling handle (Viaggi is not an item) → never resolved"
+    );
+    let (status, body) = get(
+        app.clone(),
+        &format!(
+            "/api/v1/owned/transactions?classification_1={}",
+            alimentari["id"].as_i64().unwrap()
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["total"], 1);
+    assert_eq!(body["transactions"][0]["source_id"], 1000);
+
+    // Dimension write path: 201 (trimmed, no provenance, no slot, zero
+    // items); duplicate → 409 in_use; rename → 200; blank → 400.
+    let (status, body) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/classifications",
+        serde_json::json!({"name": "  Fatture  "}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["name"], "Fatture");
+    assert_eq!(body["source_id"], serde_json::Value::Null);
+    assert_eq!(body["slot"], serde_json::Value::Null);
+    assert_eq!(body["item_count"], 0);
+    let fatture_id = body["id"].as_i64().unwrap();
+    let (status, body) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/classifications",
+        serde_json::json!({"name": "FATTURE"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"]["code"], "in_use");
+    let (status, body) = send_json(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/owned/classifications/{fatture_id}"),
+        serde_json::json!({"name": "Utenze"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["name"], "Utenze");
+    let (status, body) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/classifications",
+        serde_json::json!({"name": "   "}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_parameter");
+
+    // Item write path: unknown dimension → 400; cross-dimension parent
+    // → 400; unknown parent → 404; same-dimension duplicate → 409;
+    // a valid child lands at level 1.
+    let (status, body) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/classification-items",
+        serde_json::json!({"name": "Luce", "classification_id": 999}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "unknown dimension → 400");
+    assert_eq!(body["error"]["code"], "invalid_parameter");
+    let (status, _) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/classification-items",
+        serde_json::json!({"name": "Cancello", "classification_id": fatture_id, "parent_id": alimentari["id"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "cross-dimension parent");
+    let (status, _) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/classification-items",
+        serde_json::json!({"name": "Orfano", "classification_id": fatture_id, "parent_id": 998}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "unknown parent → 404");
+    let (status, body) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/classification-items",
+        serde_json::json!({"name": "Affitto", "classification_id": fatture_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let affitto_id = body["id"].as_i64().unwrap();
+    let (status, body) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/classification-items",
+        serde_json::json!({"name": "AFFITTO", "classification_id": fatture_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"]["code"], "in_use");
+    let (status, body) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/classification-items",
+        serde_json::json!({"name": "Bollette", "classification_id": spese["id"], "parent_id": alimentari["id"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["level"], 1);
+    let bollette_id = body["id"].as_i64().unwrap();
+    // Cycle guard: move Bollette under its own child… it has none, so
+    // move it under itself first (parent == id).
+    let (status, _) = send_json(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/owned/classification-items/{bollette_id}"),
+        serde_json::json!({"name": "Bollette", "classification_id": spese["id"], "parent_id": bollette_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "cycle guard");
+
+    // Dimension delete: 409 while items exist, 204 once emptied.
+    let (status, _) = send_json(
+        app.clone(),
+        "DELETE",
+        &format!("/api/v1/owned/classifications/{fatture_id}"),
+        serde_json::json!(null),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "items still reference it");
+    let (status, _) = send_json(
+        app.clone(),
+        "DELETE",
+        &format!("/api/v1/owned/classification-items/{bollette_id}"),
+        serde_json::json!(null),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = send_json(
+        app.clone(),
+        "DELETE",
+        &format!("/api/v1/owned/classification-items/{affitto_id}"),
+        serde_json::json!(null),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = send_json(
+        app.clone(),
+        "DELETE",
+        &format!("/api/v1/owned/classifications/{fatture_id}"),
+        serde_json::json!(null),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = send_json(
+        app.clone(),
+        "DELETE",
+        &format!("/api/v1/owned/classifications/{fatture_id}"),
+        serde_json::json!(null),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Item delete policy: the assigned transactions unassign (through
+    // EITHER column) and the children promote to roots — never a
+    // conflict. Alimentari owns TRN 1000 and the child Supermercato.
+    let (status, _) = send_json(
+        app.clone(),
+        "DELETE",
+        &format!("/api/v1/owned/classification-items/{}", alimentari["id"].as_i64().unwrap()),
+        serde_json::json!(null),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, body) = get(app.clone(), "/api/v1/owned/classification-items").await;
+    let items = body.as_array().unwrap().clone();
+    let supermercato = items.iter().find(|i| i["name"] == "Supermercato").unwrap();
+    assert_eq!(supermercato["parent_id"], serde_json::Value::Null, "promoted");
+    assert_eq!(supermercato["level"], 0);
+    let (_, body) = get(app.clone(), "/api/v1/owned/transactions").await;
+    let txns = body["transactions"].as_array().unwrap().clone();
+    let trn1000 = txns
+        .iter()
+        .find(|t| t["source_id"] == serde_json::json!(1000))
+        .unwrap();
+    assert_eq!(trn1000["classification_1_id"], serde_json::Value::Null);
+    let (status, _) = send_json(
+        app.clone(),
+        "DELETE",
+        "/api/v1/owned/classification-items/998",
+        serde_json::json!(null),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 // ---------------------------------------------------------------------------

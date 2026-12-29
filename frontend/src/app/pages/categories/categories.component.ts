@@ -24,6 +24,8 @@ import { ApiService } from '../../core/api.service';
 import { TranslationKey } from '../../core/i18n';
 import {
   OwnedCategory,
+  OwnedClassification,
+  OwnedClassificationItem,
   OwnedGroup,
   OwnedPayee,
   SicMapping,
@@ -39,6 +41,16 @@ import {
   CategoryDialogData,
   CategoryDialogResult,
 } from './category-dialog.component';
+import {
+  ClassificationDialogComponent,
+  ClassificationDialogData,
+  ClassificationDialogResult,
+} from './classification-dialog.component';
+import {
+  ClassificationItemDialogComponent,
+  ClassificationItemDialogData,
+  ClassificationItemDialogResult,
+} from './classification-item-dialog.component';
 import {
   GroupDialogComponent,
   GroupDialogData,
@@ -172,6 +184,8 @@ export class CategoriesComponent {
 
   protected readonly categories = signal<OwnedCategory[]>([]);
   protected readonly groups = signal<OwnedGroup[]>([]);
+  protected readonly classifications = signal<OwnedClassification[]>([]);
+  protected readonly classificationItems = signal<OwnedClassificationItem[]>([]);
   protected readonly payees = signal<OwnedPayee[]>([]);
   protected readonly sicMappings = signal<SicMapping[]>([]);
   protected readonly loading = signal(true);
@@ -233,6 +247,21 @@ export class CategoriesComponent {
     this.search().trim().length === 0 ? this.treeRows() : this.searchRows(),
   );
 
+  /**
+   * The classification panels (issue #30): one per dimension, in the
+   * API's order (slot-ordered, then name). The item list stays flat
+   * and indented by `level` — the API orders items by name, so the
+   * tree context is purely visual.
+   */
+  protected readonly classificationPanels = computed(() =>
+    this.classifications().map((classification) => ({
+      classification,
+      items: this.classificationItems().filter(
+        (item) => item.classification_id === classification.id,
+      ),
+    })),
+  );
+
   /** Payees: search filter + the persisted show-hidden toggle. */
   protected readonly visiblePayees = computed(() => {
     const needle = this.search().trim().toLowerCase();
@@ -253,14 +282,18 @@ export class CategoriesComponent {
     forkJoin({
       categories: this.api.ownedCategories(),
       groups: this.api.ownedGroups(),
+      classifications: this.api.ownedClassifications(),
+      classificationItems: this.api.ownedClassificationItems(),
       payees: this.api.ownedPayees(),
       sicMappings: this.api.ownedSicMappings(),
     })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: ({ categories, groups, payees, sicMappings }) => {
+        next: ({ categories, groups, classifications, classificationItems, payees, sicMappings }) => {
           this.categories.set(categories);
           this.groups.set(groups);
+          this.classifications.set(classifications);
+          this.classificationItems.set(classificationItems);
           this.payees.set(payees);
           this.sicMappings.set(sicMappings);
           this.loading.set(false);
@@ -353,6 +386,131 @@ export class CategoriesComponent {
             this.load();
           },
           error: () => this.notify(this.settings.t('categories.groups.actionFailed')),
+        });
+      });
+  }
+
+  /** Opens the classification dimension create/edit dialog (issue #30). */
+  protected openClassificationDialog(classification: OwnedClassification | null): void {
+    const data: ClassificationDialogData = { classification };
+    const ref = this.dialog.open(ClassificationDialogComponent, {
+      width: 'min(420px, 92vw)',
+      data,
+    });
+    ref
+      .afterClosed()
+      .subscribe((result: ClassificationDialogResult | undefined) => {
+        if (!result) return;
+        const doneKey: TranslationKey = classification
+          ? 'categories.classifications.updated'
+          : 'categories.classifications.created';
+        const request = classification
+          ? this.api.updateOwnedClassification(classification.id, result.input)
+          : this.api.createOwnedClassification(result.input);
+        request.subscribe({
+          next: () => {
+            this.notify(this.settings.t(doneKey));
+            this.load();
+          },
+          error: (err: unknown) =>
+            this.notify(
+              err instanceof HttpErrorResponse && err.status === 409
+                ? this.settings.t('categories.classifications.inUse')
+                : this.settings.t('categories.classifications.actionFailed'),
+            ),
+        });
+      });
+  }
+
+  /** Deletes a dimension (D11); 409 while items still exist. */
+  protected deleteClassification(classification: OwnedClassification): void {
+    this.confirmService
+      .confirm({
+        title: this.settings.t('categories.classifications.deleteConfirm.title'),
+        message: this.settings.t('categories.classifications.deleteConfirm.message', {
+          name: classification.name,
+        }),
+        icon: 'delete',
+        tone: 'warning',
+        confirmLabel: this.settings.t('categories.classifications.delete'),
+      })
+      .subscribe((confirmed) => {
+        if (!confirmed) return;
+        this.api.deleteOwnedClassification(classification.id).subscribe({
+          next: () => {
+            this.notify(this.settings.t('categories.classifications.deleted'));
+            this.load();
+          },
+          error: (err: unknown) =>
+            this.notify(
+              err instanceof HttpErrorResponse && err.status === 409
+                ? this.settings.t('categories.classifications.inUse')
+                : this.settings.t('categories.classifications.actionFailed'),
+            ),
+        });
+      });
+  }
+
+  /** Opens the classification item create/edit dialog. */
+  protected openItemDialog(item: OwnedClassificationItem | null): void {
+    const data: ClassificationItemDialogData = {
+      item,
+      classifications: this.classifications(),
+      items: this.classificationItems(),
+    };
+    const ref = this.dialog.open(ClassificationItemDialogComponent, {
+      width: 'min(480px, 92vw)',
+      data,
+    });
+    ref
+      .afterClosed()
+      .subscribe((result: ClassificationItemDialogResult | undefined) => {
+        if (!result) return;
+        const doneKey: TranslationKey = item
+          ? 'categories.classifications.item.updated'
+          : 'categories.classifications.item.created';
+        const request = item
+          ? this.api.updateOwnedClassificationItem(item.id, result.input)
+          : this.api.createOwnedClassificationItem(result.input);
+        request.subscribe({
+          next: () => {
+            this.notify(this.settings.t(doneKey));
+            this.load();
+          },
+          error: (err: unknown) =>
+            this.notify(
+              err instanceof HttpErrorResponse && err.status === 409
+                ? this.settings.t('categories.classifications.item.inUse')
+                : this.settings.t('categories.classifications.item.actionFailed'),
+            ),
+        });
+      });
+  }
+
+  /**
+   * Deletes an item (D11): the backend unassigns the transactions and
+   * promotes the children to roots — the confirmation says so, and a
+   * delete never conflicts.
+   */
+  protected deleteItem(item: OwnedClassificationItem): void {
+    this.confirmService
+      .confirm({
+        title: this.settings.t('categories.classifications.item.deleteConfirm.title'),
+        message: this.settings.t('categories.classifications.item.deleteConfirm.message', {
+          name: item.name,
+        }),
+        icon: 'delete',
+        tone: 'warning',
+        confirmLabel: this.settings.t('categories.classifications.item.delete'),
+      })
+      .subscribe((confirmed) => {
+        if (!confirmed) return;
+        this.api.deleteOwnedClassificationItem(item.id).subscribe({
+          next: () => {
+            this.notify(this.settings.t('categories.classifications.item.deleted'));
+            this.load();
+          },
+          error: () => this.notify(this.settings.t('categories.classifications.item.actionFailed')),
         });
       });
   }

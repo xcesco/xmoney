@@ -502,3 +502,43 @@ version 0.1.0.
 
 #30 (classification) and #31 (tax view) move to `ai:ready`; the
 remaining waves stay `ai:planned` until started.
+
+### Wave 2 — #30 complete (2026-12-29); #31 next
+
+- **#30** (classification dimensions) — migration
+  `0014_classifications` (schema version **14**, **ADR-035**):
+  `classifications` + `classification_items` +
+  `transactions.classification_1_id`/`classification_2_id` (plain
+  ALTERs, the 0004 precedent). Source semantics: dimensions are the
+  `CT` rows with `hct ≠ 0` (the real source's single «Categoria» row
+  **is the category tree, not a dimension** — the live stack is
+  honest-empty on both axes); items are the `CAT` rows with
+  `hct ≠ 0` (the same table as categories); assignments are
+  `TRN.hcls1`/`hcls2` (`-1`/NULL/dangling → none). `slot` = `CT.ctid`
+  when 1|2 else the 1-based rank — the register's two filters and the
+  dialog's two selects are keyed by slot 1|2, so a user-created
+  (slotless) dimension is manageable but offers no register option
+  (the recorded mapping gap). Item `level` is **recomputed** (the
+  source `nLevel` measures the full tree). ETL families 16 → **18**
+  (indices 2/3, between groups and categories); names re-sync while
+  **assignments are seed-once** (the ADR-018 family); reconcile
+  checks 28 → 30. Write path: dimension duplicate 409 `in_use`,
+  item duplicates scoped per dimension, delete-in-items 409 vs item
+  delete unassign-both-columns + promote-children. REST
+  `/owned/classifications` + `/owned/classification-items`; desktop
+  commands 91 → **99**. The `/categories` page: one management panel
+  per dimension (slot badge, item/assignment counts, item tree, D11
+  deletes); the register: two toolbar filters + two dialog selects;
+  it/en, both themes. Tests: vitest **365** (31 files), e2e
+  **63**, smoke **113**, cargo workspace **255** green (plain and
+  JRE-augmented runs; the five new tests: `classification_write_path`,
+  `owned_classification_endpoints`, `migrates_classifications`,
+  `etl_classifications_without_ctid`, `rerun_policy_for_classifications`),
+  desktop **6** green (the setup.rs schema-14 bootstrap probe).
+
+**Post-wave-2 (#30) baseline**: vitest 365 (31 files) · e2e 63 ·
+smoke 113 · cargo workspace 255 · desktop 99 commands · schema
+version 14 · version 0.1.0.
+
+#31 (tax view) moves to `ai:ready`→`ai:in-progress` when started;
+the remaining waves stay `ai:planned` until started.

@@ -70,6 +70,36 @@
       </mat-select>
     </mat-form-field>
 
+    <!-- Issue #30: the two Money classification dimensions. A dimension
+         with no register column (slot ≠ 1|2) offers no options. -->
+    <mat-form-field subscriptSizing="dynamic">
+      <mat-label>{{ settings.t('transactions.filter.classification1') }}</mat-label>
+      <mat-select
+        [value]="classification1Filter()"
+        (selectionChange)="classification1Filter.set($event.value); applyFilters()"
+        data-testid="filter-classification-1"
+      >
+        <mat-option [value]="null">{{ settings.t('transactions.filter.all') }}</mat-option>
+        @for (item of dimensionItems(1); track item.id) {
+          <mat-option [value]="item.id">{{ item.name }}</mat-option>
+        }
+      </mat-select>
+    </mat-form-field>
+
+    <mat-form-field subscriptSizing="dynamic">
+      <mat-label>{{ settings.t('transactions.filter.classification2') }}</mat-label>
+      <mat-select
+        [value]="classification2Filter()"
+        (selectionChange)="classification2Filter.set($event.value); applyFilters()"
+        data-testid="filter-classification-2"
+      >
+        <mat-option [value]="null">{{ settings.t('transactions.filter.all') }}</mat-option>
+        @for (item of dimensionItems(2); track item.id) {
+          <mat-option [value]="item.id">{{ item.name }}</mat-option>
+        }
+      </mat-select>
+    </mat-form-field>
+
     <mat-form-field subscriptSizing="dynamic">
       <mat-label>{{ settings.t('transactions.filter.status') }}</mat-label>
       <mat-select

@@ -1138,7 +1138,9 @@ machine/session specifics learned while building Tasks 001–003.
 - Probed source facts (2026-12-29): `CT` = **1 row** (`hct = 0`),
   `PMT`/`AUTO`/`TAXLINE` **empty**, `CAT.hct` constant `0`,
   `CAT.lConcept` 35 distinct / `CAT.lType` 5 distinct values —
-  candidates for #28 (groups) and #30 (classification), unconfirmed.
+  candidates for #28 (groups) and #30 (classification), **confirmed**
+  by both (#28 ADR-034, #30 ADR-035); `TAXLINE` empty is what #31
+  (tax view) will document as honest-empty.
 - `POST /owned/securities` **exists** since issue #38 (the write path
   + the ETL re-sync policy that spares `source_id IS NULL` rows —
   see the #38 pitfalls section below).
@@ -1654,3 +1656,75 @@ stay deferred).
   vitest **353** (31 files), e2e **62**, smoke **110**; the initial
   bundle warns at **714.10 kB** (the +7 kB over 707 is the 27×2 new
   i18n keys — warning-only, the 1 MB error budget holds).
+
+## Backend/frontend pitfalls (issue #30 — classification dimensions, ADR-035)
+
+- **The real source's single CT row (`hct = 0`, «Categoria») is the
+  category tree itself, NOT a dimension** — only `hct ≠ 0` rows are
+  dimensions, so the live stack is honest-empty on both axes (zero
+  dimensions, zero items, zero assignments): the e2e ETL test's
+  `m.rows > 0` loop **skips** `classifications`/`classification_items`
+  and the panels render the empty state. The fixture (2 dimensions)
+  proves the mapping.
+- **`CLASSIFICATIONS_SELECT` orders `(slot IS NULL), slot, name
+  NOCASE, id`** — slotted (source-imported) dimensions FIRST,
+  user-created (slot NULL) LAST by name: the e2e `E2E Dim ${Date.now()}`
+  lookup takes `.last()` (the #28 `.last()`-for-newest pattern, but
+  via the NULL-last ordering, not insertion order).
+- **Item `level` is recomputed** (recursive CTE, root seed 0) after
+  every write and after the ETL upsert — never the source `nLevel`
+  (it measures the FULL category tree, not the `hct ≠ 0` subset; a
+  child whose parent's `hct` is NULL would carry a wrong level).
+- **Delete semantics split**: a dimension with items → **409** (the
+  items' NOT NULL FK — contrast groups' unassign-then-delete); an
+  item delete unassigns the transactions through **BOTH**
+  `classification_1_id`/`classification_2_id` and promotes its
+  children to roots, then recomputes levels.
+- **The register's filter/dialog selects are keyed by `slot` 1|2**
+  (`dimensionItems(slot)` finds the dimension whose `slot === slot`):
+  a user-created dimension (slot NULL) is manageable on `/categories`
+  but offers **no register option** — the recorded mapping gap
+  (ADR-035 consequences), not a bug.
+- The ETL family list is **18** with the two new families at indices
+  **2/3** (between `category_groups` and `categories` — FK order);
+  every e2e index pin after them shifted +1 (#28's own shift note).
+  The `-1` sentinel never takes the lineage offset; dangling `hct`
+  is filtered at import; `upsert_classifications` probes the `ctid`
+  column (absent → the rank fallback, pinned by
+  `etl_classifications_without_ctid`).
+- The transactions forkJoin grew 3 → **5** requests (accounts,
+  categories, payees, classifications, classificationItems) — grab
+  all five handles before flushing any (the cancelled-sibling
+  family). `OwnedTransaction` serialises `classification_1_id`/
+  `classification_2_id` as **required** fields: every hand-built
+  fixture must carry them (TS2322, the `group_id`/`currency_owned_id`
+  family) — the schedule spec already did.
+- **A `FormControl` has `setValue`, NOT `.set()`** (signals only —
+  TS2339 in the item dialog's `onClassificationChange`); the
+  dimension switch resets the parent control with `setValue(null)`.
+- **The item dialog's `parentCandidates` computed was read by the
+  browser BEFORE the first `setValue`** — the template's `@for` ran
+  on the initial CD cycle with a null control and cached `[]`
+  forever (a computed never tracks `FormControl.value`; the e2e
+  parent picker showed only «— primo livello —» while vitest passed
+  because its first lazy read happened after `setValue`). Fix:
+  mirror the control with `toSignal(classificationId.valueChanges,
+  { initialValue })` and read the signal inside the computeds —
+  the #38 computed-vs-plain family, but a signal mirror (not a
+  method) because the `@for` must re-render.
+- The categories page's new section adds a **5th empty state**
+  (index 2 = «Nessuna classificazione») — the empty-state count test
+  moved 4 → 5.
+- Desktop commands **91 → 99** (the eight classification commands);
+  the REST query keys are snake (`classification_1`) while the TS
+  params are camel (`classification1`) — the `orderBy`→`order_by`
+  round trip.
+- Baselines after #30: cargo workspace **255** green (5 new tests:
+  `classification_write_path`, `owned_classification_endpoints`,
+  `migrates_classifications`, `etl_classifications_without_ctid`,
+  `rerun_policy_for_classifications`; the plain AND JRE-augmented
+  runs both green — the `skipping:` eprintln is captured by the test
+  harness, so a JRE run's silence proves nothing: verify the jar
+  exists (`tools/mny-helper/build/`) and trust the recipe), vitest
+  **365** (31 files), e2e **63**, smoke **113**, desktop **6**;
+  schema version **14** at the five probe sites.

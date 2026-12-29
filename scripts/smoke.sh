@@ -113,8 +113,8 @@ accounts_json="$(curl -fsS "${BASE}/api/v1/domain/accounts")"
 check "domain accounts carry computed balances" \
   sh -c "echo '$accounts_json' | grep -q '\"balance\":'"
 owned_json="$(curl -fsS "${BASE}/api/v1/owned/info")"
-check "owned database migrated to schema version 13 (category groups)" \
-  sh -c "echo '$owned_json' | grep -q '\"schema_version\":13'"
+check "owned database migrated to schema version 14 (classifications)" \
+  sh -c "echo '$owned_json' | grep -q '\"schema_version\":14'"
 check "owned database records the 0002_accounts_write migration" \
   sh -c "echo '$owned_json' | grep -q '\"name\":\"0002_accounts_write\"'"
 check "owned database records the 0003_transaction_status migration" \
@@ -139,6 +139,8 @@ check "owned database records the 0012_securities_write migration" \
   sh -c "echo '$owned_json' | grep -q '\"name\":\"0012_securities_write\"'"
 check "owned database records the 0013_category_groups migration" \
   sh -c "echo '$owned_json' | grep -q '\"name\":\"0013_category_groups\"'"
+check "owned database records the 0014_classifications migration" \
+  sh -c "echo '$owned_json' | grep -q '\"name\":\"0014_classifications\"'"
 # Market data (issue #7): the listings and the freshness report answer
 # without a provider round-trip — the offline reading the dashboard
 # relies on (`configured` reflects the wired provider).
@@ -148,6 +150,13 @@ check "owned quotes status answers (issue #7)" \
   curl -fsS "${BASE}/api/v1/owned/quotes/status"
 check "owned currencies list answers (issue #1)" \
   curl -fsS "${BASE}/api/v1/owned/currencies"
+# Classifications (issue #30): the two read endpoints answer without
+# a source round-trip (the real source carries zero dimension rows —
+# an empty list is the honest answer).
+check "owned classifications list answers (issue #30)" \
+  curl -fsS "${BASE}/api/v1/owned/classifications"
+check "owned classification items list answers (issue #30)" \
+  curl -fsS "${BASE}/api/v1/owned/classification-items"
 # Currency duplicates (issue #37): the manual vocabulary rejects a
 # second currency with the same name (case-insensitive) — 409 in_use.
 # The name is PID-unique so repeated smoke runs never collide.

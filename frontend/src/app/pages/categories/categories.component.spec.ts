@@ -3,7 +3,19 @@ import { TestBed } from '@angular/core/testing';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { MAT_DIALOG_DATA, MatDialogRef } from '@angular/material/dialog';
 
-import { OwnedCategory, OwnedGroup, OwnedPayee, SicMapping } from '../../core/models';
+import { FormControl } from '@angular/forms';
+import {
+  OwnedCategory,
+  OwnedClassification,
+  OwnedClassificationItem,
+  OwnedGroup,
+  OwnedPayee,
+  SicMapping,
+} from '../../core/models';
+import {
+  ClassificationItemDialogComponent,
+  ClassificationItemDialogData,
+} from './classification-item-dialog.component';
 import {
   CategoryDialogComponent,
   CategoryDialogData,
@@ -64,6 +76,17 @@ const SIC_MAPPINGS: SicMapping[] = [
   { sic: 5411, category_id: 1, category_name: 'Alimentari' },
   { sic: 5812, category_id: 2, category_name: 'Supermercato' },
   { sic: 6012, category_id: 3, category_name: 'Stipendio' },
+];
+
+// Issue #30: dimension 1 owns slot 1 (items 10/11), dimension 2 slot 2.
+const CLASSIFICATIONS: OwnedClassification[] = [
+  { id: 1, source_id: 1, slot: 1, name: 'Spese', item_count: 2 },
+  { id: 2, source_id: 2, slot: 2, name: 'Redditi', item_count: 1 },
+];
+const CLASSIFICATION_ITEMS: OwnedClassificationItem[] = [
+  { id: 10, source_id: 10, classification_id: 1, name: 'Alimentari', parent_id: null, level: 0, assignment_count: 1 },
+  { id: 11, source_id: 11, classification_id: 1, name: 'Supermercato', parent_id: 10, level: 1, assignment_count: 0 },
+  { id: 12, source_id: 12, classification_id: 2, name: 'Stipendio', parent_id: null, level: 0, assignment_count: 0 },
 ];
 
 // --- Pure tree helpers ---------------------------------------------------------
@@ -128,11 +151,13 @@ describe('CategoriesComponent', () => {
   function flushAll(): void {
     http.expectOne('/api/v1/owned/categories').flush(CATEGORIES);
     http.expectOne('/api/v1/owned/groups').flush(GROUPS);
+    http.expectOne('/api/v1/owned/classifications').flush(CLASSIFICATIONS);
+    http.expectOne('/api/v1/owned/classification-items').flush(CLASSIFICATION_ITEMS);
     http.expectOne('/api/v1/owned/payees').flush(PAYEES);
     http.expectOne('/api/v1/owned/sic-mappings').flush(SIC_MAPPINGS);
   }
 
-  /** Creates the page, flushes the four GETs and returns fixture + root. */
+  /** Creates the page, flushes the six GETs and returns fixture + root. */
   function render() {
     const fixture = TestBed.createComponent(CategoriesComponent);
     flushAll();
@@ -317,26 +342,33 @@ describe('CategoriesComponent', () => {
     const fixture = TestBed.createComponent(CategoriesComponent);
     http.expectOne('/api/v1/owned/categories').flush([]);
     http.expectOne('/api/v1/owned/groups').flush([]);
+    http.expectOne('/api/v1/owned/classifications').flush([]);
+    http.expectOne('/api/v1/owned/classification-items').flush([]);
     http.expectOne('/api/v1/owned/payees').flush([]);
     http.expectOne('/api/v1/owned/sic-mappings').flush([]);
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
     const empties = root.querySelectorAll('[data-testid="xm-empty-state"]');
-    expect(empties.length).toBe(4);
+    expect(empties.length).toBe(5);
     expect(empties[0].textContent).toContain('Nessuna categoria');
     expect(empties[1].textContent).toContain('Nessun raggruppamento');
-    expect(empties[2].textContent).toContain('Nessuna controparte');
+    expect(empties[2].textContent).toContain('Nessuna classificazione');
+    expect(empties[3].textContent).toContain('Nessuna controparte');
   });
 
   it('shows the error card with retry when the API fails', () => {
     const fixture = TestBed.createComponent(CategoriesComponent);
-    // Grab all four handles before flushing: forkJoin can cancel a sibling.
+    // Grab all six handles before flushing: forkJoin can cancel a sibling.
     const categoriesReq = http.expectOne('/api/v1/owned/categories');
     const groupsReq = http.expectOne('/api/v1/owned/groups');
+    const classificationsReq = http.expectOne('/api/v1/owned/classifications');
+    const itemsReq = http.expectOne('/api/v1/owned/classification-items');
     const payeesReq = http.expectOne('/api/v1/owned/payees');
     const sicReq = http.expectOne('/api/v1/owned/sic-mappings');
     categoriesReq.flush([]);
     groupsReq.flush([]);
+    classificationsReq.flush([]);
+    itemsReq.flush([]);
     // forkJoin cancels the pending siblings when one errors: the SIC
     // request must be flushed BEFORE the failing one.
     sicReq.flush([]);
@@ -486,6 +518,93 @@ describe('CategoriesComponent', () => {
     flushAll();
     const snackbar = document.querySelector('mat-snack-bar-container');
     expect(snackbar?.textContent).toContain('Raggruppamento eliminato.');
+  });
+
+  // --- Classifications section (issue #30) -----------------------------------
+
+  it('renders one panel per dimension with its items', () => {
+    const { root } = render();
+    const section = root.querySelector('[data-testid="classification-section"]')!;
+    const panels = section.querySelectorAll('[data-testid="classification-panel"]');
+    expect(panels.length).toBe(2);
+    // The slot order: Spese (column 1) before Redditi (column 2).
+    expect(panels[0].querySelector('.panel-title')!.textContent).toBe('Spese');
+    expect(panels[0].textContent).toContain('Importato da Money');
+    expect(panels[0].textContent).toContain('Colonna 1');
+    const items = panels[0].querySelectorAll('[data-testid="classification-item-row"]');
+    expect(items.length).toBe(2); // Alimentari + its child
+    expect(items[1].textContent).toContain('Supermercato');
+    expect(panels[1].querySelector('.panel-title')!.textContent).toBe('Redditi');
+    expect(panels[1].querySelectorAll('[data-testid="classification-item-row"]').length).toBe(1);
+  });
+
+  it('creates a classification through the dialog and reloads', async () => {
+    const { fixture, root } = render();
+    root.querySelector<HTMLButtonElement>('[data-testid="classification-new"]')!.click();
+    fixture.detectChanges();
+
+    expect(document.querySelector('[data-testid="classification-dialog-title"]')).toBeTruthy();
+    const name = document.querySelector<HTMLInputElement>('[data-testid="dialog-name"]')!;
+    name.value = '  Fatture  ';
+    name.dispatchEvent(new Event('input'));
+    document.querySelector<HTMLButtonElement>('[data-testid="dialog-save"]')!.click();
+
+    await vi.waitFor(() => {
+      http
+        .expectOne((req) => req.url === '/api/v1/owned/classifications' && req.method === 'POST')
+        .flush({ id: 3, source_id: null, slot: null, name: 'Fatture', item_count: 0 });
+    });
+    flushAll();
+    const snackbar = document.querySelector('mat-snack-bar-container');
+    expect(snackbar?.textContent).toContain('Classificazione creata.');
+  });
+
+  it('deletes a classification after the D11 confirmation and reloads', async () => {
+    const { fixture, root } = render();
+    const panel = Array.from(root.querySelectorAll('[data-testid="classification-panel"]')).find(
+      (candidate) => candidate.textContent?.includes('Redditi'),
+    )!;
+
+    panel.querySelector<HTMLButtonElement>('[data-testid="classification-delete"]')!.click();
+    fixture.detectChanges();
+    const dialog = document.querySelector('[data-testid="confirm-dialog"]');
+    expect(dialog).toBeTruthy();
+    expect(dialog!.textContent).toContain('Redditi');
+
+    (dialog!.querySelector('[data-testid="confirm-accept"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => {
+      http
+        .expectOne((req) => req.url === '/api/v1/owned/classifications/2' && req.method === 'DELETE')
+        .flush(null, { status: 204, statusText: 'No Content' });
+    });
+    flushAll();
+    const snackbar = document.querySelector('mat-snack-bar-container');
+    expect(snackbar?.textContent).toContain('Classificazione eliminata.');
+  });
+
+  it('deletes an item after the D11 confirmation and reloads', async () => {
+    const { fixture, root } = render();
+    const row = Array.from(
+      root.querySelectorAll('[data-testid="classification-item-row"]'),
+    ).find((candidate) => candidate.textContent?.includes('Alimentari'))!;
+
+    row.querySelector<HTMLButtonElement>('[data-testid="classification-item-delete"]')!.click();
+    fixture.detectChanges();
+    const dialog = document.querySelector('[data-testid="confirm-dialog"]');
+    expect(dialog).toBeTruthy();
+    expect(dialog!.textContent).toContain('Alimentari');
+
+    (dialog!.querySelector('[data-testid="confirm-accept"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => {
+      http
+        .expectOne(
+          (req) => req.url === '/api/v1/owned/classification-items/10' && req.method === 'DELETE',
+        )
+        .flush(null, { status: 204, statusText: 'No Content' });
+    });
+    flushAll();
+    const snackbar = document.querySelector('mat-snack-bar-container');
+    expect(snackbar?.textContent).toContain('Voce eliminata.');
   });
 });
 
@@ -674,5 +793,113 @@ describe('PayeeDialogComponent', () => {
     expect(
       root.querySelector<HTMLInputElement>('[data-testid="dialog-hidden"] input')!.checked,
     ).toBe(true);
+  });
+});
+
+// --- Classification item dialog (issue #30) ------------------------------------
+
+interface ItemDialogInstance {
+  name: FormControl<string>;
+  classificationId: FormControl<number | null>;
+  parentId: FormControl<number | null>;
+  parentCandidates(): OwnedClassificationItem[];
+  onClassificationChange(): void;
+  save(): void;
+}
+
+describe('ClassificationItemDialogComponent', () => {
+  function setup(data: ClassificationItemDialogData, closeSpy = vi.fn()) {
+    TestBed.configureTestingModule({
+      imports: [ClassificationItemDialogComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: MAT_DIALOG_DATA, useValue: data },
+        { provide: MatDialogRef, useValue: { close: closeSpy } },
+      ],
+    });
+    const fixture = TestBed.createComponent(ClassificationItemDialogComponent);
+    fixture.detectChanges();
+    return {
+      fixture,
+      closeSpy,
+      root: fixture.nativeElement as HTMLElement,
+      instance: fixture.componentInstance as unknown as ItemDialogInstance,
+    };
+  }
+
+  it('creates with a trimmed name, the picked dimension and no parent', () => {
+    const { closeSpy, instance } = setup({
+      item: null,
+      classifications: CLASSIFICATIONS,
+      items: CLASSIFICATION_ITEMS,
+    });
+    instance.name.setValue('  Fatture  ');
+    instance.classificationId.setValue(2);
+
+    instance.save();
+
+    expect(closeSpy).toHaveBeenCalledWith({
+      input: { name: 'Fatture', classification_id: 2, parent_id: null },
+    });
+  });
+
+  it('refuses an empty name or a missing dimension', () => {
+    const { fixture, root, closeSpy, instance } = setup({
+      item: null,
+      classifications: CLASSIFICATIONS,
+      items: CLASSIFICATION_ITEMS,
+    });
+    instance.name.setValue('Fatture');
+    instance.save();
+    expect(closeSpy).not.toHaveBeenCalled();
+
+    instance.name.setValue('');
+    instance.classificationId.setValue(1);
+    instance.save();
+    fixture.detectChanges();
+    expect(closeSpy).not.toHaveBeenCalled();
+    expect(root.querySelector('[data-testid="dialog-name-error"]')).toBeTruthy();
+  });
+
+  it('switching the dimension resets the parent pick', () => {
+    const { instance } = setup({
+      item: null,
+      classifications: CLASSIFICATIONS,
+      items: CLASSIFICATION_ITEMS,
+    });
+    instance.parentId.setValue(10);
+    instance.classificationId.setValue(2);
+
+    instance.onClassificationChange();
+
+    expect(instance.parentId.value).toBeNull();
+  });
+
+  it('prefills an edit and offers only the same dimension as parents', () => {
+    const { instance } = setup({
+      item: CLASSIFICATION_ITEMS[1], // Supermercato: dimension 1, parent 10
+      classifications: CLASSIFICATIONS,
+      items: CLASSIFICATION_ITEMS,
+    });
+    expect(instance.name.value).toBe('Supermercato');
+    expect(instance.classificationId.value).toBe(1);
+    expect(instance.parentId.value).toBe(10);
+    // The self row is excluded; the other dimension's items never appear.
+    expect(instance.parentCandidates().map((item) => item.id)).toEqual([10]);
+  });
+
+  it('refreshes the parent candidates once the user picks a dimension', () => {
+    const { fixture, instance } = setup({
+      item: null,
+      classifications: CLASSIFICATIONS,
+      items: CLASSIFICATION_ITEMS,
+    });
+    // The browser reads the computed with a null control FIRST (the
+    // cached [] the plain-property trap would keep forever): the
+    // template's @for runs on the initial change-detection cycle.
+    expect(instance.parentCandidates()).toEqual([]);
+    instance.classificationId.setValue(1);
+    fixture.detectChanges();
+    expect(instance.parentCandidates().map((item) => item.id)).toEqual([10, 11]);
   });
 });

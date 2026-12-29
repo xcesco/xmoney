@@ -132,6 +132,8 @@ const TRANSACTION: OwnedTransaction = {
   memo: null,
   status: 'uncleared',
   transfer: null,
+    classification_1_id: null,
+    classification_2_id: null,
 };
 
 const PROJECTION: CashFlowProjection = {

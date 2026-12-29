@@ -497,9 +497,12 @@ public class MnyHelper {
                 row("hcat", 14L, "szFull", "Ristoranti", "hcatParent", 13L, "hct", 1L, "nLevel", 1L, "fTax", false),
                 row("hcat", 15L, "szFull", "Viaggi", "hcatParent", 13L, "nLevel", 1L, "fTax", false)));
 
+        // Issue #30: il ctid fissa lo slot posizionale (1/2) che le
+        // colonne TRN.hcls1/hcls2 referenziano — stessi valori di
+        // scripts/make_test_db.py.
         rows.put("CT", List.of(
-                row("hct", 1L, "szFull", "Spese"),
-                row("hct", 2L, "szFull", "Redditi")));
+                row("hct", 1L, "szFull", "Spese", "ctid", 1L),
+                row("hct", 2L, "szFull", "Redditi", "ctid", 2L)));
 
         rows.put("PAY", List.of(
                 row("hpay", 100L, "szFull", "Supermercati Test", "fHidden", false),
@@ -542,24 +545,34 @@ public class MnyHelper {
         rows.put("CRNC_EXCHG", List.of(
                 row("hcrncFrom", 43L, "hcrncTo", 24L, "rate", 1936.27, "dt", dt("2001-01-10"), "fReversed", false)));
 
+        // Issue #30: hcls1/hcls2 — stessa matrice di forme di
+        // scripts/make_test_db.py (handle valido, sentinelle -1/NULL,
+        // handle pendente su categoria non-item, assignment cross-slot).
         rows.put("TRN", List.of(
                 row("htrn", 1000L, "hacct", 1L, "hcat", 10L, "hpay", 100L, "dt", dt("2026-01-05"),
                         "amt", M("-50.25"), "amtVat", M("11.05"), "mMemo", "spesa test",
-                        "lHcrncUser", 43L, "amtUser", M("-50.25"), "frq", -1L),
+                        "lHcrncUser", 43L, "amtUser", M("-50.25"), "frq", -1L,
+                        "hcls1", 10L),
                 row("htrn", 1001L, "hacct", 1L, "hcat", 12L, "hpay", 101L, "dt", dt("2026-02-01"),
                         "amt", M("1500.00"), "mMemo", "stipendio test",
-                        "lHcrncUser", 43L, "amtUser", M("1500.00"), "frq", 3L),
+                        "lHcrncUser", 43L, "amtUser", M("1500.00"), "frq", 3L,
+                        "hcls2", 12L),
                 row("htrn", 1002L, "hacct", 2L, "dt", dt("2026-03-15"),
-                        "amt", M("100.00"), "lHcrncUser", 43L, "amtUser", M("100.00"), "frq", -1L),
+                        "amt", M("100.00"), "lHcrncUser", 43L, "amtUser", M("100.00"), "frq", -1L,
+                        "hcls1", -1L),
                 row("htrn", 1003L, "hacct", 3L, "hcat", 11L, "hpay", 100L, "dt", dt("2001-06-01"),
                         "amt", M("-97000.00"), "mMemo", "spesa in lire",
-                        "lHcrncUser", 43L, "amtUser", M("-97.0"), "frq", -1L),
+                        "lHcrncUser", 43L, "amtUser", M("-97.0"), "frq", -1L,
+                        "hcls1", 11L),
                 row("htrn", 1004L, "hacct", 1L, "hcat", 10L, "hsec", 200L, "dt", dt("2026-04-20"),
-                        "amt", M("-10.00"), "lHcrncUser", 43L, "amtUser", M("-10.00"), "frq", 5L),
+                        "amt", M("-10.00"), "lHcrncUser", 43L, "amtUser", M("-10.00"), "frq", 5L,
+                        "hcls2", -1L),
                 row("htrn", 1005L, "hacct", 2L, "hcat", 12L, "hpay", 101L, "dt", dt("2026-05-05"),
-                        "amt", M("25.50"), "lHcrncUser", 43L, "amtUser", M("25.50"), "frq", -1L),
+                        "amt", M("25.50"), "lHcrncUser", 43L, "amtUser", M("25.50"), "frq", -1L,
+                        "hcls2", 14L),
                 row("htrn", 1006L, "hacct", 1L, "amt", M("0.0"),
-                        "lHcrncUser", 43L, "amtUser", M("0.0"), "frq", -1L)));
+                        "lHcrncUser", 43L, "amtUser", M("0.0"), "frq", -1L,
+                        "hcls1", 15L)));
 
         rows.put("TRN_XFER", List.of(
                 row("htrnFrom", 1001L, "htrnLink", 1002L),

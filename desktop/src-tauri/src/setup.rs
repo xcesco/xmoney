@@ -177,7 +177,7 @@ mod tests {
         let accounts = state.owned.accounts().expect("accounts");
         assert!(accounts.is_empty());
         let info = state.owned.info().expect("info");
-        assert_eq!(info.schema_version, 13);
+        assert_eq!(info.schema_version, 14);
         // The directories exist (backups/staging are created on demand
         // by their services; the app-data dir itself is not).
         assert!(paths_owned_created(&dir));
@@ -185,7 +185,7 @@ mod tests {
         // A second bootstrap over the same directory: migrations are
         // a no-op and the data survives (the upgrade story).
         let state2 = bootstrap(&dir).expect("re-bootstrap");
-        assert_eq!(state2.owned.info().unwrap().schema_version, 13);
+        assert_eq!(state2.owned.info().unwrap().schema_version, 14);
         assert!(state2.owned.accounts().unwrap().is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);

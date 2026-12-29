@@ -14,9 +14,10 @@ use xmoney_core::domain::{
 };
 use xmoney_core::owned::{
     AccountInput, AnnualReport, BudgetInput, BudgetItemInput, BudgetVariance, CashFlowProjection,
-    CategoryInput, CurrencyInput, FxQuote, GroupInput, ListingInput, OccurrenceInput,
+    CategoryInput, ClassificationInput, ClassificationItemInput, CurrencyInput, FxQuote, GroupInput,
+    ListingInput, OccurrenceInput,
     OccurrenceQuery, OwnedAccess, OwnedAccount, OwnedBudget, OwnedBudgetItem, OwnedCategory,
-    OwnedCurrency, OwnedGroup,
+    OwnedClassification, OwnedClassificationItem, OwnedCurrency, OwnedGroup,
     OwnedInfo, OwnedInvestmentTransaction, OwnedOccurrence, OwnedPayee, OwnedPosition,
     OwnedPriceObservation, OwnedRecurrence, OwnedSecurity, OwnedListing, OwnedTransaction,
     OwnedTransactionPage, OwnedTransactionQuery, PayeeInput, PositionInput, PortfolioHistoryQuery,
@@ -673,6 +674,12 @@ pub struct OwnedTransactionsParams {
     pub category: Option<i64>,
     /// Restrict to one payee (owned handle).
     pub payee: Option<i64>,
+    /// Restrict to one classification-1 item (owned handle, issue
+    /// #30).
+    pub classification_1: Option<i64>,
+    /// Restrict to one classification-2 item (owned handle, issue
+    /// #30).
+    pub classification_2: Option<i64>,
     /// Restrict to one clearing status: `uncleared`, `cleared` or
     /// `reconciled`.
     pub status: Option<String>,
@@ -699,7 +706,7 @@ pub struct OwnedTransactionsParams {
     params(OwnedTransactionsParams),
     responses(
         (status = 200, description = "One page of owned transactions, newest first", body = OwnedTransactionPage),
-        (status = 400, description = "Invalid filter (account, category, payee, status, q, from, to, limit)", body = ErrorResponse),
+        (status = 400, description = "Invalid filter (account, category, payee, classification_1, classification_2, status, q, from, to, limit)", body = ErrorResponse),
         (status = 500, description = "Unexpected error", body = ErrorResponse),
     )
 )]
@@ -714,6 +721,8 @@ pub async fn owned_transactions(
                 params.account,
                 params.category,
                 params.payee,
+                params.classification_1,
+                params.classification_2,
                 params.status,
                 params.q,
                 params.from,
@@ -1043,6 +1052,229 @@ pub async fn owned_group_remove(
         .await
         .map_err(api_error)?;
     tracing::info!(group_id = id, "group deleted");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------------------------------------------------------------------------
+// Classifications (issue #30): the two Money classification dimensions
+// and their item vocabularies. Dimensions are ordered by slot then
+// name; items by name within the vocabulary.
+// ---------------------------------------------------------------------------
+
+/// `GET /api/v1/owned/classifications` — every classification
+/// dimension (source imports and XMoney-created) with its owned
+/// handle, slot, provenance and item count.
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/classifications",
+    tag = "owned",
+    responses(
+        (status = 200, description = "Dimensions ordered by slot then name", body = Vec<OwnedClassification>),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_classifications(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<OwnedClassification>>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(
+        blocking(move || owned.owned_classifications()).await.map_err(api_error)?,
+    ))
+}
+
+/// `POST /api/v1/owned/classifications` — creates a dimension inside
+/// XMoney (`source_id`/`slot` stay `NULL`); names are
+/// case-insensitively unique (409 `in_use` naming the existing
+/// canonical form).
+#[utoipa::path(
+    post,
+    path = "/api/v1/owned/classifications",
+    tag = "owned",
+    request_body = ClassificationInput,
+    responses(
+        (status = 201, description = "The created dimension", body = OwnedClassification),
+        (status = 400, description = "Invalid input (empty name)", body = ErrorResponse),
+        (status = 409, description = "Dimension name already exists", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_classification_create(
+    State(state): State<AppState>,
+    Json(input): Json<ClassificationInput>,
+) -> Result<(StatusCode, Json<OwnedClassification>), ErrorResponse> {
+    let owned = state.owned.clone();
+    let classification = blocking(move || owned.create_classification(&input))
+        .await
+        .map_err(api_error)?;
+    // Log-safe: the handle only, never the name.
+    tracing::info!(classification_id = classification.id, "classification created");
+    Ok((StatusCode::CREATED, Json(classification)))
+}
+
+/// `PATCH /api/v1/owned/classifications/{id}` — renames a dimension
+/// (full replace); the case-insensitive uniqueness guard excludes the
+/// dimension itself.
+#[utoipa::path(
+    patch,
+    path = "/api/v1/owned/classifications/{id}",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned classification handle")),
+    request_body = ClassificationInput,
+    responses(
+        (status = 200, description = "The updated dimension", body = OwnedClassification),
+        (status = 400, description = "Invalid input (empty name)", body = ErrorResponse),
+        (status = 404, description = "Unknown classification", body = ErrorResponse),
+        (status = 409, description = "Dimension name already exists", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_classification_update(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<ClassificationInput>,
+) -> Result<Json<OwnedClassification>, ErrorResponse> {
+    let owned = state.owned.clone();
+    let classification = blocking(move || owned.update_classification(id, &input))
+        .await
+        .map_err(api_error)?;
+    tracing::info!(classification_id = classification.id, "classification updated");
+    Ok(Json(classification))
+}
+
+/// `DELETE /api/v1/owned/classifications/{id}` — removes a dimension;
+/// **409 while items exist** (their `classification_id` is NOT NULL —
+/// delete the items first), never a silent unassign.
+#[utoipa::path(
+    delete,
+    path = "/api/v1/owned/classifications/{id}",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned classification handle")),
+    responses(
+        (status = 204, description = "The dimension was removed"),
+        (status = 404, description = "Unknown classification", body = ErrorResponse),
+        (status = 409, description = "Items still reference the dimension", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_classification_remove(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ErrorResponse> {
+    let owned = state.owned.clone();
+    blocking(move || owned.delete_classification(id))
+        .await
+        .map_err(api_error)?;
+    tracing::info!(classification_id = id, "classification deleted");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /api/v1/owned/classification-items` — every classification
+/// item (source imports and XMoney-created), ordered by name within
+/// the vocabulary; the UI groups them by dimension and rebuilds the
+/// tree client-side.
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/classification-items",
+    tag = "owned",
+    responses(
+        (status = 200, description = "Items ordered by name", body = Vec<OwnedClassificationItem>),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_classification_items(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<OwnedClassificationItem>>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(
+        blocking(move || owned.owned_classification_items()).await.map_err(api_error)?,
+    ))
+}
+
+/// `POST /api/v1/owned/classification-items` — creates an item inside
+/// XMoney (`source_id` stays `NULL`; the level is recomputed). An
+/// unknown dimension is a 400, an unknown parent a 404, a
+/// cross-dimension parent a 400 and a duplicate name **within the
+/// same dimension** a 409.
+#[utoipa::path(
+    post,
+    path = "/api/v1/owned/classification-items",
+    tag = "owned",
+    request_body = ClassificationItemInput,
+    responses(
+        (status = 201, description = "The created item", body = OwnedClassificationItem),
+        (status = 400, description = "Invalid input (empty name, unknown dimension or cross-dimension parent)", body = ErrorResponse),
+        (status = 404, description = "Unknown parent item", body = ErrorResponse),
+        (status = 409, description = "Item name already exists in this classification", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_classification_item_create(
+    State(state): State<AppState>,
+    Json(input): Json<ClassificationItemInput>,
+) -> Result<(StatusCode, Json<OwnedClassificationItem>), ErrorResponse> {
+    let owned = state.owned.clone();
+    let item = blocking(move || owned.create_classification_item(&input))
+        .await
+        .map_err(api_error)?;
+    tracing::info!(item_id = item.id, "classification item created");
+    Ok((StatusCode::CREATED, Json(item)))
+}
+
+/// `PATCH /api/v1/owned/classification-items/{id}` — replaces an
+/// item's managed fields (full replace: name, dimension, parent);
+/// the duplicate guard is scoped to the target dimension, the parent
+/// move carries the cycle guard.
+#[utoipa::path(
+    patch,
+    path = "/api/v1/owned/classification-items/{id}",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned classification item handle")),
+    request_body = ClassificationItemInput,
+    responses(
+        (status = 200, description = "The updated item", body = OwnedClassificationItem),
+        (status = 400, description = "Invalid input (empty name, unknown dimension, cross-dimension parent or cycle)", body = ErrorResponse),
+        (status = 404, description = "Unknown item or parent", body = ErrorResponse),
+        (status = 409, description = "Item name already exists in this classification", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_classification_item_update(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<ClassificationItemInput>,
+) -> Result<Json<OwnedClassificationItem>, ErrorResponse> {
+    let owned = state.owned.clone();
+    let item = blocking(move || owned.update_classification_item(id, &input))
+        .await
+        .map_err(api_error)?;
+    tracing::info!(item_id = item.id, "classification item updated");
+    Ok(Json(item))
+}
+
+/// `DELETE /api/v1/owned/classification-items/{id}` — removes an
+/// item: the transactions assigned through **either** classification
+/// column are unassigned and its children are promoted to roots
+/// (never a conflict — the group precedent).
+#[utoipa::path(
+    delete,
+    path = "/api/v1/owned/classification-items/{id}",
+    tag = "owned",
+    params(("id" = i64, Path, description = "Owned classification item handle")),
+    responses(
+        (status = 204, description = "The item was removed; its assignments are cleared and its children promoted"),
+        (status = 404, description = "Unknown item", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_classification_item_remove(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ErrorResponse> {
+    let owned = state.owned.clone();
+    blocking(move || owned.delete_classification_item(id))
+        .await
+        .map_err(api_error)?;
+    tracing::info!(item_id = id, "classification item deleted");
     Ok(StatusCode::NO_CONTENT)
 }
 

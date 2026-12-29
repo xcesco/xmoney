@@ -236,6 +236,163 @@
       }
     </section>
 
+    <!-- --- Classifications (issue #30) ------------------------------------- -->
+    <section class="section" data-testid="classification-section">
+      <header class="section__header">
+        <xm-icon [icon]="'entity:tag'" [size]="24" [chip]="true" [decorative]="true" />
+        <h2>{{ settings.t('categories.classifications.title') }}</h2>
+        <xm-badge
+          [label]="classifications().length.toString()"
+          [matTooltip]="settings.t('categories.classifications.count')"
+        />
+        <span class="toolbar__spacer"></span>
+        <button
+          mat-flat-button
+          type="button"
+          data-testid="classification-new"
+          (click)="openClassificationDialog(null)"
+        >
+          <span class="material-symbols-outlined" aria-hidden="true">add</span>
+          {{ settings.t('categories.classifications.new') }}
+        </button>
+      </header>
+      <p class="section__subtitle">{{ settings.t('categories.classifications.subtitle') }}</p>
+
+      @if (classifications().length === 0) {
+        <xm-empty-state
+          icon="category"
+          [title]="settings.t('categories.classifications.empty.title')"
+        />
+      } @else {
+        @for (panel of classificationPanels(); track panel.classification.id) {
+          <div
+            class="classification-panel"
+            data-testid="classification-panel"
+            [attr.data-id]="panel.classification.id"
+          >
+            <header class="panel-header">
+              <h3 class="panel-title">{{ panel.classification.name }}</h3>
+              @if (panel.classification.source_id !== null) {
+                <xm-badge [label]="settings.t('categories.source.money')" tone="info" />
+              }
+              @if (panel.classification.slot !== null) {
+                <xm-badge
+                  [label]="
+                    settings.t('categories.classifications.slotBadge', {
+                      slot: panel.classification.slot.toString()
+                    })
+                  "
+                  tone="neutral"
+                  [matTooltip]="settings.t('categories.classifications.slotHint')"
+                />
+              }
+              <xm-badge
+                [label]="panel.classification.item_count.toString()"
+                [matTooltip]="settings.t('categories.classifications.col.items')"
+              />
+              <span class="toolbar__spacer"></span>
+              <button
+                mat-icon-button
+                type="button"
+                [matTooltip]="settings.t('categories.classifications.edit')"
+                (click)="openClassificationDialog(panel.classification)"
+                data-testid="classification-edit"
+              >
+                <span class="material-symbols-outlined" aria-hidden="true">edit</span>
+              </button>
+              <button
+                mat-icon-button
+                type="button"
+                [matTooltip]="settings.t('categories.classifications.delete')"
+                (click)="deleteClassification(panel.classification)"
+                data-testid="classification-delete"
+              >
+                <span class="material-symbols-outlined" aria-hidden="true">delete</span>
+              </button>
+              <button
+                mat-stroked-button
+                type="button"
+                data-testid="classification-item-new"
+                (click)="openItemDialog(null)"
+              >
+                <span class="material-symbols-outlined" aria-hidden="true">add</span>
+                {{ settings.t('categories.classifications.item.new') }}
+              </button>
+            </header>
+            @if (panel.items.length === 0) {
+              <p class="panel-empty">
+                {{ settings.t('categories.classifications.item.empty') }}
+              </p>
+            } @else {
+              <table class="row-table" data-testid="classification-item-table">
+                <tr class="head-row">
+                  <th>{{ settings.t('categories.col.name') }}</th>
+                  <th class="num">
+                    {{ settings.t('categories.classifications.col.assignments') }}
+                  </th>
+                  <th class="actions-col"></th>
+                </tr>
+                @for (item of panel.items; track item.id) {
+                  <tr
+                    class="category-row"
+                    data-testid="classification-item-row"
+                    [attr.data-id]="item.id"
+                  >
+                    <td>
+                      <div class="name-cell">
+                        <span class="name-cell__gutter" aria-hidden="true"></span>
+                        <span
+                          class="name-cell__indent"
+                          [style.width.px]="item.level * 24"
+                        ></span>
+                        <xm-icon
+                          class="name-cell__icon"
+                          [icon]="'entity:category'"
+                          [size]="24"
+                          [chip]="true"
+                          [decorative]="true"
+                        />
+                        <span class="name-cell__body">
+                          <span class="name-cell__text">{{ item.name }}</span>
+                          @if (item.source_id !== null) {
+                            <xm-badge
+                              [label]="settings.t('categories.source.money')"
+                              tone="info"
+                            />
+                          }
+                        </span>
+                      </div>
+                    </td>
+                    <td class="num">{{ item.assignment_count }}</td>
+                    <td class="actions">
+                      <button
+                        mat-icon-button
+                        type="button"
+                        [matTooltip]="settings.t('categories.classifications.item.edit')"
+                        (click)="openItemDialog(item)"
+                        data-testid="classification-item-edit"
+                      >
+                        <span class="material-symbols-outlined" aria-hidden="true">edit</span>
+                      </button>
+                      <button
+                        mat-icon-button
+                        type="button"
+                        [matTooltip]="settings.t('categories.classifications.item.delete')"
+                        (click)="deleteItem(item)"
+                        data-testid="classification-item-delete"
+                      >
+                        <span class="material-symbols-outlined" aria-hidden="true">delete</span>
+                      </button>
+                    </td>
+                  </tr>
+                }
+              </table>
+            }
+          </div>
+        }
+      }
+    </section>
+
     <!-- --- Payees ---------------------------------------------------------- -->
     <section class="section" data-testid="payee-section">
       <header class="section__header">

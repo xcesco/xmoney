@@ -105,6 +105,38 @@ pub fn build_router(state: AppState) -> Router {
         .route("/owned/groups", post(handlers::owned_group_create))
         .route("/owned/groups/{id}", patch(handlers::owned_group_update))
         .route("/owned/groups/{id}", delete(handlers::owned_group_remove))
+        // Classifications (issue #30): the two Money classification
+        // dimensions and their item vocabularies (write path + the
+        // ledger's two assignment filters).
+        .route("/owned/classifications", get(handlers::owned_classifications))
+        .route(
+            "/owned/classifications",
+            post(handlers::owned_classification_create),
+        )
+        .route(
+            "/owned/classifications/{id}",
+            patch(handlers::owned_classification_update),
+        )
+        .route(
+            "/owned/classifications/{id}",
+            delete(handlers::owned_classification_remove),
+        )
+        .route(
+            "/owned/classification-items",
+            get(handlers::owned_classification_items),
+        )
+        .route(
+            "/owned/classification-items",
+            post(handlers::owned_classification_item_create),
+        )
+        .route(
+            "/owned/classification-items/{id}",
+            patch(handlers::owned_classification_item_update),
+        )
+        .route(
+            "/owned/classification-items/{id}",
+            delete(handlers::owned_classification_item_remove),
+        )
         .route("/owned/payees", get(handlers::owned_payees))
         .route("/owned/payees", post(handlers::owned_payee_create))
         .route("/owned/payees/{id}", patch(handlers::owned_payee_update))

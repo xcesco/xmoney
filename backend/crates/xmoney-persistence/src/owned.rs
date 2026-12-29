@@ -23,10 +23,12 @@ use rusqlite::types::Value as SqlValue;
 use rusqlite::{params, params_from_iter, Connection, OpenFlags};
 use xmoney_core::owned::{
     AccountInput, AccountKind, add_months, AnnualReport, BudgetInput, BudgetItemInput,
-    BudgetVariance, BudgetVarianceItem, CashFlowProjection, CategoryInput, GroupInput,
+    BudgetVariance, BudgetVarianceItem, CashFlowProjection, CategoryInput, ClassificationInput,
+    ClassificationItemInput, GroupInput,
     ListingInput,
     OccurrenceInput, OccurrenceQuery, OccurrenceStatus, OwnedAccess, OwnedAccount, OwnedBudget,
-    OwnedBudgetItem, OwnedCategory, OwnedCurrency, OwnedGroup, OwnedInfo,
+    OwnedBudgetItem, OwnedCategory, OwnedClassification, OwnedClassificationItem, OwnedCurrency,
+    OwnedGroup, OwnedInfo,
     OwnedInvestmentTransaction,
     OwnedMigrationInfo, OwnedOccurrence, OwnedPayee, OwnedPosition, OwnedPriceObservation,
     OwnedQuoteStatus, OwnedListing, OwnedRecurrence, OwnedSecurity, OwnedTableInfo,
@@ -176,6 +178,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 13,
         name: "0013_category_groups",
         sql: include_str!("migrations/0013_category_groups.sql"),
+    },
+    Migration {
+        version: 14,
+        name: "0014_classifications",
+        sql: include_str!("migrations/0014_classifications.sql"),
     },
 ];
 
@@ -892,6 +899,285 @@ impl OwnedAccess for OwnedDatabase {
         Ok(())
     }
 
+    // -- Classifications (issue #30) ------------------------------------------
+
+    fn owned_classifications(&self) -> Result<Vec<OwnedClassification>> {
+        let conn = self.connect()?;
+        let mut stmt = conn.prepare(CLASSIFICATIONS_SELECT).map_err(map_err)?;
+        let rows = stmt.query_map([], classification_from_row).map_err(map_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(map_err)?);
+        }
+        Ok(out)
+    }
+
+    fn create_classification(&self, input: &ClassificationInput) -> Result<OwnedClassification> {
+        let conn = self.connect()?;
+        let name = validate_name(&input.name)?;
+        // The #37 duplicate guard: case-insensitive, naming the
+        // existing dimension's canonical form. The ETL writes source
+        // dimensions straight through SQL, so a source-side collision
+        // cannot reach this guard.
+        let duplicate: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM classifications WHERE name = ?1 COLLATE NOCASE",
+                params![name],
+                |r| r.get(0),
+            )
+            .map_err(map_err)?;
+        if duplicate > 0 {
+            let existing: String = conn
+                .query_row(
+                    "SELECT name FROM classifications WHERE name = ?1 COLLATE NOCASE LIMIT 1",
+                    params![name],
+                    |r| r.get(0),
+                )
+                .map_err(map_err)?;
+            return Err(Error::Conflict(format!(
+                "classification \"{existing}\" already exists"
+            )));
+        }
+        conn.execute(
+            "INSERT INTO classifications (id, source_id, slot, name) \
+             VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM classifications), NULL, NULL, ?1)",
+            params![name],
+        )
+        .map_err(map_err)?;
+        let id: i64 = conn
+            .query_row("SELECT MAX(id) FROM classifications", [], |r| r.get(0))
+            .map_err(map_err)?;
+        fetch_classification(&conn, id)
+    }
+
+    fn update_classification(&self, id: i64, input: &ClassificationInput) -> Result<OwnedClassification> {
+        let conn = self.connect()?;
+        require_classification(&conn, id)?;
+        let name = validate_name(&input.name)?;
+        // The same guard, self-excluded (a rename to one's own name is
+        // a no-op, not a conflict).
+        let duplicate: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM classifications \
+                 WHERE name = ?1 COLLATE NOCASE AND id != ?2",
+                params![name, id],
+                |r| r.get(0),
+            )
+            .map_err(map_err)?;
+        if duplicate > 0 {
+            let existing: String = conn
+                .query_row(
+                    "SELECT name FROM classifications \
+                     WHERE name = ?1 COLLATE NOCASE AND id != ?2 LIMIT 1",
+                    params![name, id],
+                    |r| r.get(0),
+                )
+                .map_err(map_err)?;
+            return Err(Error::Conflict(format!(
+                "classification \"{existing}\" already exists"
+            )));
+        }
+        conn.execute(
+            "UPDATE classifications SET name = ?1 WHERE id = ?2",
+            params![name, id],
+        )
+        .map_err(map_err)?;
+        fetch_classification(&conn, id)
+    }
+
+    fn delete_classification(&self, id: i64) -> Result<()> {
+        let conn = self.connect()?;
+        require_classification(&conn, id)?;
+        // A dimension with items is a CONFLICT (the items' NOT NULL
+        // FK) — contrast groups' unassign-then-delete: an item without
+        // its dimension has nothing left to name it.
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM classification_items WHERE classification_id = ?",
+                params![id],
+                |r| r.get(0),
+            )
+            .map_err(map_err)?;
+        if n > 0 {
+            return Err(Error::Conflict(format!("{n} item(s)")));
+        }
+        conn.execute("DELETE FROM classifications WHERE id = ?", params![id])
+            .map_err(map_err)?;
+        Ok(())
+    }
+
+    fn owned_classification_items(&self) -> Result<Vec<OwnedClassificationItem>> {
+        let conn = self.connect()?;
+        let mut stmt = conn
+            .prepare(CLASSIFICATION_ITEMS_SELECT)
+            .map_err(map_err)?;
+        let rows = stmt
+            .query_map([], classification_item_from_row)
+            .map_err(map_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(map_err)?);
+        }
+        Ok(out)
+    }
+
+    fn create_classification_item(
+        &self,
+        input: &ClassificationItemInput,
+    ) -> Result<OwnedClassificationItem> {
+        let conn = self.connect()?;
+        let name = validate_name(&input.name)?;
+        // The dimension handle is the 400 family (require_ref); the
+        // parent handle below stays the 404 family (the documented
+        // categories inconsistency).
+        require_ref(&conn, "classifications", input.classification_id, "classification")?;
+        // A duplicate name is scoped to the SAME dimension (two
+        // dimensions may share a name — the #37 guard, scoped).
+        let duplicate: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM classification_items \
+                 WHERE classification_id = ?1 AND name = ?2 COLLATE NOCASE",
+                params![input.classification_id, name],
+                |r| r.get(0),
+            )
+            .map_err(map_err)?;
+        if duplicate > 0 {
+            let existing: String = conn
+                .query_row(
+                    "SELECT name FROM classification_items \
+                     WHERE classification_id = ?1 AND name = ?2 COLLATE NOCASE LIMIT 1",
+                    params![input.classification_id, name],
+                    |r| r.get(0),
+                )
+                .map_err(map_err)?;
+            return Err(Error::Conflict(format!(
+                "item \"{existing}\" already exists in this classification"
+            )));
+        }
+        if let Some(parent_id) = input.parent_id {
+            require_classification_item(&conn, parent_id)?;
+            // The parent must sit in the TARGET dimension (a
+            // cross-dimension parent would orphan the subtree).
+            let owner: i64 = conn
+                .query_row(
+                    "SELECT classification_id FROM classification_items WHERE id = ?",
+                    params![parent_id],
+                    |r| r.get(0),
+                )
+                .map_err(map_err)?;
+            if owner != input.classification_id {
+                return Err(Error::InvalidParameter(
+                    "the parent item belongs to another classification".to_string(),
+                ));
+            }
+        }
+        conn.execute(
+            "INSERT INTO classification_items \
+               (id, source_id, classification_id, name, parent_id, level) \
+             VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM classification_items), \
+               NULL, ?1, ?2, ?3, NULL)",
+            params![input.classification_id, name, input.parent_id],
+        )
+        .map_err(map_err)?;
+        let id: i64 = conn
+            .query_row("SELECT MAX(id) FROM classification_items", [], |r| r.get(0))
+            .map_err(map_err)?;
+        recompute_item_levels(&conn)?;
+        fetch_classification_item(&conn, id)
+    }
+
+    fn update_classification_item(
+        &self,
+        id: i64,
+        input: &ClassificationItemInput,
+    ) -> Result<OwnedClassificationItem> {
+        let conn = self.connect()?;
+        require_classification_item(&conn, id)?;
+        let name = validate_name(&input.name)?;
+        require_ref(&conn, "classifications", input.classification_id, "classification")?;
+        // The duplicate guard on the TARGET dimension, self-excluded.
+        let duplicate: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM classification_items \
+                 WHERE classification_id = ?1 AND name = ?2 COLLATE NOCASE AND id != ?3",
+                params![input.classification_id, name, id],
+                |r| r.get(0),
+            )
+            .map_err(map_err)?;
+        if duplicate > 0 {
+            let existing: String = conn
+                .query_row(
+                    "SELECT name FROM classification_items \
+                     WHERE classification_id = ?1 AND name = ?2 COLLATE NOCASE AND id != ?3 LIMIT 1",
+                    params![input.classification_id, name, id],
+                    |r| r.get(0),
+                )
+                .map_err(map_err)?;
+            return Err(Error::Conflict(format!(
+                "item \"{existing}\" already exists in this classification"
+            )));
+        }
+        if let Some(parent_id) = input.parent_id {
+            require_classification_item(&conn, parent_id)?;
+            // A move into the item's own subtree would orphan it (and
+            // every descendant): reject before writing (the
+            // update_category guard, mirrored).
+            if parent_id == id || item_subtree_contains(&conn, id, parent_id)? {
+                return Err(Error::InvalidParameter(format!(
+                    "item {parent_id} is a descendant of item {id} (cycle)"
+                )));
+            }
+            let owner: i64 = conn
+                .query_row(
+                    "SELECT classification_id FROM classification_items WHERE id = ?",
+                    params![parent_id],
+                    |r| r.get(0),
+                )
+                .map_err(map_err)?;
+            if owner != input.classification_id {
+                return Err(Error::InvalidParameter(
+                    "the parent item belongs to another classification".to_string(),
+                ));
+            }
+        }
+        conn.execute(
+            "UPDATE classification_items \
+                SET name = ?1, classification_id = ?2, parent_id = ?3 WHERE id = ?4",
+            params![name, input.classification_id, input.parent_id, id],
+        )
+        .map_err(map_err)?;
+        recompute_item_levels(&conn)?;
+        fetch_classification_item(&conn, id)
+    }
+
+    fn delete_classification_item(&self, id: i64) -> Result<()> {
+        let conn = self.connect()?;
+        require_classification_item(&conn, id)?;
+        // Deleting an item UNASSIGNS the transactions (through BOTH
+        // classification columns) and PROMOTES its children to roots —
+        // never a conflict (the group precedent: vocabulary entries
+        // never block a delete).
+        conn.execute(
+            "UPDATE transactions SET classification_1_id = NULL WHERE classification_1_id = ?",
+            params![id],
+        )
+        .map_err(map_err)?;
+        conn.execute(
+            "UPDATE transactions SET classification_2_id = NULL WHERE classification_2_id = ?",
+            params![id],
+        )
+        .map_err(map_err)?;
+        conn.execute(
+            "UPDATE classification_items SET parent_id = NULL WHERE parent_id = ?",
+            params![id],
+        )
+        .map_err(map_err)?;
+        conn.execute("DELETE FROM classification_items WHERE id = ?", params![id])
+            .map_err(map_err)?;
+        recompute_item_levels(&conn)?;
+        Ok(())
+    }
+
     fn create_payee(&self, input: &PayeeInput) -> Result<OwnedPayee> {
         let conn = self.connect()?;
         let name = validate_name(&input.name)?;
@@ -1015,16 +1301,19 @@ impl OwnedAccess for OwnedDatabase {
             "INSERT INTO transactions \
                (id, source_id, account_id, category_id, payee_id, date, \
                 amount_minor, vat_minor, memo, security_id, \
-                original_currency_id, original_amount_minor) \
+                original_currency_id, original_amount_minor, \
+                classification_1_id, classification_2_id) \
              VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM transactions), \
-               NULL, ?1, ?2, ?3, ?4, ?5, NULL, ?6, NULL, NULL, NULL)",
+               NULL, ?1, ?2, ?3, ?4, ?5, NULL, ?6, NULL, NULL, NULL, ?7, ?8)",
             params![
                 input.account_id,
                 input.category_id,
                 input.payee_id,
                 date,
                 input.amount.minor_units(),
-                optional_trim(input.memo.as_deref())
+                optional_trim(input.memo.as_deref()),
+                input.classification_1_id,
+                input.classification_2_id
             ],
         )
         .map_err(map_err)?;
@@ -1043,8 +1332,9 @@ impl OwnedAccess for OwnedDatabase {
         conn.execute(
             "UPDATE transactions \
                 SET account_id = ?1, category_id = ?2, payee_id = ?3, \
-                    date = ?4, amount_minor = ?5, memo = ?6 \
-              WHERE id = ?7",
+                    date = ?4, amount_minor = ?5, memo = ?6, \
+                    classification_1_id = ?7, classification_2_id = ?8 \
+              WHERE id = ?9",
             params![
                 input.account_id,
                 input.category_id,
@@ -1052,6 +1342,8 @@ impl OwnedAccess for OwnedDatabase {
                 date,
                 input.amount.minor_units(),
                 optional_trim(input.memo.as_deref()),
+                input.classification_1_id,
+                input.classification_2_id,
                 id
             ],
         )
@@ -3833,16 +4125,159 @@ fn subtree_contains(conn: &Connection, id: i64, candidate: i64) -> Result<bool> 
     Err(Error::Database("category hierarchy is cyclic".into()))
 }
 
-/// The owned-transactions read model (Task 007): names resolved
-/// (account/category/payee), the account's currency ISO (for formatting)
-/// and the transfer counterpart resolved through the `transfers` pair
-/// table (pair-clean since the ETL: one row per `TRN_XFER` pair). A
-/// transaction that is a leg of several pairs reports one counterpart
-/// (the from-leg wins); `None` when it belongs to no pair.
+// -- Classifications helpers (issue #30) --------------------------------------
+
+/// The owned classifications read model: provenance `source_id`, the
+/// positional `slot` (CT.ctid when 1|2, else the rank among the source
+/// dimensions — NULL for user-created ones) and the **direct-item**
+/// count (no subtree roll-up — the GROUPS_SELECT precedent). Ordered
+/// by slot then name: the UI pairs slot 1 with the `classification_1`
+/// column and slot 2 with `classification_2` (Money's assignment
+/// columns are inherently positional).
+const CLASSIFICATIONS_SELECT: &str = "SELECT c.id, c.source_id, c.slot, c.name, \
+       (SELECT COUNT(*) FROM classification_items i WHERE i.classification_id = c.id) \
+  FROM classifications c \
+ ORDER BY (c.slot IS NULL), c.slot, c.name COLLATE NOCASE, c.id";
+
+/// The owned classification-items read model: provenance `source_id`,
+/// the dimension handle, the item tree (`parent_id`/`level` — the
+/// level is RECOMPUTED, never the source's full-tree `nLevel`) and
+/// the assignment count through **either** transaction column.
+const CLASSIFICATION_ITEMS_SELECT: &str = "SELECT i.id, i.source_id, i.classification_id, \
+       i.name, i.parent_id, i.level, \
+       (SELECT COUNT(*) FROM transactions t \
+         WHERE t.classification_1_id = i.id OR t.classification_2_id = i.id) \
+  FROM classification_items i ORDER BY i.name COLLATE NOCASE, i.id";
+
+fn classification_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OwnedClassification> {
+    Ok(OwnedClassification {
+        id: row.get(0)?,
+        source_id: row.get(1)?,
+        slot: row.get(2)?,
+        name: row.get(3)?,
+        item_count: row.get(4)?,
+    })
+}
+
+fn classification_item_from_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<OwnedClassificationItem> {
+    Ok(OwnedClassificationItem {
+        id: row.get(0)?,
+        source_id: row.get(1)?,
+        classification_id: row.get(2)?,
+        name: row.get(3)?,
+        parent_id: row.get(4)?,
+        level: row.get(5)?,
+        assignment_count: row.get(6)?,
+    })
+}
+
+/// Re-uses the read model verbatim (one SELECT, no drift between list
+/// and detail); `id` is bound, not interpolated (the accounts idiom).
+fn fetch_classification(conn: &Connection, id: i64) -> Result<OwnedClassification> {
+    let sql = format!("SELECT * FROM ({CLASSIFICATIONS_SELECT}) WHERE id = ?");
+    conn.query_row(&sql, params![id], classification_from_row)
+        .map_err(map_err)
+}
+
+fn fetch_classification_item(
+    conn: &Connection,
+    id: i64,
+) -> Result<OwnedClassificationItem> {
+    let sql = format!("SELECT * FROM ({CLASSIFICATION_ITEMS_SELECT}) WHERE id = ?");
+    conn.query_row(&sql, params![id], classification_item_from_row)
+        .map_err(map_err)
+}
+
+fn require_classification(conn: &Connection, id: i64) -> Result<()> {
+    let exists: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM classifications WHERE id = ?",
+            params![id],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
+    if exists == 0 {
+        return Err(Error::NotFound(format!("classification {id}")));
+    }
+    Ok(())
+}
+
+fn require_classification_item(conn: &Connection, id: i64) -> Result<()> {
+    let exists: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM classification_items WHERE id = ?",
+            params![id],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
+    if exists == 0 {
+        return Err(Error::NotFound(format!("classification item {id}")));
+    }
+    Ok(())
+}
+
+/// Recomputes `classification_items.level` for every dimension's tree:
+/// roots are `COALESCE(level, 0)`, every descendant one deeper. Runs
+/// after every create/move/delete so the owned levels stay consistent
+/// even though the inserts seed `NULL` (the ETL runs it too — the
+/// source `nLevel` is never imported, ADR-035).
+pub(crate) fn recompute_item_levels(conn: &Connection) -> Result<()> {
+    // The root seed is the LITERAL 0, never `COALESCE(level, 0)`: a
+    // promoted child (delete_classification_item sets parent_id NULL)
+    // keeps its old level 1, and seeding from it would leave the
+    // promotion invisible (the classification_write_path test pinned
+    // it). Items inside a corrupted cycle keep their level — the
+    // UPDATE simply never reaches them.
+    conn.execute_batch(
+        "WITH roots(id, lvl) AS ( \
+            SELECT id, 0 FROM classification_items WHERE parent_id IS NULL \
+            UNION ALL \
+            SELECT i.id, roots.lvl + 1 FROM classification_items i \
+              JOIN roots ON i.parent_id = roots.id \
+         ) \
+         UPDATE classification_items SET level = roots.lvl FROM roots \
+         WHERE classification_items.id = roots.id",
+    )
+    .map_err(map_err)
+}
+
+/// True when `candidate` sits inside the subtree rooted at `id`
+/// (walking parents upward) — the `subtree_contains` mirror for the
+/// item tree; the depth guard only fires on a corrupted hierarchy.
+fn item_subtree_contains(conn: &Connection, id: i64, candidate: i64) -> Result<bool> {
+    let mut current = candidate;
+    for _ in 0..1000 {
+        let parent: Option<i64> = conn
+            .query_row(
+                "SELECT parent_id FROM classification_items WHERE id = ?",
+                params![current],
+                |r| r.get(0),
+            )
+            .map_err(map_err)?;
+        match parent {
+            None => return Ok(false),
+            Some(p) if p == id => return Ok(true),
+            Some(p) => current = p,
+        }
+    }
+    Err(Error::Database("classification item hierarchy is cyclic".into()))
+}
+
+/// The owned-transactions read model (Task 007, extended by issue
+/// #30): names resolved (account/category/payee), the account's
+/// currency ISO (for formatting), the transfer counterpart resolved
+/// through the `transfers` pair table (pair-clean since the ETL: one
+/// row per `TRN_XFER` pair) and the two classification item handles
+/// (ids only — the UI resolves the names from the vocabulary lists).
+/// A transaction that is a leg of several pairs reports one
+/// counterpart (the from-leg wins); `None` when it belongs to no pair.
 const TRANSACTIONS_SELECT: &str = "SELECT t.id, t.source_id, t.account_id, a.name, cur.iso_code, \
        t.category_id, cat.name, t.payee_id, pay.name, t.date, t.amount_minor, t.vat_minor, \
        t.memo, t.status, \
-       COALESCE(xf.to_transaction_id, xt.from_transaction_id), ca.name \
+       COALESCE(xf.to_transaction_id, xt.from_transaction_id), ca.name, \
+       t.classification_1_id, t.classification_2_id \
   FROM transactions t \
   JOIN accounts a ON a.id = t.account_id \
   LEFT JOIN currencies cur ON cur.id = a.currency_id \
@@ -3882,6 +4317,8 @@ fn owned_transaction_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Owned
         memo: row.get(12)?,
         status,
         transfer,
+        classification_1_id: row.get(16)?,
+        classification_2_id: row.get(17)?,
     })
 }
 
@@ -3923,6 +4360,14 @@ fn owned_transaction_filters(q: &OwnedTransactionQuery) -> (String, Vec<SqlValue
     }
     if let Some(v) = q.payee {
         cond.push_str(" AND t.payee_id = ?");
+        vals.push(SqlValue::Integer(v));
+    }
+    if let Some(v) = q.classification_1 {
+        cond.push_str(" AND t.classification_1_id = ?");
+        vals.push(SqlValue::Integer(v));
+    }
+    if let Some(v) = q.classification_2 {
+        cond.push_str(" AND t.classification_2_id = ?");
         vals.push(SqlValue::Integer(v));
     }
     if let Some(s) = q.status {
@@ -4314,9 +4759,10 @@ fn fetch_security(conn: &Connection, id: i64) -> Result<OwnedSecurity> {
         .map_err(map_err)
 }
 
-/// Validates a manual transaction entry (issue #1) and returns the
-/// normalised date. Unknown account/category/payee handles are
-/// rejected; the date goes through the shared ISO validator.
+/// Validates a manual transaction entry (issue #1, extended by issue
+/// #30) and returns the normalised date. Unknown
+/// account/category/payee/classification handles are rejected; the
+/// date goes through the shared ISO validator.
 fn validate_transaction_input(
     conn: &Connection,
     input: &TransactionInput,
@@ -4325,6 +4771,16 @@ fn validate_transaction_input(
     for (label, table, id) in [
         ("category", "categories", input.category_id),
         ("payee", "payees", input.payee_id),
+        (
+            "classification-1 item",
+            "classification_items",
+            input.classification_1_id,
+        ),
+        (
+            "classification-2 item",
+            "classification_items",
+            input.classification_2_id,
+        ),
     ] {
         if let Some(id) = id {
             let known: i64 = conn
@@ -4391,8 +4847,8 @@ mod tests {
         assert!(path.exists(), "database file must be created");
         assert_eq!(owned.path(), path);
         let info = owned.info().expect("info");
-        assert_eq!(info.schema_version, 13);
-        assert_eq!(info.migrations.len(), 13);
+        assert_eq!(info.schema_version, 14);
+        assert_eq!(info.migrations.len(), 14);
         assert_eq!(info.migrations[0].name, "0001_init");
         assert_eq!(info.migrations[1].name, "0002_accounts_write");
         assert_eq!(info.migrations[2].name, "0003_transaction_status");
@@ -4406,6 +4862,7 @@ mod tests {
         assert_eq!(info.migrations[10].name, "0011_market_data");
         assert_eq!(info.migrations[11].name, "0012_securities_write");
         assert_eq!(info.migrations[12].name, "0013_category_groups");
+        assert_eq!(info.migrations[13].name, "0014_classifications");
         let names: Vec<&str> = info.tables.iter().map(|t| t.name.as_str()).collect();
         for expected in [
             "accounts",
@@ -4413,6 +4870,8 @@ mod tests {
             "budgets",
             "categories",
             "category_groups",
+            "classification_items",
+            "classifications",
             "currencies",
             "fx_rates",
             "import_lineage",
@@ -4443,8 +4902,8 @@ mod tests {
         drop(first);
         let second = OwnedDatabase::open(&path).expect("second open");
         let info = second.info().expect("info");
-        assert_eq!(info.schema_version, 13);
-        assert_eq!(info.migrations.len(), 13, "migrations must not re-apply");
+        assert_eq!(info.schema_version, 14);
+        assert_eq!(info.migrations.len(), 14, "migrations must not re-apply");
         assert_eq!(info.migrations[0].applied_at, applied);
         cleanup(&path);
     }
@@ -4671,7 +5130,7 @@ mod tests {
         assert_eq!(count("transactions"), 2);
         assert_eq!(count("transfers"), 1);
         assert_eq!(count("transaction_splits"), 0);
-        assert_eq!(count("schema_migrations"), 13);
+        assert_eq!(count("schema_migrations"), 14);
         cleanup(&path);
     }
 
@@ -4834,7 +5293,7 @@ mod tests {
     }
 
     fn default_query() -> OwnedTransactionQuery {
-        OwnedTransactionQuery::new(None, None, None, None, None, None, None, None, None)
+        OwnedTransactionQuery::new(None, None, None, None, None, None, None, None, None, None, None)
             .expect("default query must validate")
     }
 
@@ -4879,33 +5338,33 @@ mod tests {
         // Account filter (owned handle): rows 1, 2, 3, 5 — dated rows
         // newest first, the NULL-date row last.
         assert_eq!(
-            ids(&OwnedTransactionQuery::new(Some(1), None, None, None, None, None, None, None, None).unwrap()),
+            ids(&OwnedTransactionQuery::new(Some(1), None, None, None, None, None, None, None, None, None, None).unwrap()),
             (4, vec![3, 5, 1, 2])
         );
         // Category + payee filters.
         assert_eq!(
-            ids(&OwnedTransactionQuery::new(None, Some(1), Some(1), None, None, None, None, None, None).unwrap()),
+            ids(&OwnedTransactionQuery::new(None, Some(1), Some(1), None, None, None, None, None, None, None, None).unwrap()),
             (1, vec![1])
         );
         // Status filter.
         assert_eq!(
-            ids(&OwnedTransactionQuery::new(None, None, None, Some("uncleared".into()), None, None, None, None, None).unwrap()),
+            ids(&OwnedTransactionQuery::new(None, None, None, None, None, Some("uncleared".into()), None, None, None, None, None).unwrap()),
             (3, vec![4, 1, 2])
         );
         // Date range: the NULL-date row drops out of a range filter.
         assert_eq!(
-            ids(&OwnedTransactionQuery::new(None, None, None, None, None, Some("2026-02-01".into()), Some("2026-02-01".into()), None, None).unwrap()),
+            ids(&OwnedTransactionQuery::new(None, None, None, None, None, None, None, Some("2026-02-01".into()), Some("2026-02-01".into()), None, None).unwrap()),
             (2, vec![4, 3])
         );
         // Memo substring, case-insensitive.
         assert_eq!(
-            ids(&OwnedTransactionQuery::new(None, None, None, None, Some("CAFF".into()), None, None, None, None).unwrap()),
+            ids(&OwnedTransactionQuery::new(None, None, None, None, None, None, Some("CAFF".into()), None, None, None, None).unwrap()),
             (1, vec![5])
         );
         // Pagination: the total ignores the page size.
         let page = owned
             .owned_transactions(
-                &OwnedTransactionQuery::new(None, None, None, None, None, None, None, Some(2), Some(2))
+                &OwnedTransactionQuery::new(None, None, None, None, None, None, None, None, None, Some(2), Some(2))
                     .unwrap(),
             )
             .expect("page");
@@ -4916,15 +5375,15 @@ mod tests {
 
         // Validation errors.
         assert!(matches!(
-            OwnedTransactionQuery::new(None, None, None, Some("pending".into()), None, None, None, None, None),
+            OwnedTransactionQuery::new(None, None, None, None, None, Some("pending".into()), None, None, None, None, None),
             Err(Error::InvalidParameter(_))
         ));
         assert!(matches!(
-            OwnedTransactionQuery::new(None, None, None, None, None, Some("2026-06-01".into()), Some("2026-01-01".into()), None, None),
+            OwnedTransactionQuery::new(None, None, None, None, None, None, None, Some("2026-06-01".into()), Some("2026-01-01".into()), None, None),
             Err(Error::InvalidParameter(_))
         ));
         // A whitespace-only memo filter is absent.
-        let q = OwnedTransactionQuery::new(None, None, None, None, Some("   ".into()), None, None, None, None).unwrap();
+        let q = OwnedTransactionQuery::new(None, None, None, None, None, None, Some("   ".into()), None, None, None, None).unwrap();
         assert_eq!(q.memo, None);
 
         cleanup(&path);
@@ -4971,7 +5430,7 @@ mod tests {
         .expect("insert");
         let fresh = owned
             .owned_transactions(
-                &OwnedTransactionQuery::new(None, None, None, None, None, None, None, None, None)
+                &OwnedTransactionQuery::new(None, None, None, None, None, None, None, None, None, None, None)
                     .unwrap(),
             )
             .expect("page");
@@ -5119,7 +5578,7 @@ mod tests {
         // fail on the FK, and the row (with its balance) must survive.
         let owned = OwnedDatabase::open(&path).expect("0002 over populated v1");
         let info = owned.info().expect("info");
-        assert_eq!(info.schema_version, 13, "0002…0013 all apply");
+        assert_eq!(info.schema_version, 14, "0002…0014 all apply");
         let accounts = owned.accounts().expect("accounts");
         assert_eq!(accounts.len(), 1);
         assert_eq!(accounts[0].name, "Conto test");
@@ -5174,7 +5633,7 @@ mod tests {
 
         let owned = OwnedDatabase::open(&path).expect("0007 over populated v6");
         let info = owned.info().expect("info");
-        assert_eq!(info.schema_version, 13);
+        assert_eq!(info.schema_version, 14);
         let budgets = owned.budgets().expect("budgets");
         assert_eq!(budgets.len(), 1, "the seeded budget survived");
         assert_eq!(budgets[0].name.as_deref(), Some("Vecchio budget"));
@@ -5460,6 +5919,289 @@ mod tests {
         cleanup(&path);
     }
 
+    /// Issue #30: the classification write path — dimension create
+    /// (trimmed name, no provenance, no slot, zero counts), the
+    /// case-insensitive duplicate guard, the rename's self-exclusion,
+    /// the items-with-dimension 409, the item tree (duplicate scoped
+    /// to the dimension, cross-dimension parent 400, cycle guard,
+    /// recomputed levels), the transaction assignment round trip (the
+    /// count is the OR of both columns) and the delete policy
+    /// (dimension conflicts while items exist; item delete unassigns
+    /// and promotes).
+    #[test]
+    fn classification_write_path() {
+        let path = temp_path("clswrite");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        let conn = owned.connect().expect("connect");
+        seed(&conn).expect("seed");
+
+        // Create: trimmed name, no provenance, no slot, zero counts.
+        let c = owned
+            .create_classification(&ClassificationInput { name: "  Spese  ".into() })
+            .expect("create");
+        assert_eq!(c.name, "Spese");
+        assert_eq!(c.source_id, None);
+        assert_eq!(c.slot, None);
+        assert_eq!(c.item_count, 0);
+
+        // Duplicate: case-insensitive, the message names the existing
+        // canonical form (the #37 pattern).
+        let err = owned
+            .create_classification(&ClassificationInput { name: "SPESE".into() })
+            .expect_err("duplicate");
+        assert_eq!(err.code(), "in_use");
+
+        // Rename: a self-rename is a no-op; a clash with another
+        // dimension is rejected.
+        let c2 = owned
+            .create_classification(&ClassificationInput { name: "Redditi".into() })
+            .expect("create second");
+        owned
+            .update_classification(c.id, &ClassificationInput { name: "Spese".into() })
+            .expect("self rename");
+        assert_eq!(
+            owned
+                .update_classification(c2.id, &ClassificationInput { name: "spese".into() })
+                .expect_err("clash")
+                .code(),
+            "in_use"
+        );
+
+        // Items: created with a NULL level, recomputed to 0 (root) /
+        // 1 (child); a duplicate is scoped to the dimension — the
+        // same name in ANOTHER dimension is fine.
+        let root = owned
+            .create_classification_item(&ClassificationItemInput {
+                name: "Alimentari".into(),
+                classification_id: c.id,
+                parent_id: None,
+            })
+            .expect("create item");
+        assert_eq!(root.source_id, None);
+        assert_eq!(root.level, 0);
+        let child = owned
+            .create_classification_item(&ClassificationItemInput {
+                name: "Supermercato".into(),
+                classification_id: c.id,
+                parent_id: Some(root.id),
+            })
+            .expect("create child");
+        assert_eq!(child.level, 1);
+        assert_eq!(
+            owned
+                .create_classification_item(&ClassificationItemInput {
+                    name: "alimentari".into(),
+                    classification_id: c.id,
+                    parent_id: None,
+                })
+                .expect_err("duplicate in dimension")
+                .code(),
+            "in_use"
+        );
+        let other_root = owned
+            .create_classification_item(&ClassificationItemInput {
+                name: "Alimentari".into(),
+                classification_id: c2.id,
+                parent_id: None,
+            })
+            .expect("cross-dimension duplicate");
+        assert_eq!(other_root.level, 0);
+
+        // An unknown dimension is a 400 (require_ref); an unknown
+        // parent is a 404 (the documented categories inconsistency);
+        // a cross-dimension parent is a 400.
+        assert_eq!(
+            owned
+                .create_classification_item(&ClassificationItemInput {
+                    name: "Orfane".into(),
+                    classification_id: 999,
+                    parent_id: None,
+                })
+                .expect_err("unknown dimension")
+                .code(),
+            "invalid_parameter"
+        );
+        assert_eq!(
+            owned
+                .create_classification_item(&ClassificationItemInput {
+                    name: "Orfano".into(),
+                    classification_id: c.id,
+                    parent_id: Some(999),
+                })
+                .expect_err("unknown parent")
+                .code(),
+            "not_found"
+        );
+        assert_eq!(
+            owned
+                .create_classification_item(&ClassificationItemInput {
+                    name: "Stipendio".into(),
+                    classification_id: c.id,
+                    parent_id: Some(other_root.id),
+                })
+                .expect_err("cross-dimension parent")
+                .code(),
+            "invalid_parameter"
+        );
+
+        // Cycle guard on a move: a descendant cannot host the parent,
+        // and a self-parent is the same cycle (the update_category
+        // guard, mirrored).
+        assert_eq!(
+            owned
+                .update_classification_item(
+                    root.id,
+                    &ClassificationItemInput {
+                        name: "Alimentari".into(),
+                        classification_id: c.id,
+                        parent_id: Some(child.id),
+                    },
+                )
+                .expect_err("cycle")
+                .code(),
+            "invalid_parameter"
+        );
+        assert_eq!(
+            owned
+                .update_classification_item(
+                    root.id,
+                    &ClassificationItemInput {
+                        name: "Alimentari".into(),
+                        classification_id: c.id,
+                        parent_id: Some(root.id),
+                    },
+                )
+                .expect_err("self parent")
+                .code(),
+            "invalid_parameter"
+        );
+
+        // Transaction assignment round trip: ONE row assigned through
+        // col1 and ANOTHER through col2 — the item's count is the OR
+        // of both columns (2). The register filter round trip; an
+        // unknown item is a 400.
+        let txn = owned
+            .create_transaction(&TransactionInput {
+                account_id: 1,
+                category_id: None,
+                payee_id: None,
+                date: Some("2026-02-01".into()),
+                amount: Amount::from_currency_units(-12.5),
+                memo: Some("spesa classificata".into()),
+                classification_1_id: Some(root.id),
+                classification_2_id: Some(other_root.id),
+            })
+            .expect("create transaction");
+        let txn_b = owned
+            .create_transaction(&TransactionInput {
+                account_id: 1,
+                category_id: None,
+                payee_id: None,
+                date: Some("2026-02-02".into()),
+                amount: Amount::from_currency_units(3.0),
+                memo: None,
+                classification_1_id: None,
+                classification_2_id: Some(root.id),
+            })
+            .expect("create second transaction");
+        assert_eq!(txn.classification_1_id, Some(root.id));
+        assert_eq!(txn.classification_2_id, Some(other_root.id));
+        let items = owned.owned_classification_items().expect("items");
+        assert_eq!(
+            items.iter().find(|i| i.id == root.id).unwrap().assignment_count,
+            2,
+            "the count is the OR of both classification columns"
+        );
+        assert_eq!(
+            items
+                .iter()
+                .find(|i| i.id == other_root.id)
+                .unwrap()
+                .assignment_count,
+            1
+        );
+        let page = owned
+            .owned_transactions(
+                &OwnedTransactionQuery::new(
+                    None, None, None, Some(root.id), None, None, None, None, None, None, None,
+                )
+                .expect("query"),
+            )
+            .expect("filtered");
+        assert_eq!(page.total, 1);
+        assert_eq!(page.transactions[0].id, txn.id);
+        assert_eq!(
+            owned
+                .create_transaction(&TransactionInput {
+                    account_id: 1,
+                    category_id: None,
+                    payee_id: None,
+                    date: None,
+                    amount: Amount::from_currency_units(1.0),
+                    memo: None,
+                    classification_1_id: Some(999),
+                    classification_2_id: None,
+                })
+                .expect_err("unknown item")
+                .code(),
+            "invalid_parameter"
+        );
+
+        // Dimension delete: items exist → conflict; the item delete
+        // UNASSIGNS (both columns) and PROMOTES children to roots;
+        // an empty dimension deletes; unknown handles are not-found.
+        assert_eq!(
+            owned.delete_classification(c.id).expect_err("in use").code(),
+            "in_use"
+        );
+        owned
+            .delete_classification_item(other_root.id)
+            .expect("delete item");
+        owned.delete_classification(c2.id).expect("empty dimension deletes");
+        owned.delete_classification_item(root.id).expect("delete root");
+        let promoted = owned
+            .owned_classification_items()
+            .expect("items")
+            .into_iter()
+            .find(|i| i.id == child.id)
+            .expect("child survives");
+        assert_eq!(promoted.parent_id, None);
+        assert_eq!(promoted.level, 0, "the child was promoted to a root");
+        let register = owned
+            .owned_transactions(
+                &OwnedTransactionQuery::new(
+                    None, None, None, None, None, None, None, None, None, None, None,
+                )
+                .expect("query"),
+            )
+            .expect("register");
+        let txn_row = register
+            .transactions
+            .iter()
+            .find(|t| t.id == txn.id)
+            .unwrap();
+        assert_eq!(txn_row.classification_1_id, None);
+        assert_eq!(txn_row.classification_2_id, None);
+        let txn_b_row = register
+            .transactions
+            .iter()
+            .find(|t| t.id == txn_b.id)
+            .unwrap();
+        assert_eq!(txn_b_row.classification_2_id, None);
+        owned.delete_classification_item(child.id).expect("delete child");
+        owned.delete_classification(c.id).expect("empty dimension deletes");
+        assert_eq!(
+            owned.delete_classification(999).expect_err("unknown").code(),
+            "not_found"
+        );
+        assert_eq!(
+            owned.delete_classification_item(999).expect_err("unknown").code(),
+            "not_found"
+        );
+
+        cleanup(&path);
+    }
+
     /// Task 008: the payees write path — create, rename, the hidden
     /// toggle and the delete policy; plus the SIC read model.
     #[test]
@@ -5653,6 +6395,8 @@ mod tests {
                 date: Some("2026-01-15".into()),
                 amount: Amount::from_currency_units(-12.5),
                 memo: Some("spesa test".into()),
+                classification_1_id: None,
+                classification_2_id: None,
             })
             .expect("create transaction");
         assert_eq!(tx.source_id, None);
@@ -5672,6 +6416,8 @@ mod tests {
                     date: Some("2026-02-20".into()),
                     amount: Amount::from_currency_units(30.25),
                     memo: None,
+                    classification_1_id: None,
+                    classification_2_id: None,
                 },
             )
             .expect("update");
@@ -5688,7 +6434,9 @@ mod tests {
                 payee_id: None,
                 date: None,
                 amount: Amount::from_currency_units(1.0),
-                memo: None
+                memo: None,
+                classification_1_id: None,
+                classification_2_id: None,
             }),
             Err(Error::InvalidParameter(_))
         ));
@@ -5699,7 +6447,9 @@ mod tests {
                 payee_id: None,
                 date: Some("2026-13-01".into()),
                 amount: Amount::from_currency_units(1.0),
-                memo: None
+                memo: None,
+                classification_1_id: None,
+                classification_2_id: None,
             }),
             Err(Error::InvalidParameter(_))
         ));
@@ -5712,7 +6462,9 @@ mod tests {
                     payee_id: None,
                     date: None,
                     amount: Amount::from_currency_units(1.0),
-                    memo: None
+                    memo: None,
+                    classification_1_id: None,
+                    classification_2_id: None,
                 }
             ),
             Err(Error::NotFound(_))
@@ -5887,7 +6639,7 @@ mod tests {
 
         let owned = OwnedDatabase::open(&path).expect("0012 over populated v11");
         let info = owned.info().expect("info");
-        assert_eq!(info.schema_version, 13);
+        assert_eq!(info.schema_version, 14);
         let secs = owned.securities().expect("securities");
         assert_eq!(secs.len(), 1, "the seeded security survived");
         assert_eq!(secs[0].source_id, Some(200));

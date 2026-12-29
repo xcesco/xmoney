@@ -47,7 +47,8 @@ use xmoney_core::Result;
 use crate::domain::{amt, amt_opt, name, name_opt, opt_i64, text_opt};
 use crate::map_err;
 use crate::owned::{
-    drop_pending_for, ANNUAL_AGGREGATES_HEAD, ANNUAL_AGGREGATES_TAIL, OwnedDatabase,
+    drop_pending_for, recompute_item_levels, ANNUAL_AGGREGATES_HEAD, ANNUAL_AGGREGATES_TAIL,
+    OwnedDatabase,
 };
 use crate::SqliteDatabase;
 
@@ -142,6 +143,8 @@ fn migrate(src: &Connection, own: &mut Connection, offset: i64) -> Result<Vec<Et
     };
     push("currencies", upsert_currencies(src, &tx, offset))?;
     push("category_groups", upsert_category_groups(src, &tx, offset))?;
+    push("classifications", upsert_classifications(src, &tx, offset))?;
+    push("classification_items", upsert_classification_items(src, &tx, offset))?;
     push("categories", upsert_categories(src, &tx, offset))?;
     push("payees", upsert_payees(src, &tx, offset))?;
     push("sic_codes", upsert_sic_codes(src, &tx, offset))?;
@@ -214,6 +217,136 @@ fn upsert_category_groups(src: &Connection, tx: &Transaction, offset: i64) -> Re
         n += 1;
     }
     Ok(n)
+}
+
+/// Classifications (issue #30): the source's `CT` table restricted to
+/// the DIMENSION rows (`hct <> 0` — the real export's single
+/// `hct = 0` «Categoria» row IS the category tree and is not a
+/// dimension; a source without `CT` simply produces no dimensions).
+/// `slot` records the positional meaning: `CT.ctid` when it is 1|2
+/// (the slot the `TRN.hcls1`/`hcls2` assignment columns reference),
+/// else the 1-based rank of the dimension among the `hct <> 0` rows
+/// (ordered by hct). Names AND slots re-sync on every run (the family
+/// policy); the transactions' assignment columns are seed-once (see
+/// [`upsert_transactions`]).
+fn upsert_classifications(src: &Connection, tx: &Transaction, offset: i64) -> Result<i64> {
+    let has_ct: i64 = r(src.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'CT'",
+        [],
+        |row| row.get(0),
+    ))?;
+    if has_ct == 0 {
+        return Ok(0);
+    }
+    // `ctid` is a newer-schema column: probe it (absent → the rank
+    // fallback below).
+    let has_ctid = table_has_column(src, "CT", "ctid")?;
+    let select = if has_ctid {
+        "SELECT hct, szFull, ctid FROM CT WHERE hct <> 0 ORDER BY hct"
+    } else {
+        "SELECT hct, szFull, NULL FROM CT WHERE hct <> 0 ORDER BY hct"
+    };
+    const UPSERT: &str = "INSERT INTO classifications (source_id, slot, name) \
+         VALUES (?1, ?2, ?3) \
+         ON CONFLICT(source_id) DO UPDATE SET slot = excluded.slot, name = excluded.name";
+    let mut stmt = r(src.prepare(select))?;
+    let rows = r(stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            name_opt(row, 1)?.unwrap_or_default(),
+            opt_i64(row, 2)?,
+        ))
+    }))?;
+    let mut n = 0;
+    let mut rank = 0i64;
+    for row in rows {
+        let (source_id, dim_name, ctid) = r(row)?;
+        rank += 1;
+        let slot = match ctid {
+            Some(1) | Some(2) => ctid,
+            _ => Some(rank),
+        };
+        r(tx.execute(UPSERT, params![source_id + offset, slot, dim_name]))?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// Classification items (issue #30): the `CAT` rows whose `hct`
+/// names a dimension — the SAME table as categories, told apart by
+/// `CAT.hct <> 0`. Two passes like [`upsert_categories`] (handle
+/// order is not guaranteed): pass 1 stores the name and resolves
+/// `classification_id` through the `source_id` subquery, pass 2
+/// resolves `parent_id`. A CAT row whose hct names NO dimension
+/// (dangling) is filtered out by the SELECT — the reconcile's source
+/// side mirrors the same filter. Names re-sync wholesale; the
+/// `level` is RECOMPUTED here (the source `nLevel` measures the full
+/// category tree, not this subset tree — ADR-035).
+fn upsert_classification_items(src: &Connection, tx: &Transaction, offset: i64) -> Result<i64> {
+    let has_ct: i64 = r(src.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'CT'",
+        [],
+        |row| row.get(0),
+    ))?;
+    if has_ct == 0 {
+        return Ok(0);
+    }
+    const SELECT: &str = "SELECT hcat, szFull, hcatParent, hct FROM CAT \
+         WHERE hct IS NOT NULL AND hct <> 0 \
+           AND hct IN (SELECT hct FROM CT WHERE hct <> 0) \
+         ORDER BY hcat";
+    const UPSERT: &str = "INSERT INTO classification_items \
+           (source_id, classification_id, name, parent_id) \
+         VALUES (?1, \
+           (SELECT id FROM classifications WHERE source_id = ?2), ?3, NULL) \
+         ON CONFLICT(source_id) DO UPDATE SET \
+           classification_id = excluded.classification_id, name = excluded.name";
+    const SET_PARENT: &str = "UPDATE classification_items \
+         SET parent_id = (SELECT id FROM classification_items WHERE source_id = ?2) \
+         WHERE source_id = ?1";
+    let mut stmt = r(src.prepare(SELECT))?;
+    let rows = r(stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            name(row, 1)?,
+            opt_i64(row, 2)?,
+            row.get::<_, i64>(3)?,
+        ))
+    }))?;
+    let mut n = 0;
+    for row in rows {
+        let (source_id, item_name, parent, dimension) = r(row)?;
+        // Both the row, its dimension and its parent live in the same
+        // namespace.
+        r(tx.execute(
+            UPSERT,
+            params![source_id + offset, dimension + offset, item_name],
+        ))?;
+        r(tx.execute(
+            SET_PARENT,
+            params![source_id + offset, parent.map(|p| p + offset)],
+        ))?;
+        n += 1;
+    }
+    // The owned levels are recomputed (roots 0) — the source nLevel
+    // is never imported (ADR-035).
+    recompute_item_levels(tx)?;
+    Ok(n)
+}
+
+/// True when `table` carries `column` (the PRAGMA probe family the
+/// source builders use): the ETL's optional-column reads (CT.ctid,
+/// TRN.hcls1/hcls2) go through it.
+fn table_has_column(src: &Connection, table: &str, column: &str) -> Result<bool> {
+    let sql = format!("PRAGMA table_info({table})");
+    let mut stmt = r(src.prepare(&sql))?;
+    let rows = r(stmt.query_map([], |row| row.get::<_, String>(1)))?;
+    for c in rows {
+        if r(c)? == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Categories are upserted in two passes because the parent FK may point
@@ -581,13 +714,42 @@ fn upsert_fx_rates(src: &Connection, tx: &Transaction, offset: i64) -> Result<i6
 }
 
 fn upsert_transactions(src: &Connection, tx: &Transaction, offset: i64) -> Result<i64> {
-    const SELECT: &str = "SELECT htrn, hacct, dt, hcat, hpay, amt, amtVat, mMemo, hsec, \
-         lHcrncUser, amtUser FROM TRN ORDER BY htrn";
+    // The classification assignment columns are positional (Money's
+    // Classificazione 1/2) and their source names differ across
+    // schemas: probe TRN for `hcls1`/`hcls2` (current) vs
+    // `lHcls1`/`lHcls2` (older); neither → the source is honest-empty
+    // on that axis and the column reads NULL.
+    let cls1 = if table_has_column(src, "TRN", "hcls1")? {
+        "hcls1"
+    } else if table_has_column(src, "TRN", "lHcls1")? {
+        "lHcls1"
+    } else {
+        ""
+    };
+    let cls2 = if table_has_column(src, "TRN", "hcls2")? {
+        "hcls2"
+    } else if table_has_column(src, "TRN", "lHcls2")? {
+        "lHcls2"
+    } else {
+        ""
+    };
+    let select = format!(
+        "SELECT htrn, hacct, dt, hcat, hpay, amt, amtVat, mMemo, hsec, \
+         lHcrncUser, amtUser, {}, {} FROM TRN ORDER BY htrn",
+        if cls1.is_empty() { "NULL" } else { cls1 },
+        if cls2.is_empty() { "NULL" } else { cls2 },
+    );
     // `account_id` is NOT NULL: a dangling/NULL `hacct` fails the FK
     // loudly instead of inventing an account (none exists in the source).
+    // The two classification columns go through the INSERT but NOT the
+    // ON CONFLICT list (seed-once — the ADR-018 `status` family): a
+    // user's assignment (or clearing) survives every re-run. `-1` and
+    // NULL both mean "none"; a non-item hcls resolves NULL through the
+    // subquery (the dangling-skip policy).
     const UPSERT: &str = "INSERT INTO transactions \
            (source_id, account_id, category_id, payee_id, date, amount_minor, vat_minor, \
-            memo, security_id, original_currency_id, original_amount_minor) \
+            memo, security_id, original_currency_id, original_amount_minor, \
+            classification_1_id, classification_2_id) \
          VALUES (?1, \
            (SELECT id FROM accounts WHERE source_id = ?2), \
            (SELECT id FROM categories WHERE source_id = ?3), \
@@ -595,7 +757,9 @@ fn upsert_transactions(src: &Connection, tx: &Transaction, offset: i64) -> Resul
            ?5, ?6, ?7, ?8, \
            (SELECT id FROM securities WHERE source_id = ?9), \
            (SELECT id FROM currencies WHERE source_id = ?10), \
-           ?11) \
+           ?11, \
+           (SELECT id FROM classification_items WHERE source_id = ?12), \
+           (SELECT id FROM classification_items WHERE source_id = ?13)) \
          ON CONFLICT(source_id) DO UPDATE SET \
            account_id = excluded.account_id, category_id = excluded.category_id, \
            payee_id = excluded.payee_id, date = excluded.date, \
@@ -603,7 +767,7 @@ fn upsert_transactions(src: &Connection, tx: &Transaction, offset: i64) -> Resul
            memo = excluded.memo, security_id = excluded.security_id, \
            original_currency_id = excluded.original_currency_id, \
            original_amount_minor = excluded.original_amount_minor";
-    let mut stmt = r(src.prepare(SELECT))?;
+    let mut stmt = r(src.prepare(&select))?;
     let rows = r(stmt.query_map([], |row| {
         Ok((
             row.get::<_, i64>(0)?,
@@ -617,12 +781,31 @@ fn upsert_transactions(src: &Connection, tx: &Transaction, offset: i64) -> Resul
             opt_i64(row, 8)?,
             opt_i64(row, 9)?,
             amt_opt(row, 10)?,
+            opt_i64(row, 11)?,
+            opt_i64(row, 12)?,
         ))
     }))?;
     let mut n = 0;
     for row in rows {
-        let (source_id, account, date, category, payee, amount, vat, memo, security, oc, oa) =
-            r(row)?;
+        let (
+            source_id,
+            account,
+            date,
+            category,
+            payee,
+            amount,
+            vat,
+            memo,
+            security,
+            oc,
+            oa,
+            cls1_handle,
+            cls2_handle,
+        ) = r(row)?;
+        // The `-1` sentinel never takes the namespace offset (it would
+        // collide with a real handle at high offsets).
+        let cls1_resolved = cls1_handle.filter(|v| *v >= 0).map(|v| v + offset);
+        let cls2_resolved = cls2_handle.filter(|v| *v >= 0).map(|v| v + offset);
         r(tx.execute(
             UPSERT,
             params![
@@ -637,6 +820,8 @@ fn upsert_transactions(src: &Connection, tx: &Transaction, offset: i64) -> Resul
                 security.map(|s| s + offset),
                 oc.map(|c| c + offset),
                 oa.map(|v| v.minor_units()),
+                cls1_resolved,
+                cls2_resolved,
             ],
         ))?;
         n += 1;
@@ -943,6 +1128,49 @@ fn reconcile(src: &Connection, own: &Connection, offset: i64) -> Result<Vec<EtlC
         |row| row.get(0),
     ))?;
     checks.push(check("rows/category_groups".to_string(), s as f64, o as f64));
+
+    // 1a2. Classifications & items (issue #30): dedicated guarded
+    // checks — like `category_groups`, the source side reads `CT`/
+    // `CAT` directly, so a source without `CT` answers 0 on both axes
+    // (the upsert guards inserted nothing). The item source count
+    // mirrors the upsert's dangling-skip filter exactly (an `hct` that
+    // names NO dimension row never becomes an item).
+    let cls_src: i64 = if has_ct > 0 {
+        r(src.query_row("SELECT COUNT(*) FROM CT WHERE hct <> 0", [], |row| {
+            row.get(0)
+        }))?
+    } else {
+        0
+    };
+    let cls_own: i64 = r(own.query_row(
+        "SELECT COUNT(*) FROM classifications WHERE source_id >= ?1 AND source_id < ?2",
+        params![lo, hi],
+        |row| row.get(0),
+    ))?;
+    checks.push(check("rows/classifications".to_string(), cls_src as f64, cls_own as f64));
+
+    let item_src: i64 = if has_ct > 0 {
+        r(src.query_row(
+            "SELECT COUNT(*) FROM CAT \
+             WHERE hct IS NOT NULL AND hct <> 0 \
+               AND hct IN (SELECT hct FROM CT WHERE hct <> 0)",
+            [],
+            |row| row.get(0),
+        ))?
+    } else {
+        0
+    };
+    let item_own: i64 = r(own.query_row(
+        "SELECT COUNT(*) FROM classification_items \
+         WHERE source_id >= ?1 AND source_id < ?2",
+        params![lo, hi],
+        |row| row.get(0),
+    ))?;
+    checks.push(check(
+        "rows/classification_items".to_string(),
+        item_src as f64,
+        item_own as f64,
+    ));
 
     // 1b. Recurrence families (Task 010): the owned count is the
     // group count of the source (one rule per account/category/payee/

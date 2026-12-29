@@ -24,7 +24,7 @@ use tauri::Manager as _;
 /// a failing start with the message kept intact.
 ///
 /// The handler list is the whole command surface: one entry per
-/// frontend API method — exactly the 91 `invoke()` names in
+/// frontend API method — exactly the 99 `invoke()` names in
 /// `core/tauri-api.service.ts`.
 pub fn run() {
     tauri::Builder::default()
@@ -74,6 +74,15 @@ pub fn run() {
             commands::create_owned_group,
             commands::update_owned_group,
             commands::delete_owned_group,
+            // Classifications (issue #30).
+            commands::owned_classifications,
+            commands::create_owned_classification,
+            commands::update_owned_classification,
+            commands::delete_owned_classification,
+            commands::owned_classification_items,
+            commands::create_owned_classification_item,
+            commands::update_owned_classification_item,
+            commands::delete_owned_classification_item,
             commands::owned_payees,
             commands::create_owned_payee,
             commands::update_owned_payee,

@@ -634,16 +634,75 @@ belongs to #19/#22). API: `GET/POST /owned/groups` +
 `owned_groups`/`create_owned_group`/`update_owned_group`/
 `delete_owned_group` (lockstep count 91).
 
-## 15. Verification
+## 15. Classification dimensions (issue #30, migration 0014)
+
+`0014_classifications.sql` (schema version **14**, **ADR-035**)
+supports Money's two classification dimensions — the vocabularies
+behind `TRN.hcls1`/`hcls2`:
+
+- `classifications (id INTEGER PRIMARY KEY, source_id INTEGER UNIQUE,
+  slot INTEGER, name TEXT NOT NULL)` — one row per dimension. The
+  **real source's single `CT` row** (`hct = 0`, «Categoria») **is the
+  category tree itself, not a dimension**: only `hct ≠ 0` rows are
+  imported. `source_id` = `CT.hct` (NULL = created in XMoney);
+  `slot` = `CT.ctid` when it is 1|2 (the slots the assignment columns
+  reference), else the 1-based rank among the `hct ≠ 0` rows ordered
+  by `hct`; NULL for user-created dimensions.
+- `classification_items (id, source_id UNIQUE, classification_id
+  NOT NULL REFERENCES classifications(id), name, parent_id FK,
+  level)` — items live in the **same source `CAT` table** as
+  categories, told apart by `hct ≠ 0`. `level` is **recomputed** by a
+  recursive CTE after every write and after the ETL upsert — never
+  the source `nLevel`, which measures the full category tree, not
+  this subset (a child whose parent's `hct` is NULL would carry a
+  wrong imported level). A dangling `hct` (naming no dimension) is
+  skipped at import.
+- `transactions.classification_1_id`/`classification_2_id` — plain
+  ALTERs (the 0004 precedent, no rebuild); NULL = none (the `-1`
+  sentinel and dangling handles resolve to NULL at import). No
+  indexes on the two FK columns (the 0013 no-index rationale).
+
+ETL policy: the family list grows 16 → **18** — `classifications`
+(index 2) and `classification_items` (index 3) run between
+`category_groups` and `categories` (FK order). Dimension/item **names
+re-sync wholesale**; the **assignment is seed-once** — the
+transactions upsert's ON CONFLICT list never touches the two columns
+(the ADR-018 `status` family); the `-1` sentinel never takes the
+lineage offset. The reconcile gains `rows/classifications` +
+`rows/classification_items` (check count 28 → 30).
+
+Write path: dimension duplicate names (trim + `COLLATE NOCASE`) →
+409 `in_use` naming the existing canonical form (the #37 pattern);
+item duplicates are scoped to the **same dimension** (two dimensions
+may share a name) → 409; an unknown dimension → 400; an unknown
+parent → 404; a cross-dimension parent → 400; a cycle on update →
+400. **Deleting a dimension with items is a 409** (the items' NOT
+NULL FK — contrast groups' unassign-then-delete); **deleting an
+item** unassigns the transactions through **both** columns and
+promotes its children to roots, then recomputes levels.
+
+Read model: `CLASSIFICATIONS_SELECT` orders
+`(slot IS NULL), slot, name COLLATE NOCASE, id` (slotted dimensions
+first, user-created ones last by name); `item_count` counts direct
+items. `CLASSIFICATION_ITEMS_SELECT` orders `name COLLATE NOCASE,
+id`; its assignment count goes through **either** transaction
+column. API: `GET/POST /owned/classifications[/{id}]` +
+`PATCH/DELETE /owned/classification-items[/{id}]`; the register query
+keys are `classification_1`/`classification_2`; the desktop commands
+`owned_classifications`, `create|update|delete_owned_classification`,
+`owned_classification_items`, `create|update|delete_owned_classification_item`
+(lockstep count **99**).
+
+## 16. Verification
 
 | Check | Where |
 |---|---|
-| Schema created, all 21 tables present (incl. `sic_codes`, `recurrences`, `recurrence_occurrences`, `positions`, `price_observations`, `investment_details`, `fx_rates`, `import_lineage`, `security_listings`, `category_groups`), parent dirs auto-created | `xmoney-persistence/src/owned.rs` unit tests |
+| Schema created, all 23 tables present (incl. `sic_codes`, `recurrences`, `recurrence_occurrences`, `positions`, `price_observations`, `investment_details`, `fx_rates`, `import_lineage`, `security_listings`, `category_groups`, `classifications`, `classification_items`), parent dirs auto-created | `xmoney-persistence/src/owned.rs` unit tests |
 | Re-opening applies nothing (idempotent migrations) | same |
 | FKs enforced (orphan account/transaction rejected) | same |
 | `source_id` UNIQUE, date `CHECK` (shape), NULL date allowed | same |
 | `budget_items` cascade + row counts via `info()` | same |
-| `GET /api/v1/owned/info` (version 13, all thirteen migrations recorded, `migrations[12]` = `0013_category_groups`) | `xmoney-api/tests/api.rs`, smoke, e2e |
+| `GET /api/v1/owned/info` (version 14, all fourteen migrations recorded, `migrations[13]` = `0014_classifications`) | `xmoney-api/tests/api.rs`, smoke, e2e |
 | 0002 rebuild preserves rows; CHECKs survive (`account_kind`, `closed_on` shape) | `xmoney-persistence/src/owned.rs` unit tests |
 | 0005 rebuild preserves rows; `payees.hidden`/`sic_codes` shape | `xmoney-persistence/src/owned.rs` unit tests |
 | Account create/update/close/reopen + computed balances; 400/404 mapping | `xmoney-persistence` + `xmoney-api` tests |
@@ -673,4 +732,9 @@ belongs to #19/#22). API: `GET/POST /owned/groups` +
 | ETL: CT import with the lineage offset, a source without CT leaves the table empty, names re-sync while `group_id` stays seed-once, guarded `rows/category_groups` reconcile | `xmoney-persistence/tests/etl.rs` (`rerun_policy_for_category_groups`, `etl_without_a_ct_table`) |
 | Categories page (Raggruppamento column, group filter with tree context, «Raggruppamenti» section, category-dialog group picker, it/en) | vitest + e2e (`tests/e2e/app.spec.ts`) |
 | Smoke probes: group counts, create 201, duplicate 409 `in_use`, category accepts the group, delete 204 + unassignment | `scripts/smoke.sh` |
+| Classification write path: dimension CRUD (duplicate 409 `in_use`, delete-in-items 409), item CRUD (same-dimension duplicate 409, unknown dimension 400, unknown parent 404, cross-dimension parent 400, cycle 400), delete unassigns both columns + promotes children + recomputes levels | `xmoney-persistence/src/owned.rs` unit tests + `xmoney-api/tests/api.rs` (`owned_classification_endpoints`) |
+| ETL: the two new families at indices 2/3 with the lineage offset, the `-1` sentinel and dangling handles → NULL, `level` recomputed (never `nLevel`), names re-sync while assignments stay seed-once, guarded `rows/classifications` + `rows/classification_items` reconcile | `xmoney-persistence/tests/etl.rs` |
+| Register: `classification_1`/`classification_2` filters round-trip through the query; the transaction dialog assigns both dimensions | `xmoney-api/tests/api.rs` + vitest (`transactions.component.spec.ts`, `transaction-dialog.component.spec.ts`) |
+| Categories page (one panel per dimension with slot badge and counts, item tree + dialogs, D11 deletes, it/en) + register toolbar filters and dialog selects | vitest + e2e (`tests/e2e/app.spec.ts` — «Classifications (issue #30)») |
+| The live stack is honest-empty on both axes (zero `CT` dimensions): the panels render the empty state, the ETL `m.rows > 0` pin skips the two tables | e2e (`app.spec.ts`) + smoke probes (`answer (issue #30)`) |
 | Source checksum unchanged after all of the above | `scripts/smoke.sh` |

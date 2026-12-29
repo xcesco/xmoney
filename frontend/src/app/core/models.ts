@@ -360,6 +360,11 @@ export interface TransactionInput {
   /** Currency units, Money's sign convention (expenses negative). */
   amount: number;
   memo?: string | null;
+  /** Classification-1 item handle (owned `classification_items.id`,
+   *  issue #30); `null`/omitted = unassigned. */
+  classification_1_id?: number | null;
+  /** Classification-2 item handle; `null`/omitted = unassigned. */
+  classification_2_id?: number | null;
 }
 
 /** One applied schema migration of the owned database. */
@@ -425,6 +430,13 @@ export interface OwnedTransaction {
   status: TransactionStatus;
   /** The counterpart leg, when part of a transfer pair. */
   transfer: OwnedTransferLink | null;
+  /** Classification-1 item handle (owned `classification_items.id`,
+   *  issue #30); `null` = unassigned. The ETL seeds it from
+   *  `TRN.hcls1` and never re-syncs it (seed-once). */
+  classification_1_id: number | null;
+  /** Classification-2 item handle (the same policy — seeded from
+   *  `TRN.hcls2`). */
+  classification_2_id: number | null;
 }
 
 /** One page of owned transactions (newest first, NULL dates last). */
@@ -441,6 +453,10 @@ export interface OwnedTransactionParams {
   account?: number;
   category?: number;
   payee?: number;
+  /** Restrict to one classification-1 item (issue #30). */
+  classification1?: number;
+  /** Restrict to one classification-2 item. */
+  classification2?: number;
   status?: TransactionStatus;
   /** Case-insensitive substring of the memo. */
   q?: string;
@@ -494,6 +510,55 @@ export interface OwnedGroup {
 /** The input of a group create/update. */
 export interface GroupInput {
   name: string;
+}
+
+/** A classification dimension as stored in the owned database
+ *  (issue #30): Money's `CT` rows with `hct <> 0`, user-manageable. */
+export interface OwnedClassification {
+  id: number;
+  /** `CT.hct` provenance; `null` = created inside XMoney. */
+  source_id: number | null;
+  /** The slot the assignment columns reference (`CT.ctid` 1|2, else
+   *  the 1-based rank); `null` = user-created. Slot 1 feeds the
+   *  `classification_1` column, slot 2 the `classification_2` one. */
+  slot: number | null;
+  name: string;
+  /** How many items belong to the dimension (direct, no roll-up). */
+  item_count: number;
+}
+
+/** The input of a classification create/update. */
+export interface ClassificationInput {
+  name: string;
+}
+
+/** One classification item (issue #30): a `CAT` row with `hct <> 0`
+ *  in the source, or user-created. The level is recomputed on every
+ *  write (roots 0), never imported. */
+export interface OwnedClassificationItem {
+  id: number;
+  /** `CAT.hcat` provenance; `null` = created inside XMoney. */
+  source_id: number | null;
+  /** The dimension this item belongs to (owned
+   *  `classifications.id`). */
+  classification_id: number;
+  name: string;
+  /** Parent item handle; `null` = top level. */
+  parent_id: number | null;
+  /** Hierarchy level within the dimension (roots 0). */
+  level: number;
+  /** Transactions assigned through **either** classification column
+   *  (the delete policy unassigns them, never conflicts). */
+  assignment_count: number;
+}
+
+/** The input of an item create/update. */
+export interface ClassificationItemInput {
+  name: string;
+  /** Dimension handle (owned `classifications.id`). */
+  classification_id: number;
+  /** Parent item handle; `null`/omitted = top level. */
+  parent_id?: number | null;
 }
 
 /** A payee as stored in the owned database (Task 008 write path). */

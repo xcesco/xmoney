@@ -292,6 +292,13 @@ pub struct OwnedTransaction {
     pub status: TransactionStatus,
     /// The counterpart leg, when the transaction is part of a transfer.
     pub transfer: Option<OwnedTransferLink>,
+    /// Classification-1 item handle (owned `classification_items.id`,
+    /// issue #30), when set. The ETL seeds it from `TRN.hcls1` but
+    /// never re-syncs it (seed-once — the ADR-018 `status` family).
+    pub classification_1_id: Option<i64>,
+    /// Classification-2 item handle, when set (the same policy —
+    /// seeded from `TRN.hcls2`).
+    pub classification_2_id: Option<i64>,
 }
 
 /// One page of owned transactions (newest first, NULL dates last).
@@ -321,6 +328,11 @@ pub struct OwnedTransactionQuery {
     pub category: Option<i64>,
     /// Restrict to one payee (owned `payees.id`).
     pub payee: Option<i64>,
+    /// Restrict to one classification-1 item (owned
+    /// `classification_items.id`, issue #30).
+    pub classification_1: Option<i64>,
+    /// Restrict to one classification-2 item.
+    pub classification_2: Option<i64>,
     /// Restrict to one clearing status.
     pub status: Option<TransactionStatus>,
     /// Case-insensitive substring of the memo.
@@ -342,6 +354,8 @@ impl OwnedTransactionQuery {
         account: Option<i64>,
         category: Option<i64>,
         payee: Option<i64>,
+        classification_1: Option<i64>,
+        classification_2: Option<i64>,
         status: Option<String>,
         memo: Option<String>,
         from: Option<String>,
@@ -372,6 +386,8 @@ impl OwnedTransactionQuery {
             account,
             category,
             payee,
+            classification_1,
+            classification_2,
             status,
             memo,
             from,
@@ -454,6 +470,88 @@ pub struct OwnedGroup {
 pub struct GroupInput {
     /// Display name (non-empty after trimming).
     pub name: String,
+}
+
+/// A classification dimension as stored in the owned database
+/// (issue #30, ADR-035): Money's `CT` rows with `hct <> 0` as an owned,
+/// user-manageable vocabulary (the real source exposes zero of them, so
+/// the write path is what makes the feature usable on the live stack).
+/// The ETL re-syncs **names** wholesale but never touches the
+/// per-transaction **assignments** (seed-once).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct OwnedClassification {
+    /// Owned-database handle.
+    pub id: i64,
+    /// `CT.hct` provenance (of the dimension rows); `None` = created
+    /// inside XMoney.
+    pub source_id: Option<i64>,
+    /// The positional slot the assignment columns reference: `CT.ctid`
+    /// when it is 1|2, else the 1-based rank of the dimension among the
+    /// `hct <> 0` rows; `None` for user-created dimensions. Dimensions
+    /// are ordered `(slot IS NULL), slot, name` — slot 1 feeds the
+    /// `classification_1` column, slot 2 the `classification_2` one.
+    pub slot: Option<i64>,
+    /// Display name (`CT.szFull`).
+    pub name: String,
+    /// How many items belong to the dimension (**direct items**, no
+    /// subtree roll-up — the GROUPS_SELECT precedent; the delete
+    /// confirmation names it).
+    pub item_count: i64,
+}
+
+/// The input of a classification create/update (issue #30): the name is
+/// trimmed and must be non-empty; a duplicate (trim + case-insensitive)
+/// is rejected, naming the existing dimension's canonical form (the
+/// issue #37/#28 pattern).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct ClassificationInput {
+    /// Display name (non-empty after trimming).
+    pub name: String,
+}
+
+/// One classification item as stored in the owned database (issue
+/// #30): a `CAT` row with `hct <> 0` in the source, or user-created.
+/// Items keep their own tree (`parent_id`/`level`) — the source's
+/// `nLevel` measures the full category tree, so the owned level is
+/// **recomputed** (roots 0), never imported.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct OwnedClassificationItem {
+    /// Owned-database handle.
+    pub id: i64,
+    /// `CAT.hcat` provenance; `None` = created inside XMoney.
+    pub source_id: Option<i64>,
+    /// The dimension this item belongs to (owned
+    /// `classification_items.classification_id`).
+    pub classification_id: i64,
+    /// Display name (`CAT.szFull`).
+    pub name: String,
+    /// Parent item handle, when set.
+    pub parent_id: Option<i64>,
+    /// Hierarchy level within the dimension (roots 0) — recomputed on
+    /// every write.
+    pub level: i64,
+    /// How many transactions are assigned through **either**
+    /// classification column (the delete policy: an item delete
+    /// unassigns them, never conflicts).
+    pub assignment_count: i64,
+}
+
+/// The input of an item create/update (issue #30): the name is trimmed
+/// and must be non-empty; `classification_id` is an **owned** handle
+/// (unknown handles are rejected — 400, the `require_ref` precedent);
+/// `parent_id` is an **owned** item handle that must sit in the same
+/// dimension (or be `None` = top level). A duplicate name **within the
+/// same dimension** is rejected (409).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct ClassificationItemInput {
+    /// Display name (non-empty after trimming).
+    pub name: String,
+    /// Dimension handle (owned `classifications.id`).
+    pub classification_id: i64,
+    /// Parent item handle (owned `classification_items.id`);
+    /// `None` = top level.
+    #[serde(default)]
+    pub parent_id: Option<i64>,
 }
 
 /// A payee as stored in the owned database (Task 007 read model,
@@ -1921,6 +2019,13 @@ pub struct TransactionInput {
     /// Free-text memo, when set.
     #[serde(default)]
     pub memo: Option<String>,
+    /// Classification-1 item handle (owned
+    /// `classification_items.id`, issue #30), when set.
+    #[serde(default)]
+    pub classification_1_id: Option<i64>,
+    /// Classification-2 item handle, when set.
+    #[serde(default)]
+    pub classification_2_id: Option<i64>,
 }
 
 /// The owned-database port: implemented by the persistence adapter,
@@ -1929,8 +2034,9 @@ pub struct TransactionInput {
 /// reports state and — since Task 006 — manages the account write path,
 /// and since Task 007 the transaction register (filters, status, splits)
 /// and since Task 010 the recurrence family, since Task 011 the
-/// budgets, since Task 012 the investments & portfolios, and since
-/// issue #1 the currencies and the manual transaction entry.
+/// budgets, since Task 012 the investments & portfolios, since
+/// issue #1 the currencies and the manual transaction entry, and
+/// since issue #30 the classification vocabulary.
 pub trait OwnedAccess: Send + Sync {
     /// Returns the current snapshot (version, migrations, row counts).
     fn info(&self) -> Result<OwnedInfo>;
@@ -1994,6 +2100,44 @@ pub trait OwnedAccess: Send + Sync {
     /// Removes a group: its categories are **unassigned**
     /// (`group_id` NULL), never deleted.
     fn delete_group(&self, id: i64) -> Result<()>;
+
+    /// Every classification dimension with its item count
+    /// (issue #30): sourced dimensions first-class, XMoney-created
+    /// dimensions (`source_id IS NULL`) included, ordered by slot
+    /// then name.
+    fn owned_classifications(&self) -> Result<Vec<OwnedClassification>>;
+
+    /// Creates a classification dimension inside XMoney
+    /// (`source_id` stays `NULL`; slot stays `NULL`).
+    fn create_classification(&self, input: &ClassificationInput) -> Result<OwnedClassification>;
+
+    /// Replaces a dimension's name (full replace).
+    fn update_classification(&self, id: i64, input: &ClassificationInput) -> Result<OwnedClassification>;
+
+    /// Removes a dimension; a dimension that still has items is a
+    /// conflict (the items' `NOT NULL` FK — contrast groups'
+    /// unassign-then-delete).
+    fn delete_classification(&self, id: i64) -> Result<()>;
+
+    /// Every classification item with its counts (issue #30),
+    /// ordered by name within the vocabulary (the UI groups them by
+    /// dimension and rebuilds the tree client-side).
+    fn owned_classification_items(&self) -> Result<Vec<OwnedClassificationItem>>;
+
+    /// Creates an item inside XMoney (`source_id` stays `NULL`;
+    /// the level is recomputed).
+    fn create_classification_item(&self, input: &ClassificationItemInput) -> Result<OwnedClassificationItem>;
+
+    /// Replaces an item's managed fields (full replace: name,
+    /// dimension and parent — a cross-dimension move is allowed when
+    /// the parent sits in the target dimension or is `None`; the
+    /// subtree is cycle-guarded, the levels recomputed).
+    fn update_classification_item(&self, id: i64, input: &ClassificationItemInput) -> Result<OwnedClassificationItem>;
+
+    /// Removes an item: transactions assigned through it (both
+    /// columns) are **unassigned** and its children are promoted to
+    /// roots — never a conflict (the group precedent).
+    fn delete_classification_item(&self, id: i64) -> Result<()>;
 
     /// Creates a payee inside XMoney (`source_id` stays `NULL`).
     fn create_payee(&self, input: &PayeeInput) -> Result<OwnedPayee>;

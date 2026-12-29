@@ -17,6 +17,8 @@ import { SettingsService } from '../../core/settings.service';
 import {
   OwnedAccount,
   OwnedCategory,
+  OwnedClassification,
+  OwnedClassificationItem,
   OwnedPayee,
   OwnedTransaction,
   TransactionInput,
@@ -32,6 +34,10 @@ export interface TransactionDialogData {
   categories: OwnedCategory[];
   /** Owned payees/counters (optional). */
   payees: OwnedPayee[];
+  /** The two classification dimensions (issue #30). */
+  classifications: OwnedClassification[];
+  /** Every classification item across dimensions. */
+  classificationItems: OwnedClassificationItem[];
 }
 
 /** What the dialog resolves with when saved. */
@@ -124,7 +130,22 @@ export class TransactionDialogComponent {
     this.data.transaction?.payee_id ?? null,
   );
 
+  protected readonly classification1Id = new FormControl<number | null>(
+    this.data.transaction?.classification_1_id ?? null,
+  );
+
+  protected readonly classification2Id = new FormControl<number | null>(
+    this.data.transaction?.classification_2_id ?? null,
+  );
+
   protected readonly memo = new FormControl<string>(this.data.transaction?.memo ?? '');
+
+  /** Items of one dimension, ordered as the API returns them. */
+  protected dimensionItems(slot: number): OwnedClassificationItem[] {
+    const dimension = this.data.classifications.find((c) => c.slot === slot);
+    if (!dimension) return [];
+    return this.data.classificationItems.filter((i) => i.classification_id === dimension.id);
+  }
 
   protected readonly saving = signal(false);
   protected readonly errorMessage = signal<string | null>(null);
@@ -139,6 +160,8 @@ export class TransactionDialogComponent {
       account_id: this.accountId.value as number,
       category_id: this.categoryId.value,
       payee_id: this.payeeId.value,
+      classification_1_id: this.classification1Id.value,
+      classification_2_id: this.classification2Id.value,
       date: (this.date.value ?? '').trim() || null,
       amount: Number(rawAmount),
       memo: (this.memo.value ?? '').trim() || null,
