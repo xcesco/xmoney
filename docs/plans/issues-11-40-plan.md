@@ -10,7 +10,8 @@ established).
 ## 1. Baseline (verified 2026-12-29)
 
 - Roadmap Tasks 001–016 **and** EPIC #3 (issues #3–#10) are complete
-  and `ai:verified`; issues #1–#10 stay open by protocol (registry).
+  and `ai:verified`; issues #1–#10 were **closed** on 2026-12-29
+  (user decision below) — the registry lives in git history.
 - Owned schema **version 11** (`0011_market_data`); the append-only
   migration catalogue is the only schema surface — every wave that
   touches the owned DB adds `0012_*` and up.
@@ -384,14 +385,15 @@ The repo's existing contract, unchanged:
 - **Command-count drift**: the Reports/Home waves add endpoints
   steadily; the lockstep contract has caught drift twice already.
 
-**Open questions for the user**
+**Decisions (user, 2026-12-29)**
 
-1. Approve the wave order — in particular **Categories (#28/#30)
-   before Reports** and the Schedule epic last?
-2. Is #36's scope approved as written (full Java retirement), or
-   should the Rust reader be gated behind a size measurement from
-   #12 first?
-3. Push authorization for this batch (the issues #1–#2 work order
-   authorized that batch's pushes)?
-4. Close issues #1–#10 now that they are `ai:verified`, or keep the
-   registry-open convention?
+1. **Wave order approved** as written (Categories #28/#30 before
+   Reports; Schedule last).
+2. **#36 approved as a full port** (complete Java retirement), not
+   gated behind a #12 measurement first.
+3. **Push to `origin/master` authorized** for this batch.
+4. **Issues #1–#10 closed** (all `ai:verified`); the registry lives
+   in git history and in this plan's baseline section.
+
+Wave 0 (#37, #38, #40, #11) moves to `ai:ready`; the remaining
+issues stay `ai:planned` until their wave is started.
