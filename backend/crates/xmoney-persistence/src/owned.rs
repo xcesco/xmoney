@@ -33,8 +33,8 @@ use xmoney_core::owned::{
     PortfolioQuery, PortfolioValuation, PositionInput, PriceObservationInput,
     PriceObservationQuery, QuoteStatus,
     ProjectionItem, ProjectionQuery, RecordedQuote, RecurrenceFrequency, RecurrenceInput,
-    SecurityQuote, SicMapping, SplitInput, STALE_QUOTE_DAYS, CurrencyInput, TransactionInput,
-    TransactionSplit, TransactionStatus,
+    SecurityInput, SecurityQuote, SicMapping, SplitInput, STALE_QUOTE_DAYS, CurrencyInput,
+    TransactionInput, TransactionSplit, TransactionStatus,
 };
 use xmoney_core::domain::Amount;
 use xmoney_core::market_data::{now_rfc3339, HistoryPoint};
@@ -164,6 +164,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 11,
         name: "0011_market_data",
         sql: include_str!("migrations/0011_market_data.sql"),
+    },
+    Migration {
+        version: 12,
+        name: "0012_securities_write",
+        sql: include_str!("migrations/0012_securities_write.sql"),
     },
 ];
 
@@ -1618,6 +1623,74 @@ impl OwnedAccess for OwnedDatabase {
             out.push(row.map_err(map_err)?);
         }
         Ok(out)
+    }
+
+    /// Creates a security inside XMoney (issue #38). The currency
+    /// resolves exactly like the account's (owned id **or** source
+    /// handle, the handle wins a tie); duplicate names are rejected
+    /// (the #37 currencies precedent — the message names the
+    /// **existing** security's canonical form). `country` stays
+    /// `NULL`: the manual vocabulary has no country picker, and an
+    /// invented one would be a lie.
+    fn create_security(&self, input: &SecurityInput) -> Result<OwnedSecurity> {
+        let conn = self.connect()?;
+        input.validate()?;
+        let name = input.name.trim();
+        let duplicate: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM securities WHERE name = ?1 COLLATE NOCASE",
+                params![name],
+                |r| r.get(0),
+            )
+            .map_err(map_err)?;
+        if duplicate > 0 {
+            let existing: String = conn
+                .query_row(
+                    "SELECT name FROM securities WHERE name = ?1 COLLATE NOCASE LIMIT 1",
+                    params![name],
+                    |r| r.get(0),
+                )
+                .map_err(map_err)?;
+            return Err(Error::Conflict(format!(
+                "security \"{existing}\" already exists"
+            )));
+        }
+        if let Some(value) = input.currency_id {
+            let known: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM currencies WHERE source_id = ? OR id = ?",
+                    params![value, value],
+                    |r| r.get(0),
+                )
+                .map_err(map_err)?;
+            if known == 0 {
+                return Err(Error::InvalidParameter(format!(
+                    "unknown currency {value}"
+                )));
+            }
+        }
+        let maturity = normalise_date(input.maturity_date.clone(), "maturity_date")?;
+        conn.execute(
+            "INSERT INTO securities
+               (id, source_id, name, symbol, currency_id, watchlist,
+                maturity_date, coupon_rate) \
+             VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM securities), NULL, ?1, ?2, \
+               (SELECT id FROM currencies WHERE source_id = ?3 OR id = ?3 \
+                 ORDER BY (source_id = ?3) DESC LIMIT 1), ?4, ?5, ?6)",
+            params![
+                name,
+                optional_trim(input.symbol.as_deref()),
+                input.currency_id,
+                input.watchlist as i64,
+                maturity,
+                input.coupon_rate
+            ],
+        )
+        .map_err(map_err)?;
+        let id: i64 = conn
+            .query_row("SELECT MAX(id) FROM securities", [], |r| r.get(0))
+            .map_err(map_err)?;
+        fetch_security(&conn, id)
     }
 
     fn positions(&self) -> Result<Vec<OwnedPosition>> {
@@ -4068,6 +4141,12 @@ fn fetch_currency(conn: &Connection, id: i64) -> Result<OwnedCurrency> {
         .map_err(map_err)
 }
 
+fn fetch_security(conn: &Connection, id: i64) -> Result<OwnedSecurity> {
+    let sql = format!("SELECT * FROM ({SECURITIES_SELECT}) WHERE id = ?");
+    conn.query_row(&sql, params![id], |row| security_from_row(row))
+        .map_err(map_err)
+}
+
 /// Validates a manual transaction entry (issue #1) and returns the
 /// normalised date. Unknown account/category/payee handles are
 /// rejected; the date goes through the shared ISO validator.
@@ -4145,8 +4224,8 @@ mod tests {
         assert!(path.exists(), "database file must be created");
         assert_eq!(owned.path(), path);
         let info = owned.info().expect("info");
-        assert_eq!(info.schema_version, 11);
-        assert_eq!(info.migrations.len(), 11);
+        assert_eq!(info.schema_version, 12);
+        assert_eq!(info.migrations.len(), 12);
         assert_eq!(info.migrations[0].name, "0001_init");
         assert_eq!(info.migrations[1].name, "0002_accounts_write");
         assert_eq!(info.migrations[2].name, "0003_transaction_status");
@@ -4158,6 +4237,7 @@ mod tests {
         assert_eq!(info.migrations[8].name, "0009_currencies_write");
         assert_eq!(info.migrations[9].name, "0010_import_lineage");
         assert_eq!(info.migrations[10].name, "0011_market_data");
+        assert_eq!(info.migrations[11].name, "0012_securities_write");
         let names: Vec<&str> = info.tables.iter().map(|t| t.name.as_str()).collect();
         for expected in [
             "accounts",
@@ -4194,8 +4274,8 @@ mod tests {
         drop(first);
         let second = OwnedDatabase::open(&path).expect("second open");
         let info = second.info().expect("info");
-        assert_eq!(info.schema_version, 11);
-        assert_eq!(info.migrations.len(), 11, "migrations must not re-apply");
+        assert_eq!(info.schema_version, 12);
+        assert_eq!(info.migrations.len(), 12, "migrations must not re-apply");
         assert_eq!(info.migrations[0].applied_at, applied);
         cleanup(&path);
     }
@@ -4422,7 +4502,7 @@ mod tests {
         assert_eq!(count("transactions"), 2);
         assert_eq!(count("transfers"), 1);
         assert_eq!(count("transaction_splits"), 0);
-        assert_eq!(count("schema_migrations"), 11);
+        assert_eq!(count("schema_migrations"), 12);
         cleanup(&path);
     }
 
@@ -4870,7 +4950,7 @@ mod tests {
         // fail on the FK, and the row (with its balance) must survive.
         let owned = OwnedDatabase::open(&path).expect("0002 over populated v1");
         let info = owned.info().expect("info");
-        assert_eq!(info.schema_version, 11, "0002…0011 all apply");
+        assert_eq!(info.schema_version, 12, "0002…0012 all apply");
         let accounts = owned.accounts().expect("accounts");
         assert_eq!(accounts.len(), 1);
         assert_eq!(accounts[0].name, "Conto test");
@@ -4925,7 +5005,7 @@ mod tests {
 
         let owned = OwnedDatabase::open(&path).expect("0007 over populated v6");
         let info = owned.info().expect("info");
-        assert_eq!(info.schema_version, 11);
+        assert_eq!(info.schema_version, 12);
         let budgets = owned.budgets().expect("budgets");
         assert_eq!(budgets.len(), 1, "the seeded budget survived");
         assert_eq!(budgets[0].name.as_deref(), Some("Vecchio budget"));
@@ -5365,6 +5445,195 @@ mod tests {
         let fetched = db.accounts().expect("accounts");
         assert_eq!(fetched[0].balance, Amount::from_currency_units(30.25));
         assert_eq!(fetched[0].transactions, 1);
+
+        cleanup(&path);
+    }
+
+    /// Issue #38: the manual securities vocabulary — trimmed name and
+    /// symbol, currency resolution (owned id **or** source handle),
+    /// the #37 duplicate guard (the message names the **existing**
+    /// canonical form) and the validation errors.
+    #[test]
+    fn security_write_path() {
+        let path = temp_path("secwrite");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        let conn = owned.connect().expect("connect");
+        seed(&conn).expect("seed"); // currencies(id=1, source_id=43)
+        let db = &owned;
+
+        // The happy path: name/symbol trimmed, currency resolved
+        // through the **source handle** (43), bond fields verbatim.
+        let alpha = db
+            .create_security(&SecurityInput {
+                name: "  Test Alpha  ".into(),
+                symbol: Some(" TLA ".into()),
+                currency_id: Some(43),
+                watchlist: true,
+                maturity_date: Some("2030-12-31".into()),
+                coupon_rate: Some(2.5),
+            })
+            .expect("create security");
+        assert_eq!(alpha.source_id, None);
+        assert_eq!(alpha.name, "Test Alpha");
+        assert_eq!(alpha.symbol.as_deref(), Some("TLA"));
+        assert_eq!(alpha.currency_iso.as_deref(), Some("EUR"));
+        assert!(alpha.watchlist);
+        assert_eq!(alpha.maturity_date.as_deref(), Some("2030-12-31"));
+        assert_eq!(alpha.coupon_rate, Some(2.5));
+
+        // Round-trip through the read model.
+        let secs = db.securities().expect("securities");
+        assert_eq!(secs.len(), 1);
+        assert_eq!(secs[0].id, alpha.id);
+        assert_eq!(secs[0].name, "Test Alpha");
+
+        // The owned-id branch resolves too (the account precedent).
+        let beta = db
+            .create_security(&SecurityInput {
+                name: "Beta".into(),
+                symbol: None,
+                currency_id: Some(1),
+                watchlist: false,
+                maturity_date: None,
+                coupon_rate: None,
+            })
+            .expect("create beta");
+        assert_eq!(beta.currency_iso.as_deref(), Some("EUR"));
+        assert_eq!(beta.maturity_date, None);
+        assert_eq!(beta.coupon_rate, None);
+
+        // Blank name → invalid_parameter; a blank symbol stores NULL.
+        assert!(matches!(
+            db.create_security(&SecurityInput {
+                name: "   ".into(),
+                symbol: None,
+                currency_id: None,
+                watchlist: false,
+                maturity_date: None,
+                coupon_rate: None
+            }),
+            Err(Error::InvalidParameter(_))
+        ));
+        let gamma = db
+            .create_security(&SecurityInput {
+                name: "Gamma".into(),
+                symbol: Some("  ".into()),
+                currency_id: None,
+                watchlist: false,
+                maturity_date: None,
+                coupon_rate: None,
+            })
+            .expect("create gamma");
+        assert_eq!(gamma.symbol, None, "blank symbol stores as NULL");
+
+        // Duplicate name (case-insensitive, trimmed) → conflict naming
+        // the existing canonical form (the #37 currencies precedent).
+        let err = db
+            .create_security(&SecurityInput {
+                name: " test alpha ".into(),
+                symbol: None,
+                currency_id: None,
+                watchlist: false,
+                maturity_date: None,
+                coupon_rate: None,
+            })
+            .expect_err("duplicate");
+        let Error::Conflict(msg) = &err else {
+            panic!("expected conflict, got {err:?}");
+        };
+        assert!(msg.contains("Test Alpha"), "{msg}");
+
+        // Unknown currency and a bad maturity are invalid_parameter.
+        assert!(matches!(
+            db.create_security(&SecurityInput {
+                name: "Delta".into(),
+                symbol: None,
+                currency_id: Some(999),
+                watchlist: false,
+                maturity_date: None,
+                coupon_rate: None
+            }),
+            Err(Error::InvalidParameter(_))
+        ));
+        assert!(matches!(
+            db.create_security(&SecurityInput {
+                name: "Eps".into(),
+                symbol: None,
+                currency_id: None,
+                watchlist: false,
+                maturity_date: Some("2030-13-99".into()),
+                coupon_rate: None
+            }),
+            Err(Error::InvalidParameter(_))
+        ));
+
+        cleanup(&path);
+    }
+
+    /// 0012 (issue #38): the securities rebuild preserves the v11 rows
+    /// (every column — the 0006 trap) and relaxes `source_id` to
+    /// nullable-UNIQUE, so user-created securities coexist.
+    #[test]
+    fn securities_rebuild_preserves_rows_and_allows_null_source() {
+        let path = temp_path("sec-rebuild");
+        {
+            // A populated version-11 database: 0001…0011 applied and
+            // stamped, one source security through the pre-0012
+            // schema (there `source_id` is still NOT NULL).
+            let conn = Connection::open_with_flags(
+                &path,
+                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+            )
+            .expect("open v11");
+            conn.pragma_update(None, "foreign_keys", 1).expect("pragma");
+            conn.execute_batch(MIGRATIONS_TABLE).expect("migrations table");
+            for (i, migration) in MIGRATIONS[..11].iter().enumerate() {
+                conn.execute_batch(migration.sql).expect("migration");
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at)
+                     VALUES (?1, ?2, '2026-01-01T00:00:00Z')",
+                    params![i as i64 + 1, migration.name],
+                )
+                .expect("stamp");
+            }
+            seed(&conn).expect("seed");
+            conn.execute(
+                "INSERT INTO securities (id, source_id, name, symbol,
+                                          currency_id, country, watchlist,
+                                          maturity_date, coupon_rate)
+                 VALUES (1, 200, 'Vecchio titolo', 'OLD', 1, NULL, 1,
+                         '2030-12-31', 1.5)",
+                [],
+            )
+            .expect("seed v11 securities");
+        }
+
+        let owned = OwnedDatabase::open(&path).expect("0012 over populated v11");
+        let info = owned.info().expect("info");
+        assert_eq!(info.schema_version, 12);
+        let secs = owned.securities().expect("securities");
+        assert_eq!(secs.len(), 1, "the seeded security survived");
+        assert_eq!(secs[0].source_id, Some(200));
+        assert_eq!(secs[0].name, "Vecchio titolo");
+        assert_eq!(secs[0].symbol.as_deref(), Some("OLD"));
+        assert!(secs[0].watchlist, "the 0008 column survived");
+        assert_eq!(secs[0].maturity_date.as_deref(), Some("2030-12-31"));
+        assert_eq!(secs[0].coupon_rate, Some(1.5));
+
+        // The relaxed constraint: a user-created security (NULL
+        // source_id) lands next to the source row.
+        let created = owned
+            .create_security(&SecurityInput {
+                name: "Nuovo titolo".into(),
+                symbol: None,
+                currency_id: None,
+                watchlist: false,
+                maturity_date: None,
+                coupon_rate: None,
+            })
+            .expect("create after rebuild");
+        assert_eq!(created.source_id, None);
+        assert_eq!(owned.securities().expect("securities").len(), 2);
 
         cleanup(&path);
     }

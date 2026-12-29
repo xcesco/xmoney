@@ -782,6 +782,23 @@ export interface PositionInput {
   quantity: number;
 }
 
+/** The input of a security create (issue #38): `name` trimmed and
+ * non-empty (duplicate names are rejected with 409); `currency_id` is
+ * an owned `currencies.id` or a source handle; `symbol` is not a
+ * uniqueness key. */
+export interface SecurityInput {
+  name: string;
+  symbol?: string | null;
+  /** Quotation currency (owned id or source handle); omitted = none. */
+  currency_id?: number | null;
+  /** Money's watchlist flag; omitted = false. */
+  watchlist?: boolean;
+  /** Bond maturity, ISO `YYYY-MM-DD`; omitted = none. */
+  maturity_date?: string | null;
+  /** Coupon rate in percent; omitted = none. */
+  coupon_rate?: number | null;
+}
+
 /** The last-valid quote of a security on a valuation date (never a
  * future price — T05). */
 export interface SecurityQuote {

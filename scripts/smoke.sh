@@ -113,8 +113,8 @@ accounts_json="$(curl -fsS "${BASE}/api/v1/domain/accounts")"
 check "domain accounts carry computed balances" \
   sh -c "echo '$accounts_json' | grep -q '\"balance\":'"
 owned_json="$(curl -fsS "${BASE}/api/v1/owned/info")"
-check "owned database migrated to schema version 11 (market data)" \
-  sh -c "echo '$owned_json' | grep -q '\"schema_version\":11'"
+check "owned database migrated to schema version 12 (securities write)" \
+  sh -c "echo '$owned_json' | grep -q '\"schema_version\":12'"
 check "owned database records the 0002_accounts_write migration" \
   sh -c "echo '$owned_json' | grep -q '\"name\":\"0002_accounts_write\"'"
 check "owned database records the 0003_transaction_status migration" \
@@ -135,6 +135,8 @@ check "owned database records the 0010_import_lineage migration" \
   sh -c "echo '$owned_json' | grep -q '\"name\":\"0010_import_lineage\"'"
 check "owned database records the 0011_market_data migration" \
   sh -c "echo '$owned_json' | grep -q '\"name\":\"0011_market_data\"'"
+check "owned database records the 0012_securities_write migration" \
+  sh -c "echo '$owned_json' | grep -q '\"name\":\"0012_securities_write\"'"
 # Market data (issue #7): the listings and the freshness report answer
 # without a provider round-trip — the offline reading the dashboard
 # relies on (`configured` reflects the wired provider).
@@ -349,6 +351,21 @@ check "a wrong password 422s with wrong_password" \
 pw_ok="$(curl -fsS -X POST -F "file=@tests/fixtures/money_test_pw.mny" --form-string "password=money-test" "${BASE}/api/v1/owned/import")"
 check "the right password previews the protected fixture" \
   env DATA="$pw_ok" sh -c 'printf "%s" "$DATA" | grep -q "\"password_protected\":true"'
+
+# Issue #38: the securities write path — a user security is created
+# (201, no source id) and the duplicate name is rejected (409 in_use).
+# The name is unique per run: the e2e/smoke volumes accumulate rows.
+echo "== securities write (issue #38) =="
+sec_name="Smoke Titolo $(date +%s)"
+code="$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+  -H 'Content-Type: application/json' \
+  -d "{\"name\":\"$sec_name\",\"symbol\":\"SMK\",\"watchlist\":false}" \
+  "${BASE}/api/v1/owned/securities")"
+check "POST /owned/securities creates a user security" test "$code" = "201"
+sec_json="$(curl -s -X POST -H 'Content-Type: application/json' \
+  -d "{\"name\":\"$sec_name\"}" "${BASE}/api/v1/owned/securities")"
+check "the duplicate security name 409s with in_use" \
+  env DATA="$sec_json" sh -c 'printf "%s" "$DATA" | grep -q "\"code\":\"in_use\""'
 
 echo "== checksum after =="
 sha_after="$(sha256sum "$DB" | cut -d' ' -f1)"

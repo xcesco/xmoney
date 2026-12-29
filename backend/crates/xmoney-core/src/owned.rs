@@ -1142,6 +1142,56 @@ impl PositionInput {
     }
 }
 
+/// The input of a security create (issue #38): the manual registry
+/// vocabulary. `name` is trimmed and must be non-empty; duplicate
+/// names are rejected by the persistence layer (the #37 currencies
+/// precedent — `Error::Conflict` → 409). `currency_id` is an
+/// **owned** `currencies.id` or a source handle (the handle wins a
+/// tie, the account resolution). The `symbol` is **not** a uniqueness
+/// key (the issue's acceptance: the ticker alone is never globally
+/// unique — two instruments may share one).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct SecurityInput {
+    /// Display name (non-empty after trimming).
+    pub name: String,
+    /// Ticker/symbol; stored verbatim, `None` allowed.
+    #[serde(default)]
+    pub symbol: Option<String>,
+    /// Quotation currency: owned `currencies.id` or source handle,
+    /// resolved on write; `None` = none (never invented).
+    #[serde(default)]
+    pub currency_id: Option<i64>,
+    /// Money's watchlist flag (`SEC.fWatch`), default false.
+    #[serde(default)]
+    pub watchlist: bool,
+    /// Bond maturity, ISO `YYYY-MM-DD`; `None`/blank = none.
+    #[serde(default)]
+    pub maturity_date: Option<String>,
+    /// Coupon rate in percent; `None` = none.
+    #[serde(default)]
+    pub coupon_rate: Option<f64>,
+}
+
+impl SecurityInput {
+    /// Validates: non-empty trimmed name, ISO maturity date, finite
+    /// coupon rate. Shared by the API (400 mapping) — the 0008/0012
+    /// CHECKs are the storage-level pins.
+    pub fn validate(&self) -> Result<()> {
+        if self.name.trim().is_empty() {
+            return Err(Error::InvalidParameter("security name is empty".into()));
+        }
+        normalise_date(self.maturity_date.clone(), "maturity_date")?;
+        if let Some(rate) = self.coupon_rate {
+            if !rate.is_finite() {
+                return Err(Error::InvalidParameter(
+                    "'coupon_rate' must be a finite number".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The valuation quote of a security at `as_of` (Task 012 / PRC-001):
 /// the last-valid-quote pick — the newest observation dated on or
 /// before `as_of`, never a future price. `source` is the provider id
@@ -1994,6 +2044,12 @@ pub trait OwnedAccess: Send + Sync {
     /// Every security of the owned registry (Task 012), ordered by
     /// name — the instrument table of the investments page.
     fn securities(&self) -> Result<Vec<OwnedSecurity>>;
+
+    /// Creates a security inside XMoney (issue #38): `source_id`
+    /// stays `NULL` and the ETL's wholesale re-sync never touches
+    /// it (the accounts/currencies precedent). Creating the security
+    /// alone creates no holdings and no cash movements.
+    fn create_security(&self, input: &SecurityInput) -> Result<OwnedSecurity>;
 
     /// Every position (Task 012), with its security and account
     /// names resolved; ordered by security name.

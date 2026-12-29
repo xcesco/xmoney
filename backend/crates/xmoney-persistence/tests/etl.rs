@@ -473,6 +473,48 @@ fn rerun_policy_for_user_edits() {
     assert_eq!(still.institution.as_deref(), Some("Fai-da-te"));
     assert_eq!(accounts.len(), 5);
 }
+
+/// Issue #38: user-created securities (`source_id IS NULL`) survive ETL
+/// re-runs untouched while the source securities still re-sync; the
+/// reconcile's `rows/securities` range filter skips NULL rows.
+#[test]
+fn rerun_policy_for_user_securities() {
+    use xmoney_core::owned::SecurityInput;
+
+    let owned = fresh_owned("policy-sec");
+    let source = source();
+    xmoney_persistence::run_etl(&source, &owned).expect("first run");
+
+    let created = owned
+        .create_security(&SecurityInput {
+            name: "  Titolo fatto a mano  ".into(),
+            symbol: Some("TFM".into()),
+            // 43 = the EUR source handle; `create_security` resolves
+            // owned id OR handle (handle wins ties).
+            currency_id: Some(43),
+            watchlist: true,
+            maturity_date: Some("2031-06-30".into()),
+            coupon_rate: Some(2.5),
+        })
+        .expect("create");
+    assert_eq!(created.name, "Titolo fatto a mano", "name trimmed");
+    assert_eq!(created.source_id, None);
+
+    let second = xmoney_persistence::run_etl(&source, &owned).expect("second run");
+    assert!(second.ok, "reconcile verdict after re-run");
+
+    let secs = owned.securities().expect("securities");
+    // Source securities re-synced (5 fixture rows), the user row appended.
+    let n_user = secs.iter().filter(|s| s.source_id.is_none()).count();
+    assert_eq!(n_user, 1, "exactly one user-created security");
+    let still = secs.iter().find(|s| s.id == created.id).unwrap();
+    assert_eq!(still.name, "Titolo fatto a mano");
+    assert_eq!(still.symbol.as_deref(), Some("TFM"));
+    assert!(still.watchlist);
+    assert_eq!(still.maturity_date.as_deref(), Some("2031-06-30"));
+    assert_eq!(still.coupon_rate, Some(2.5));
+    assert_eq!(secs.len(), 6);
+}
 /// Task 008 (ADR-019): the ETL seeds `payees.hidden` from `PAY.fHidden`
 /// — monotonic like `closed` (a re-run never un-hides) — and migrates
 /// the SIC → category mapping (every fixture `hcat` resolves).

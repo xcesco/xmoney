@@ -1139,9 +1139,9 @@ machine/session specifics learned while building Tasks 001–003.
   `PMT`/`AUTO`/`TAXLINE` **empty**, `CAT.hct` constant `0`,
   `CAT.lConcept` 35 distinct / `CAT.lType` 5 distinct values —
   candidates for #28 (groups) and #30 (classification), unconfirmed.
-- `POST /owned/securities` does **not exist** yet (#38 needs the
-  write path + an ETL check that wholesale re-sync spares
-  `source_id IS NULL` rows).
+- `POST /owned/securities` **exists** since issue #38 (the write path
+  + the ETL re-sync policy that spares `source_id IS NULL` rows —
+  see the #38 pitfalls section below).
 - Account currency resolution (`owned.rs` create/update):
   `WHERE source_id = ? OR id = ? ORDER BY (source_id = ?) DESC` —
   **handle wins ties**; the account dialog sends the owned id
@@ -1166,6 +1166,63 @@ machine/session specifics learned while building Tasks 001–003.
     panel lazily, so `page.locator('mat-option')` counts only the
     open panel's options (null + N) — assert the count **while that
     panel is the only one open**.
+
+## Backend/frontend pitfalls (issue #38 — securities write path)
+
+- Migration `0012_securities_write` (schema version **12**) **rebuilds**
+  `securities` (create-copy-drop-rename) — the copy list must carry
+  **all nine** columns (the 0006 trap: it initially dropped the 0008
+  watchlist/maturity/coupon columns). The schema-version probes bumped
+  11 → 12 at the usual four sites (`owned.rs` tests, `api.rs`
+  `owned_info_endpoint`, `smoke.sh`, `tests/e2e/app.spec.ts`).
+- ETL policy: the upsert conflicts on `source_id` — a **NULL source_id
+  never conflicts**, and the reconcile's range filter
+  (`source_id >= lo AND source_id < hi`) skips NULLs, so user-created
+  securities survive every re-run (pinned by
+  `rerun_policy_for_user_securities` in etl.rs).
+- `create_security` resolution order: duplicate name (trim +
+  `COLLATE NOCASE` → `Error::Conflict` naming the existing canonical
+  form — the #37 pattern) → currency `WHERE source_id = ? OR id = ?`
+  (**handle wins ties**, the #37/owned.rs pattern) → unknown currency
+  is `Error::InvalidParameter` → **400, not 404**. Blank symbol →
+  NULL; `country` stays NULL (no source column).
+- The fixture's currency handles are **24 ITL / 43 EUR / 999 TEST** —
+  the api test's "unknown currency" probe must use **404** (999 is the
+  TEST currency, not an unknown id).
+- **A `computed()` never tracks `FormControl.value`** (a plain
+  property): the security dialog's duplicate warning is a **method**
+  called from the template per change-detection cycle — the ADR-017
+  computed-vs-plain family, new instance.
+- **The security dialog POSTs itself** and the page reloads through
+  `afterClosed` (a microtask later) — unlike the position dialog flow
+  (POST-flush drives the reload synchronously). The vitest/e2e reload
+  assertions therefore need **two `vi.waitFor` phases** (flush the
+  POST, then flush the reload); one phase races the microtask and the
+  retry consumes the wrong request (the `expectOne`-consumes family).
+- The position dialog's nested «Nuovo titolo» path keeps its own
+  working copies (`securities`/`currencies` signals) and appends the
+  created security + selects it; the draft (account/quantity) survives
+  the nested dialog by design.
+- The e2e securities test uses a **unique name per run**
+  (`Date.now()`), polls the registry count, and cleans up the
+  position/observation (the security row itself has no delete — the
+  volume keeps it, like every user-created row).
+- **Portfolio position rows are not newest-last**: `PORTFOLIO_SELECT`
+  sorts `(p.account_id IS NULL), acc.name, sec.name, p.id` — the
+  account-less positions come last, alphabetised by security name. A
+  fresh "E2E…" position therefore sorts **before** the ETL's
+  "MIBTEL…" rows among the account-less ones, and the e2e `.last()`
+  resolved to the MIBTEL row (the first failing run). Filter by the
+  unique name (`positions().filter({ hasText: name })`), and delete
+  the observation **before** navigating away — the history section
+  renders its rows only while `historySecurityId() !== null` (the
+  selection survives reloads while the security exists). The Task 012
+  "creates a position" test has the same `.last()` looseness (it
+  deletes an ETL row, not the created one) and stays green only
+  because its count checks are symmetric.
+- Smoke probes: create 201 + duplicate 409 `in_use` (the unique-name
+  stamp keeps accumulated volumes apart); the 409 body is probed with
+  the `env DATA=… sh -c 'printf "%s" "$DATA" | grep …'` idiom.
 
 ## Git
 

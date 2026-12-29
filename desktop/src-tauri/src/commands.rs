@@ -1,6 +1,6 @@
 //! The typed IPC command surface (issue #2, item 3).
 //!
-//! One `#[tauri::command]` per frontend API method — the same 86
+//! One `#[tauri::command]` per frontend API method — the same 87
 //! operations the REST handlers serve, calling the **same** core
 //! services and the **same** transport-neutral [`ApiError`] codes, so
 //! the frontend's error branches (`isSourceMissing`, the 409/404/422
@@ -51,8 +51,8 @@ use xmoney_core::owned::{
     OwnedTransactionPage, OwnedTransactionQuery, QuoteHistoryInput, QuoteHistoryReport,
     QuoteStatusReport, PayeeInput, PositionInput, PortfolioHistoryQuery, PortfolioQuery,
     PortfolioValuation, PriceObservationInput, PriceObservationQuery, ProjectionQuery,
-    RecurrenceInput, RefreshReport, SicMapping, SplitInput, TransactionInput, TransactionSplit,
-    TransactionStatus,
+    RecurrenceInput, RefreshReport, SecurityInput, SicMapping, SplitInput, TransactionInput,
+    TransactionSplit, TransactionStatus,
 };
 use xmoney_core::portfolio::{HoldingLot, HoldingsReport, PortfolioHistory};
 
@@ -613,6 +613,17 @@ pub async fn delete_owned_budget_item(state: State<'_, AppState>, id: i64) -> Cm
 pub async fn owned_securities(state: State<'_, AppState>) -> CmdResult<Vec<OwnedSecurity>> {
     let owned = state.owned.clone();
     run(move || owned.securities()).await
+}
+
+/// Issue #38: the manual registry vocabulary — creates a security
+/// inside XMoney (`source_id` stays NULL; the ETL never touches it).
+#[tauri::command]
+pub async fn create_owned_security(
+    state: State<'_, AppState>,
+    input: SecurityInput,
+) -> CmdResult<OwnedSecurity> {
+    let owned = state.owned.clone();
+    run(move || owned.create_security(&input)).await
 }
 
 #[tauri::command]

@@ -520,6 +520,30 @@ export const it = {
   'investments.dialog.quantityError': 'Indica una quantità valida (≥ 0).',
   'investments.dialog.securityError': 'Scegli un titolo.',
   'investments.dialog.save': 'Salva',
+  // Issue #38 — the manual securities vocabulary.
+  'investments.newSecurity': 'Nuovo titolo',
+  'investments.securityCreated': 'Titolo creato.',
+  'investments.dialog.newSecurityTitle': 'Nuovo titolo',
+  'investments.dialog.securityName': 'Nome',
+  'investments.dialog.securityNameError': 'Indica un nome.',
+  'investments.dialog.securitySymbol': 'Simbolo (facoltativo)',
+  'investments.dialog.securityCurrency': 'Valuta di quotazione',
+  'investments.dialog.securityCurrencyNone': '— nessuna valuta —',
+  'investments.dialog.currencyNew': 'Nuova valuta',
+  'investments.dialog.currencyName': 'Nome della valuta',
+  'investments.dialog.currencyNameError': 'Il nome è obbligatorio.',
+  'investments.dialog.currencyIso': 'Codice ISO',
+  'investments.dialog.currencySymbol': 'Simbolo',
+  'investments.dialog.currencySave': 'Aggiungi',
+  'investments.dialog.securityWatchlist': 'Aggiungi alla watchlist',
+  'investments.dialog.securityMaturity': 'Scadenza (facoltativa)',
+  'investments.dialog.securityCoupon': 'Cedola % (facoltativa)',
+  'investments.dialog.securityCouponError': 'Indica una cedola valida.',
+  'investments.dialog.securityDuplicate':
+    'Attenzione: esiste già un titolo con questo nome.',
+  'investments.dialog.securityEmpty': 'Nessun titolo disponibile',
+  'investments.dialog.securityEmptyHint':
+    'Il registro è vuoto: creane uno nuovo con il pulsante «+».',
 
   'investments.history.title': 'Storico prezzi',
   'investments.history.subtitle':
@@ -1447,6 +1471,30 @@ export const en: Record<TranslationKey, string> = {
   'investments.dialog.quantityError': 'Enter a valid quantity (≥ 0).',
   'investments.dialog.securityError': 'Choose a security.',
   'investments.dialog.save': 'Save',
+  // Issue #38 — the manual securities vocabulary.
+  'investments.newSecurity': 'New security',
+  'investments.securityCreated': 'Security created.',
+  'investments.dialog.newSecurityTitle': 'New security',
+  'investments.dialog.securityName': 'Name',
+  'investments.dialog.securityNameError': 'Enter a name.',
+  'investments.dialog.securitySymbol': 'Symbol (optional)',
+  'investments.dialog.securityCurrency': 'Quotation currency',
+  'investments.dialog.securityCurrencyNone': '— no currency —',
+  'investments.dialog.currencyNew': 'New currency',
+  'investments.dialog.currencyName': 'Currency name',
+  'investments.dialog.currencyNameError': 'The name is required.',
+  'investments.dialog.currencyIso': 'ISO code',
+  'investments.dialog.currencySymbol': 'Symbol',
+  'investments.dialog.currencySave': 'Add',
+  'investments.dialog.securityWatchlist': 'Add to the watchlist',
+  'investments.dialog.securityMaturity': 'Maturity (optional)',
+  'investments.dialog.securityCoupon': 'Coupon % (optional)',
+  'investments.dialog.securityCouponError': 'Enter a valid coupon rate.',
+  'investments.dialog.securityDuplicate':
+    'Warning: a security with this name already exists.',
+  'investments.dialog.securityEmpty': 'No security available',
+  'investments.dialog.securityEmptyHint':
+    'The registry is empty: create a new security with the «+» button.',
 
   'investments.history.title': 'Price history',
   'investments.history.subtitle':

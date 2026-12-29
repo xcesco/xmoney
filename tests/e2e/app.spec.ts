@@ -474,8 +474,8 @@ test.describe('Owned database (Task 003) + ETL (Task 004)', () => {
     // family (Task 012), the currencies write path (issue #1), the
     // import lineage (issue #1) and the market-data listings
     // (issue #7), all migrations recorded.
-    expect(body.schema_version).toBe(11);
-    expect(body.migrations).toHaveLength(11);
+    expect(body.schema_version).toBe(12);
+    expect(body.migrations).toHaveLength(12);
     expect(body.migrations[0].name).toBe('0001_init');
     expect(body.migrations[1].name).toBe('0002_accounts_write');
     expect(body.migrations[2].name).toBe('0003_transaction_status');
@@ -487,6 +487,7 @@ test.describe('Owned database (Task 003) + ETL (Task 004)', () => {
     expect(body.migrations[8].name).toBe('0009_currencies_write');
     expect(body.migrations[9].name).toBe('0010_import_lineage');
     expect(body.migrations[10].name).toBe('0011_market_data');
+    expect(body.migrations[11].name).toBe('0012_securities_write');
     for (const migration of body.migrations) {
       expect(typeof migration.applied_at).toBe('string');
     }
@@ -1719,6 +1720,129 @@ test.describe('Investments (Task 012)', () => {
     await expect(line.getByTestId('chart-table')).toBeVisible();
     await line.getByTestId('chart-view-toggle').click();
     await expect(line.getByTestId('chart-svg')).toBeVisible();
+  });
+
+  /** Issue #38: the accessible creation path — «Nuovo titolo» from the
+   * registry toolbar, the duplicate warning, the new security selected
+   * for the chart, a manual price and a position on it, and the
+   * portfolio row. Unique name per run (the volume accumulates). */
+  test('creates a security from the registry and uses it end-to-end', async ({
+    page,
+  }) => {
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/investments');
+    await expect(page.getByTestId('investments-page')).toBeVisible();
+
+    const rows = () => page.getByTestId('security-row');
+    const before = await rows().count();
+    const stamp = Date.now().toString();
+    const name = `E2E Titolo ${stamp}`;
+
+    // -- creation through the toolbar action ------------------------
+    await page.getByTestId('new-security').click();
+    await expect(page.getByTestId('security-dialog-name')).toBeVisible();
+    await page.getByTestId('security-dialog-name').fill(name);
+    await page.getByTestId('security-dialog-symbol').fill(`ET${stamp}`);
+    // The quotation currency comes from the owned catalogue: open the
+    // lazy select and take the first real option (index 0 is "none").
+    await page.getByTestId('security-dialog-currency').click();
+    await page.getByRole('option').nth(1).click();
+    await page.getByTestId('security-dialog-save').click();
+    const snack = () =>
+      page
+        .locator('.mdc-snackbar, mat-snack-bar-container')
+        .filter({ hasText: /Titolo creato|Security created/ });
+    await expect(snack().first()).toBeVisible();
+    await expect
+      .poll(async () => rows().count())
+      .toBe(before + 1);
+
+    // The registry search finds it by its unique name.
+    await page.getByTestId('securities-search').fill(name);
+    await expect(rows()).toHaveCount(1);
+    await expect(rows().first()).toContainText(name);
+    await page.getByTestId('securities-search').fill('');
+
+    // -- the duplicate warning (warns, never blocks) -----------------
+    await page.getByTestId('new-security').click();
+    await page.getByTestId('security-dialog-name').fill(name);
+    await expect(page.getByTestId('security-dialog-dup')).toBeVisible();
+    await page.getByTestId('security-dialog-cancel').click();
+    await expect(page.getByTestId('security-dialog-name')).toBeHidden();
+
+    // -- the history section selected the new security: a manual
+    // price lands on it (the selection survived the cancelled dialog).
+    const observations = () => page.getByTestId('observation-row');
+    const obsBefore = await observations().count();
+    await page.getByTestId('history-new-price').click();
+    await page.getByTestId('price-dialog-date').fill('2026-12-29');
+    await page.getByTestId('price-dialog-price').fill('10.5');
+    await page.getByTestId('price-dialog-save').click();
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+    await expect
+      .poll(async () => observations().count())
+      .toBe(obsBefore + 1);
+
+    // -- a position on the new security, through the picker -----------
+    const positions = () => page.getByTestId('position-row');
+    const posBefore = await positions().count();
+    await page.getByTestId('new-position').click();
+    await page.getByTestId('position-dialog-security').click();
+    await page.getByRole('option').filter({ hasText: name }).click();
+    await page.getByTestId('position-dialog-quantity').fill('1');
+    await page.getByTestId('position-dialog-save').click();
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+    await expect
+      .poll(async () => positions().count())
+      .toBe(posBefore + 1);
+    // The portfolio group shows the new position under its name —
+    // NEVER `.last()`: the rows sort by (account-less last, account
+    // name, security name, id), so among the account-less rows
+    // "E2E…" precedes the ETL's "MIBTEL…" and the new row sits
+    // mid-table (the first failing run resolved `.last()` to the
+    // MIBTEL row). The unique name is the order-independent handle.
+    const newPos = positions().filter({ hasText: name });
+    await expect(newPos).toHaveCount(1);
+
+    // -- cleanup, selection-first -------------------------------------
+    // The history section renders its rows only while the new
+    // security is selected (the selection survives the reloads while
+    // the security exists), so the observation goes first. The
+    // security row itself has no delete: it stays in the volume.
+    const obsId = await observations().last().getAttribute('data-id');
+    await page
+      .locator(`[data-testid="observation-row"][data-id="${obsId}"]`)
+      .getByTestId('observation-delete')
+      .click();
+    await expect(page.getByTestId('confirm-dialog')).toBeVisible();
+    await page.getByTestId('confirm-accept').click();
+    await expect
+      .poll(async () => observations().count())
+      .toBe(obsBefore);
+
+    // -- the acceptance's "correct in Portfolio": the portfolio
+    // dashboard lists the position under its name too.
+    await page.goto('/portfolio');
+    await expect(page.getByTestId('portfolio-page')).toBeVisible();
+    await expect(
+      page.getByTestId('holding-row').filter({ hasText: name }),
+    ).toHaveCount(1);
+
+    // -- the position delete (the positions table needs no selection)
+    await page.goto('/investments');
+    await expect(page.getByTestId('investments-page')).toBeVisible();
+    await newPos.getByTestId('position-delete').click();
+    await expect(page.getByTestId('confirm-dialog')).toBeVisible();
+    await page.getByTestId('confirm-accept').click();
+    await expect
+      .poll(async () => positions().count())
+      .toBe(posBefore);
   });
 });
 

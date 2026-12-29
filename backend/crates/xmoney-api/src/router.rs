@@ -164,6 +164,9 @@ pub fn build_router(state: AppState) -> Router {
         // manual price observations and the investment-transaction
         // expansion.
         .route("/owned/securities", get(handlers::owned_securities))
+        // Issue #38: the manual registry vocabulary (clean-ledger
+        // first-security creation; works with no source at all).
+        .route("/owned/securities", post(handlers::owned_security_create))
         .route("/owned/positions", get(handlers::owned_positions))
         .route("/owned/positions", post(handlers::owned_position_create))
         .route(

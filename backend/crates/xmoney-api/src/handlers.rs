@@ -22,7 +22,7 @@ use xmoney_core::owned::{
     PortfolioQuery, PortfolioValuation, PriceObservationInput, PriceObservationQuery,
     ProjectionQuery,
     QuoteHistoryInput, QuoteHistoryReport, QuoteStatusReport, RecurrenceInput, RefreshReport,
-    SicMapping, SplitInput,
+    SecurityInput, SicMapping, SplitInput,
     TransactionInput, TransactionSplit, TransactionStatus,
 };
 use xmoney_core::EtlReport;
@@ -1655,6 +1655,35 @@ pub async fn owned_securities(
 ) -> Result<Json<Vec<OwnedSecurity>>, ErrorResponse> {
     let owned = state.owned.clone();
     Ok(Json(blocking(move || owned.securities()).await.map_err(api_error)?))
+}
+
+/// `POST /api/v1/owned/securities` — creates a security inside XMoney
+/// (issue #38): `source_id` stays `NULL` and the ETL's wholesale
+/// re-sync never touches it. Creating the security alone creates no
+/// holdings and no cash movements.
+#[utoipa::path(
+    post,
+    path = "/api/v1/owned/securities",
+    tag = "owned",
+    request_body = SecurityInput,
+    responses(
+        (status = 201, description = "The created security", body = OwnedSecurity),
+        (status = 400, description = "Invalid input (empty name, unknown currency or malformed maturity/coupon)", body = ErrorResponse),
+        (status = 409, description = "A security with this name already exists (issue #38)", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_security_create(
+    State(state): State<AppState>,
+    Json(input): Json<SecurityInput>,
+) -> Result<(StatusCode, Json<OwnedSecurity>), ErrorResponse> {
+    let owned = state.owned.clone();
+    let security = blocking(move || owned.create_security(&input))
+        .await
+        .map_err(api_error)?;
+    // Log-safe: the handle only, never the name.
+    tracing::info!(security_id = security.id, "security created");
+    Ok((StatusCode::CREATED, Json(security)))
 }
 
 /// `GET /api/v1/owned/positions` — every position with its security

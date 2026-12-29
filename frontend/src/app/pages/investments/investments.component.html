@@ -362,6 +362,15 @@
               (input)="setSearch($any($event.target).value)"
             />
           </mat-form-field>
+          <button
+            mat-flat-button
+            type="button"
+            data-testid="new-security"
+            (click)="openSecurityDialog()"
+          >
+            <xm-icon icon="navigation:add" [size]="20" [decorative]="true" />
+            {{ settings.t('investments.newSecurity') }}
+          </button>
         </div>
       </div>
       @if (filteredSecurities().length === 0) {

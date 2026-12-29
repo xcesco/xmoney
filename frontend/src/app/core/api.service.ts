@@ -34,6 +34,7 @@ import {
   Relationship,
   SchemaDump,
   Security,
+  SecurityInput,
   SicMapping,
   SplitInput,
   TableSchema,
@@ -464,6 +465,12 @@ export class ApiService {
   /** The securities registry, ordered by name. */
   ownedSecurities(): Observable<OwnedSecurity[]> {
     return this.http.get<OwnedSecurity[]>(`${API_BASE}/owned/securities`);
+  }
+
+  /** Creates a security inside XMoney (issue #38; `source_id` stays
+   * null — the ETL's wholesale re-sync never touches it). */
+  createOwnedSecurity(input: SecurityInput): Observable<OwnedSecurity> {
+    return this.http.post<OwnedSecurity>(`${API_BASE}/owned/securities`, input);
   }
 
   /** Every position with its security/account names resolved. */

@@ -1,12 +1,20 @@
-import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
 import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  inject,
+  signal,
+} from '@angular/core';
+import {
+  MatDialog,
   MatDialogActions,
   MatDialogContent,
   MatDialogRef,
   MatDialogTitle,
   MAT_DIALOG_DATA,
 } from '@angular/material/dialog';
-import { MatButton } from '@angular/material/button';
+import { MatButton, MatIconButton } from '@angular/material/button';
+import { MatTooltip } from '@angular/material/tooltip';
 import {
   FormControl,
   FormGroup,
@@ -20,11 +28,17 @@ import { MatOption, MatSelect } from '@angular/material/select';
 
 import {
   OwnedAccount,
+  OwnedCurrency,
   OwnedPosition,
   OwnedSecurity,
   PositionInput,
 } from '../../core/models';
 import { SettingsService } from '../../core/settings.service';
+import { XMoneyIconComponent } from '../../ui/xmoney-icon.component';
+import {
+  SecurityDialogComponent,
+  SecurityDialogResult,
+} from './security-dialog.component';
 
 /** Inputs handed to the dialog when it opens. */
 export interface PositionDialogData {
@@ -34,6 +48,9 @@ export interface PositionDialogData {
   securities: OwnedSecurity[];
   /** The accounts the position may hang from (`null` = none). */
   accounts: OwnedAccount[];
+  /** The owned-currency vocabulary for the nested «Nuovo titolo»
+   * dialog (issue #38 — the empty-catalog path creates inline). */
+  currencies: OwnedCurrency[];
 }
 
 /** What the dialog resolves with when saved. */
@@ -76,6 +93,7 @@ const quantityValid: ValidatorFn = (control): ValidationErrors | null => {
     MatDialogContent,
     MatDialogActions,
     MatButton,
+    MatIconButton,
     ReactiveFormsModule,
     MatError,
     MatFormField,
@@ -83,22 +101,49 @@ const quantityValid: ValidatorFn = (control): ValidationErrors | null => {
     MatInput,
     MatOption,
     MatSelect,
+    MatTooltip,
+    XMoneyIconComponent,
   ],
   template: `
     <h2 mat-dialog-title>{{ title() }}</h2>
     <mat-dialog-content>
       <form class="position-form" [formGroup]="form">
-        <mat-form-field>
-          <mat-label>{{ settings.t('investments.dialog.security') }}</mat-label>
-          <mat-select formControlName="security" data-testid="position-dialog-security">
-            @for (security of data.securities; track security.id) {
-              <mat-option [value]="security.id">{{ securityLabel(security) }}</mat-option>
+        <div class="security-row">
+          <mat-form-field class="security-row__field">
+            <mat-label>{{ settings.t('investments.dialog.security') }}</mat-label>
+            @if (securities().length === 0) {
+              <!-- Issue #38: the empty registry gets its own creation
+                 path — an empty select would be a dead end. -->
+              <mat-select formControlName="security" [disabled]="true"
+                         data-testid="position-dialog-security-empty">
+                <mat-option value="">{{ settings.t('investments.dialog.securityEmpty') }}</mat-option>
+              </mat-select>
+            } @else {
+              <mat-select formControlName="security" data-testid="position-dialog-security">
+                @for (security of securities(); track security.id) {
+                  <mat-option [value]="security.id">{{ securityLabel(security) }}</mat-option>
+                }
+              </mat-select>
             }
-          </mat-select>
-          @if (form.controls.security.touched && form.controls.security.invalid) {
-            <mat-error>{{ settings.t('investments.dialog.securityError') }}</mat-error>
-          }
-        </mat-form-field>
+            @if (form.controls.security.touched && form.controls.security.invalid) {
+              <mat-error>{{ settings.t('investments.dialog.securityError') }}</mat-error>
+            }
+          </mat-form-field>
+          <button
+            mat-icon-button
+            type="button"
+            [matTooltip]="settings.t('investments.newSecurity')"
+            (click)="openSecurityDialog()"
+            data-testid="position-dialog-new-security"
+          >
+            <xm-icon icon="navigation:add" [size]="20" [decorative]="true" />
+          </button>
+        </div>
+        @if (securities().length === 0) {
+          <p class="security-empty-hint" data-testid="position-dialog-security-hint">
+            {{ settings.t('investments.dialog.securityEmptyHint') }}
+          </p>
+        }
         <mat-form-field>
           <mat-label>{{ settings.t('investments.dialog.account') }}</mat-label>
           <mat-select formControlName="account" data-testid="position-dialog-account">
@@ -139,6 +184,22 @@ const quantityValid: ValidatorFn = (control): ValidationErrors | null => {
         gap: var(--xmoney-space-3, 12px);
         padding-block-end: var(--xmoney-space-2, 8px);
       }
+
+      .security-row {
+        display: flex;
+        align-items: flex-start;
+        gap: var(--xmoney-space-2, 8px);
+      }
+
+      .security-row__field {
+        flex: 1;
+      }
+
+      .security-empty-hint {
+        margin: 0;
+        color: var(--xmoney-muted, #666);
+        font-size: var(--xmoney-text-sm-size, 14px);
+      }
     `,
   ],
 })
@@ -146,6 +207,30 @@ export class PositionDialogComponent {
   protected readonly settings = inject(SettingsService);
   protected readonly data = inject<PositionDialogData>(MAT_DIALOG_DATA);
   private readonly dialogRef = inject(MatDialogRef<PositionDialogComponent>);
+  private readonly dialog = inject(MatDialog);
+
+  // -- Nested «Nuovo titolo» (issue #38) ------------------------------------
+
+  /** The dialog's working copy of the registry: a security created
+   * through the nested dialog is appended and selected **without
+   * losing the draft** (account/quantity stay as typed). */
+  protected readonly securities = signal<OwnedSecurity[]>([...this.data.securities]);
+  private readonly currenciesWorking = signal<OwnedCurrency[]>([...this.data.currencies]);
+
+  protected openSecurityDialog(): void {
+    const ref = this.dialog.open(SecurityDialogComponent, {
+      width: 'min(440px, 92vw)',
+      data: {
+        currencies: this.currenciesWorking(),
+        securities: this.securities(),
+      },
+    });
+    ref.afterClosed().subscribe((result: SecurityDialogResult | undefined) => {
+      if (!result) return;
+      this.securities.update((list) => [...list, result.security]);
+      this.form.controls.security.setValue(result.security.id);
+    });
+  }
 
   protected readonly title = computed(() =>
     this.data.position

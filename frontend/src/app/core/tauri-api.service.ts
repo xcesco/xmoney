@@ -83,6 +83,7 @@ import {
   Relationship,
   SchemaDump,
   Security,
+  SecurityInput,
   SicMapping,
   SplitInput,
   TableSchema,
@@ -467,6 +468,10 @@ export class TauriApiService extends ApiService {
 
   override ownedSecurities(): Observable<OwnedSecurity[]> {
     return this.call<OwnedSecurity[]>('owned_securities');
+  }
+
+  override createOwnedSecurity(input: SecurityInput): Observable<OwnedSecurity> {
+    return this.call<OwnedSecurity>('create_owned_security', { input });
   }
 
   override ownedPositions(): Observable<OwnedPosition[]> {

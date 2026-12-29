@@ -641,9 +641,9 @@ async fn domain_master_data_endpoints() {
 async fn owned_info_endpoint() {
     let (status, body) = get(test_app(), "/api/v1/owned/info").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["schema_version"], 11);
+    assert_eq!(body["schema_version"], 12);
     let migrations = body["migrations"].as_array().unwrap();
-    assert_eq!(migrations.len(), 11);
+    assert_eq!(migrations.len(), 12);
     assert_eq!(migrations[0]["name"], "0001_init");
     assert_eq!(migrations[1]["name"], "0002_accounts_write");
     assert_eq!(migrations[2]["name"], "0003_transaction_status");
@@ -655,6 +655,7 @@ async fn owned_info_endpoint() {
     assert_eq!(migrations[8]["name"], "0009_currencies_write");
     assert_eq!(migrations[9]["name"], "0010_import_lineage");
     assert_eq!(migrations[10]["name"], "0011_market_data");
+    assert_eq!(migrations[11]["name"], "0012_securities_write");
     assert!(body["migrations"][0]["applied_at"].as_str().is_some());
     let tables = body["tables"].as_array().expect("tables array");
     let transactions = tables
@@ -2020,6 +2021,100 @@ async fn owned_investment_flow() {
     assert_eq!(body["ok"], true, "reconcile after a user position exists");
     let (_, body) = get(app.clone(), "/api/v1/owned/positions").await;
     assert_eq!(body.as_array().unwrap().len(), 4, "the ETL never clobbers");
+}
+
+/// Issue #38: `POST /owned/securities` — the manual vocabulary's
+/// creation path (201 + read-back, the 400 guards, the #37 duplicate
+/// conflict whose message names the existing canonical form) and the
+/// created security's use for a position.
+#[tokio::test]
+async fn owned_security_create() {
+    let app = fresh_app("seccreate");
+    let (status, _) = post(app.clone(), "/api/v1/owned/etl").await;
+    assert_eq!(status, StatusCode::OK);
+
+    // The happy path: trimmed name/symbol, currency through the
+    // source handle, bond fields — 201 with the full read model.
+    let (status, body) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/securities",
+        serde_json::json!({
+            "name": "  Titolo Manuale  ",
+            "symbol": " TM ",
+            "currency_id": 43,
+            "watchlist": true,
+            "maturity_date": "2031-06-30",
+            "coupon_rate": 2.5
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["source_id"], serde_json::Value::Null);
+    assert_eq!(body["name"], "Titolo Manuale");
+    assert_eq!(body["symbol"], "TM");
+    assert_eq!(body["currency_iso"], "EUR");
+    assert_eq!(body["watchlist"], true);
+    assert_eq!(body["maturity_date"], "2031-06-30");
+    assert_eq!(body["coupon_rate"], 2.5);
+    let id = body["id"].as_i64().unwrap();
+
+    // The read model lists it; a position can reference it.
+    let (_, body) = get(app.clone(), "/api/v1/owned/securities").await;
+    let secs = body.as_array().unwrap();
+    assert_eq!(secs.len(), 6);
+    assert!(secs.iter().any(|s| s["id"] == serde_json::json!(id)));
+    let (status, body) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/positions",
+        serde_json::json!({"security_id": id, "account_id": 1, "quantity": 3.0}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["security_name"], "Titolo Manuale");
+
+    // The 400 guards: empty name, unknown currency, bad maturity.
+    let (status, body) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/securities",
+        serde_json::json!({"name": "   "}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_parameter");
+    // 404, not 999: the fixture's TEST currency *is* handle 999.
+    let (status, _) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/securities",
+        serde_json::json!({"name": "X", "currency_id": 404}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/securities",
+        serde_json::json!({"name": "X", "maturity_date": "31-06-2031"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // The #37 duplicate guard: 409 `in_use`, the message names the
+    // existing canonical form — never the submitted casing.
+    let (status, body) = send_json(
+        app.clone(),
+        "POST",
+        "/api/v1/owned/securities",
+        serde_json::json!({"name": " titolo manuale "}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"]["code"], "in_use");
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(message.contains("Titolo Manuale"), "{message}");
 }
 
 // ---------------------------------------------------------------------------

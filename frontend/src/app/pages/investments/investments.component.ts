@@ -23,6 +23,7 @@ import { ApiService } from '../../core/api.service';
 import { TranslationKey } from '../../core/i18n';
 import {
   OwnedAccount,
+  OwnedCurrency,
   OwnedInvestmentTransaction,
   OwnedPosition,
   OwnedPriceObservation,
@@ -50,6 +51,10 @@ import {
   PriceDialogData,
   PriceDialogResult,
 } from './price-dialog.component';
+import {
+  SecurityDialogComponent,
+  SecurityDialogResult,
+} from './security-dialog.component';
 
 /** Today as an ISO `YYYY-MM-DD` (the as-of default). */
 const todayIso = (): string => new Date().toISOString().slice(0, 10);
@@ -100,6 +105,9 @@ export class InvestmentsComponent {
   protected readonly securities = signal<OwnedSecurity[]>([]);
   protected readonly positions = signal<OwnedPosition[]>([]);
   protected readonly accounts = signal<OwnedAccount[]>([]);
+  /** The owned-currency vocabulary (issue #38): the security dialog's
+   * picker, passed through to the position dialog's nested one. */
+  protected readonly currencies = signal<OwnedCurrency[]>([]);
   protected readonly transactions = signal<OwnedInvestmentTransaction[]>([]);
   protected readonly observations = signal<OwnedPriceObservation[]>([]);
   protected readonly portfolio = signal<PortfolioValuation | null>(null);
@@ -184,15 +192,17 @@ export class InvestmentsComponent {
       securities: this.api.ownedSecurities(),
       positions: this.api.ownedPositions(),
       accounts: this.api.ownedAccounts(),
+      currencies: this.api.ownedCurrencies(),
       portfolio: this.api.ownedPortfolio(this.asOf()),
       transactions: this.api.ownedInvestmentTransactions(),
     })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: ({ securities, positions, accounts, portfolio, transactions }) => {
+        next: ({ securities, positions, accounts, currencies, portfolio, transactions }) => {
           this.securities.set(securities);
           this.positions.set(positions);
           this.accounts.set(accounts);
+          this.currencies.set(currencies);
           this.portfolio.set(portfolio);
           this.transactions.set(transactions);
           // Keep the history selection when it survived; otherwise fall
@@ -295,6 +305,30 @@ export class InvestmentsComponent {
     this.loadObservations();
   }
 
+  // -- Securities (issue #38) -----------------------------------------------------
+
+  /** Opens the «Nuovo titolo» dialog from the registry toolbar. The
+   * dialog POSTs itself; on success the page notifies, refreshes the
+   * registry and selects the new security for the price chart (the
+   * load's selection-keeping logic honours the pre-set id). */
+  protected openSecurityDialog(): void {
+    const ref = this.dialog.open(SecurityDialogComponent, {
+      width: 'min(440px, 92vw)',
+      data: {
+        currencies: this.currencies(),
+        securities: this.securities(),
+      },
+    });
+    ref
+      .afterClosed()
+      .subscribe((result: SecurityDialogResult | undefined) => {
+        if (!result) return;
+        this.notify(this.settings.t('investments.securityCreated'));
+        this.historySecurityId.set(result.security.id);
+        this.load();
+      });
+  }
+
   // -- Positions ----------------------------------------------------------------
 
   protected openPositionDialog(item: PortfolioItem | null): void {
@@ -306,6 +340,7 @@ export class InvestmentsComponent {
       position,
       securities: this.securities(),
       accounts: this.accounts(),
+      currencies: this.currencies(),
     };
     const ref = this.dialog.open(PositionDialogComponent, {
       width: 'min(440px, 92vw)',

@@ -9,6 +9,7 @@ import {
 
 import {
   OwnedAccount,
+  OwnedCurrency,
   OwnedInvestmentTransaction,
   OwnedPosition,
   OwnedPriceObservation,
@@ -17,6 +18,7 @@ import {
   PortfolioValuation,
   PositionInput,
   PriceObservationInput,
+  SecurityInput,
 } from '../../core/models';
 import { InvestmentsComponent } from './investments.component';
 import {
@@ -24,6 +26,10 @@ import {
   PositionDialogData,
 } from './position-dialog.component';
 import { PriceDialogComponent, PriceDialogData } from './price-dialog.component';
+import {
+  SecurityDialogComponent,
+  SecurityDialogData,
+} from './security-dialog.component';
 
 // --- Fixtures -----------------------------------------------------------------
 
@@ -77,6 +83,22 @@ function account(overrides: Partial<OwnedAccount> & Pick<OwnedAccount, 'id' | 'n
 
 const ACCOUNTS: OwnedAccount[] = [
   account({ id: 1, source_id: 1, name: 'Test corrente' }),
+];
+
+function currency(
+  overrides: Partial<OwnedCurrency> & Pick<OwnedCurrency, 'id' | 'name'>,
+): OwnedCurrency {
+  return {
+    source_id: null,
+    iso_code: null,
+    symbol: null,
+    account_count: 0,
+    ...overrides,
+  };
+}
+
+const CURRENCIES: OwnedCurrency[] = [
+  currency({ id: 43, source_id: 43, name: 'Euro', iso_code: 'EUR', symbol: '€' }),
 ];
 
 function position(
@@ -309,7 +331,7 @@ describe('InvestmentsComponent', () => {
 
   afterEach(() => http.verify());
 
-  /** Grabs the five load() handles before flushing any (the
+  /** Grabs the six load() handles before flushing any (the
    * cancelled-sibling trap), then the history security's observations
    * and its per-security ledger (loadObservations is a forkJoin — the
    * url-only predicate matches the `?security=N` request because the
@@ -325,11 +347,13 @@ describe('InvestmentsComponent', () => {
     const sec = http.expectOne('/api/v1/owned/securities');
     const pos = http.expectOne('/api/v1/owned/positions');
     const acc = http.expectOne('/api/v1/owned/accounts');
+    const cur = http.expectOne('/api/v1/owned/currencies');
     const pf = http.expectOne((request) => request.url === '/api/v1/owned/portfolio');
     const tx = http.expectOne('/api/v1/owned/investment-transactions');
     sec.flush(securities);
     pos.flush(positions);
     acc.flush(ACCOUNTS);
+    cur.flush(CURRENCIES);
     pf.flush(portfolio);
     tx.flush(transactions);
     if (observations !== null && securities.length > 0) {
@@ -729,6 +753,54 @@ describe('InvestmentsComponent', () => {
     expect(root.querySelector('[data-testid="securities-empty"]')).toBeTruthy();
   });
 
+  it('creates a security from the registry toolbar and selects it', async () => {
+    const { fixture, root } = render();
+    root.querySelector<HTMLButtonElement>('[data-testid="new-security"]')!.click();
+    fixture.detectChanges();
+    expect(document.querySelector('app-security-dialog')).toBeTruthy();
+
+    const name = document.querySelector(
+      '[data-testid="security-dialog-name"]',
+    ) as HTMLInputElement;
+    name.value = 'Titolo E2E';
+    name.dispatchEvent(new Event('input'));
+    document
+      .querySelector('[data-testid="security-dialog-save"]')!
+      .dispatchEvent(new MouseEvent('click'));
+
+    // The dialog POSTs itself; on close the page notifies, refreshes
+    // and selects the new security for the chart. Two phases: the
+    // reload is driven by the dialog's afterClosed (a tick later), so
+    // flushLoad must not run in the same synchronous body as the POST
+    // flush — the position test gets away with one phase only because
+    // its reload rides the POST's own flush.
+    const created = security({ id: 3, name: 'Titolo E2E', symbol: null });
+    await vi.waitFor(() => {
+      const post = http.expectOne('/api/v1/owned/securities');
+      expect(post.request.method).toBe('POST');
+      expect(post.request.body).toEqual({
+        name: 'Titolo E2E',
+        symbol: null,
+        currency_id: null,
+        watchlist: false,
+        maturity_date: null,
+        coupon_rate: null,
+      });
+      post.flush(created);
+    });
+    await vi.waitFor(() => {
+      flushLoad([...SECURITIES, created], POSITIONS, PORTFOLIO, []);
+    });
+    fixture.detectChanges();
+    expect(document.querySelector('mat-snack-bar-container')?.textContent).toContain(
+      'Titolo creato.',
+    );
+    const rows = root.querySelectorAll('[data-testid="security-row"]');
+    expect(rows.length).toBe(3);
+    // The history section shows the new security's (empty) chart.
+    expect(root.querySelector('[data-testid="history-empty"]')).toBeTruthy();
+  });
+
   it('renders the investment transactions with their TRN_INV details', () => {
     const { root } = render();
     const rows = root.querySelectorAll('[data-testid="transaction-row"]');
@@ -751,16 +823,18 @@ describe('InvestmentsComponent', () => {
 
   it('surfaces a load error with a retry', async () => {
     const fixture = TestBed.createComponent(InvestmentsComponent);
-    // Grab all five handles first; forkJoin cancels the pending
+    // Grab all six handles first; forkJoin cancels the pending
     // siblings when one errors — flush the failing one last.
     const sec = http.expectOne('/api/v1/owned/securities');
     const pos = http.expectOne('/api/v1/owned/positions');
     const acc = http.expectOne('/api/v1/owned/accounts');
+    const cur = http.expectOne('/api/v1/owned/currencies');
     const tx = http.expectOne('/api/v1/owned/investment-transactions');
     const pf = http.expectOne((request) => request.url === '/api/v1/owned/portfolio');
     sec.flush(SECURITIES);
     pos.flush(POSITIONS);
     acc.flush(ACCOUNTS);
+    cur.flush(CURRENCIES);
     tx.flush(TRANSACTIONS);
     pf.flush(null, { status: 500, statusText: 'Server Error' });
     fixture.detectChanges();
@@ -806,6 +880,7 @@ describe('PositionDialogComponent', () => {
     position: null,
     securities: SECURITIES,
     accounts: ACCOUNTS,
+    currencies: CURRENCIES,
   };
 
   it('saves a PositionInput (the empty account stays null)', () => {
@@ -926,5 +1001,159 @@ describe('PriceDialogComponent', () => {
     expect(closed.length).toBe(0);
     expect(root.textContent).toContain('data'); // dateError
     expect(root.textContent).toContain('prezzo valido'); // priceError
+  });
+});
+
+// --- Security dialog (issue #38) ---------------------------------------------------
+
+describe('SecurityDialogComponent', () => {
+  let http: HttpTestingController;
+
+  function setup(data: Partial<SecurityDialogData> = {}) {
+    const closed: unknown[] = [];
+    TestBed.configureTestingModule({
+      imports: [SecurityDialogComponent, HttpClientTestingModule],
+      providers: [
+        provideZonelessChangeDetection(),
+        {
+          provide: MAT_DIALOG_DATA,
+          useValue: { currencies: CURRENCIES, securities: SECURITIES, ...data },
+        },
+        {
+          provide: MatDialogRef<SecurityDialogComponent>,
+          useValue: { close: (result?: unknown) => closed.push(result) },
+        },
+      ],
+    });
+    http = TestBed.inject(HttpTestingController);
+    const fixture = TestBed.createComponent(SecurityDialogComponent);
+    fixture.detectChanges();
+    return { fixture, root: fixture.nativeElement as HTMLElement, closed };
+  }
+
+  afterEach(() => http.verify());
+
+  it('POSTs the trimmed input and closes with the created security', async () => {
+    const { fixture, root, closed } = setup();
+    const name = root.querySelector('[data-testid="security-dialog-name"]') as HTMLInputElement;
+    name.value = '  Titolo Manuale  ';
+    name.dispatchEvent(new Event('input'));
+    const symbol = root.querySelector(
+      '[data-testid="security-dialog-symbol"]',
+    ) as HTMLInputElement;
+    symbol.value = 'TM';
+    symbol.dispatchEvent(new Event('input'));
+    // The currency select (lazy panel in happy-dom: set the control
+    // through the instance cast — the established pattern).
+    const watch = root.querySelector('[data-testid="security-dialog-watchlist"] input') as HTMLInputElement;
+    watch.click();
+    const maturity = root.querySelector(
+      '[data-testid="security-dialog-maturity"]',
+    ) as HTMLInputElement;
+    maturity.value = '2031-06-30';
+    maturity.dispatchEvent(new Event('input'));
+    const coupon = root.querySelector(
+      '[data-testid="security-dialog-coupon"]',
+    ) as HTMLInputElement;
+    coupon.value = '2.5';
+    coupon.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    root.querySelector('[data-testid="security-dialog-save"]')!.dispatchEvent(
+      new MouseEvent('click'),
+    );
+
+    const created = security({ id: 9, name: 'Titolo Manuale', symbol: 'TM' });
+    await vi.waitFor(() => {
+      const post = http.expectOne('/api/v1/owned/securities');
+      expect(post.request.method).toBe('POST');
+      expect(post.request.body).toEqual({
+        name: 'Titolo Manuale',
+        symbol: 'TM',
+        currency_id: null,
+        watchlist: true,
+        maturity_date: '2031-06-30',
+        coupon_rate: 2.5,
+      });
+      post.flush(created);
+    });
+    expect(closed.length).toBe(1);
+    expect(closed[0]).toEqual({ security: created });
+  });
+
+  it('blocks an empty name and surfaces the backend error', async () => {
+    const { fixture, root, closed } = setup();
+    root.querySelector('[data-testid="security-dialog-save"]')!.dispatchEvent(
+      new MouseEvent('click'),
+    );
+    fixture.detectChanges();
+    expect(closed.length).toBe(0);
+    expect(root.textContent).toContain('Indica un nome');
+
+    const name = root.querySelector('[data-testid="security-dialog-name"]') as HTMLInputElement;
+    name.value = 'Test Index';
+    name.dispatchEvent(new Event('input'));
+    root.querySelector('[data-testid="security-dialog-save"]')!.dispatchEvent(
+      new MouseEvent('click'),
+    );
+    await vi.waitFor(() => {
+      const post = http.expectOne('/api/v1/owned/securities');
+      post.flush(
+        { error: { code: 'in_use', message: 'security "Test Index" already exists' } },
+        { status: 409, statusText: 'Conflict' },
+      );
+    });
+    fixture.detectChanges();
+    // Issue #37's pattern: the backend's message lands inline.
+    expect(root.querySelector('[data-testid="security-dialog-error"]')?.textContent).toContain(
+      'security "Test Index" already exists',
+    );
+    expect(closed.length).toBe(0);
+  });
+
+  it('warns about a duplicate name without blocking', () => {
+    const { fixture, root } = setup();
+    const name = root.querySelector('[data-testid="security-dialog-name"]') as HTMLInputElement;
+    name.value = 'test index';
+    name.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(root.querySelector('[data-testid="security-dialog-dup"]')).toBeTruthy();
+    // A fresh name clears the warning.
+    name.value = 'Altro';
+    name.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(root.querySelector('[data-testid="security-dialog-dup"]')).toBeNull();
+  });
+
+  it('creates a currency inline when the catalog is empty', async () => {
+    const { fixture, root, closed } = setup({ currencies: [], securities: [] });
+    // The empty catalog still offers the inline creation form.
+    root
+      .querySelector('[data-testid="security-dialog-currency-new"]')!
+      .dispatchEvent(new MouseEvent('click'));
+    fixture.detectChanges();
+    const form = root.querySelector('[data-testid="security-dialog-currency-form"]');
+    expect(form).toBeTruthy();
+
+    const name = form!.querySelector('[data-testid="security-dialog-currency-name"]') as HTMLInputElement;
+    name.value = 'Franco';
+    name.dispatchEvent(new Event('input'));
+    const iso = form!.querySelector('[data-testid="security-dialog-currency-iso"]') as HTMLInputElement;
+    iso.value = 'CHF';
+    iso.dispatchEvent(new Event('input'));
+    form!
+      .querySelector('[data-testid="security-dialog-currency-save"]')!
+      .dispatchEvent(new MouseEvent('click'));
+
+    const created = currency({ id: 2, name: 'Franco', iso_code: 'CHF' });
+    await vi.waitFor(() => {
+      const post = http.expectOne('/api/v1/owned/currencies');
+      expect(post.request.method).toBe('POST');
+      expect(post.request.body).toEqual({ name: 'Franco', iso_code: 'CHF', symbol: null });
+      post.flush(created);
+    });
+    fixture.detectChanges();
+    // The new currency is selected (the picker's value) and the form closed.
+    expect(root.querySelector('[data-testid="security-dialog-currency-form"]')).toBeNull();
+    expect(closed.length).toBe(0);
   });
 });
