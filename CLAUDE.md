@@ -1245,8 +1245,10 @@ migration `0011_market_data`, schema version 11), T05 portfolio
 dashboard (issue #8 ai:completed — the `/portfolio` page:
 holdings table with expandable detail rows, bundled market-registry
 identity, lots + transaction history, filters and persisted view
-preferences, manual/60 s refresh); then T06 (#9 charts), T07 (#10
-collaudo + report).
+preferences, manual/60 s refresh), T06 history charts (issue #9
+ai:completed — `07905eb`: the reconstructed history grid with the
+honest null shape, the 8-period portfolio chart, the investments
+coverage chart, ADR-032); then T07 (#10 collaudo + report).
 
 ## Backend pitfalls (issue #1 — import crate & lineage, commit D)
 
