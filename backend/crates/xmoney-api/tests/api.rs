@@ -2733,6 +2733,22 @@ async fn currency_setup_and_manual_entry_without_source() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"]["code"], "invalid_parameter");
 
+    // Issue #37: a duplicate name (case-insensitive) → 409 in_use,
+    // the message names the existing currency.
+    let (status, body) = post_json(
+        app.clone(),
+        "/api/v1/owned/currencies",
+        serde_json::json!({ "name": "EURO" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"]["code"], "in_use");
+    assert!(
+        body["error"]["message"].as_str().unwrap().contains("Euro"),
+        "the conflict message names the existing currency: {:?}",
+        body["error"]["message"]
+    );
+
     // An account may reference the XMoney-created currency by its
     // owned id (the only way to reach a `source_id IS NULL` row).
     let (status, body) = post_json(

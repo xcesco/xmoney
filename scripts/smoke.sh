@@ -144,6 +144,20 @@ check "owned quotes status answers (issue #7)" \
   curl -fsS "${BASE}/api/v1/owned/quotes/status"
 check "owned currencies list answers (issue #1)" \
   curl -fsS "${BASE}/api/v1/owned/currencies"
+# Currency duplicates (issue #37): the manual vocabulary rejects a
+# second currency with the same name (case-insensitive) — 409 in_use.
+# The name is PID-unique so repeated smoke runs never collide.
+smoke_currency_name="Smoke Valuta $$"
+check "owned currency creates (issue #37)" \
+  curl -fsS -X POST -H 'Content-Type: application/json' \
+    -d "{\"name\":\"${smoke_currency_name}\"}" \
+    "${BASE}/api/v1/owned/currencies"
+smoke_currency_code="$(curl -s -o /dev/null -w '%{http_code}' \
+  -X POST -H 'Content-Type: application/json' \
+  -d "{\"name\":\"${smoke_currency_name^^}\"}" \
+  "${BASE}/api/v1/owned/currencies")"
+check "owned currency duplicate is rejected 409 (issue #37)" \
+  test "$smoke_currency_code" = "409"
 check "owned database exposes the domain tables" \
   sh -c "echo '$owned_json' | grep -q '\"name\":\"transactions\"'"
 # Accounts write path (Task 006): the read model serves computed

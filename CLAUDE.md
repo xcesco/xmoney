@@ -1146,6 +1146,26 @@ machine/session specifics learned while building Tasks 001–003.
   `WHERE source_id = ? OR id = ? ORDER BY (source_id = ?) DESC` —
   **handle wins ties**; the account dialog sends the owned id
   (#37 hypothesis territory — reproduce before theorising).
+- **Issue #37 (currency create/assign) is resolved**: Web reproduced
+  working (both paths); the gaps were the acceptance criteria's
+  error-handling ones, now fixed:
+  - `create_currency` rejects duplicate names (trim +
+    `COLLATE NOCASE`) → `Error::Conflict` → 409 `in_use`; the message
+    names the **existing** currency's canonical form, never the
+    submitted casing (the first version echoed "EURO" and the api
+    test caught it). The ETL writes source currencies through SQL and
+    never hits the guard.
+  - `apiErrorMessage(err)` (`core/api.service.ts`) extracts the
+    envelope message on **both transports** — the REST body and the
+    Tauri `wrapError` reconstruction land in the same
+    `err.error.error.message` shape. The dialog's inline-form error
+    and the accounts save/close/reopen snackbars use it, falling back
+    to the generic i18n key.
+  - The e2e currency test pins the minimum-window probe (360×740) and
+    the duplicate-rejection flow; a closed `mat-select` renders its
+    panel lazily, so `page.locator('mat-option')` counts only the
+    open panel's options (null + N) — assert the count **while that
+    panel is the only one open**.
 
 ## Git
 

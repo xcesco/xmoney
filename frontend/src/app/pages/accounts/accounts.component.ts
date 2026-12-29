@@ -19,7 +19,7 @@ import { MatTooltip } from '@angular/material/tooltip';
 import { Router } from '@angular/router';
 import { finalize, forkJoin } from 'rxjs';
 
-import { ApiService } from '../../core/api.service';
+import { ApiService, apiErrorMessage } from '../../core/api.service';
 import { TranslationKey } from '../../core/i18n';
 import { AccountKind, OwnedAccount, OwnedCurrency } from '../../core/models';
 import { SettingsService } from '../../core/settings.service';
@@ -268,7 +268,12 @@ export class AccountsComponent {
             this.notify(this.settings.t(doneKey));
             this.load();
           },
-          error: () => this.notify(this.settings.t('accounts.actionFailed')),
+          // Issue #37: surface the backend's message when it carries
+          // one (actionable), the generic key otherwise.
+          error: (err: unknown) =>
+            this.notify(
+              apiErrorMessage(err) ?? this.settings.t('accounts.actionFailed'),
+            ),
         });
       });
   }
@@ -307,7 +312,11 @@ export class AccountsComponent {
             );
             this.load();
           },
-          error: () => this.notify(this.settings.t('accounts.actionFailed')),
+          // Issue #37: actionable error when the backend names one.
+          error: (err: unknown) =>
+            this.notify(
+              apiErrorMessage(err) ?? this.settings.t('accounts.actionFailed'),
+            ),
         });
       });
   }

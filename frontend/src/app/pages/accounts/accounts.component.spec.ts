@@ -367,6 +367,46 @@ describe('AccountsComponent', () => {
     const root = fixture.nativeElement as HTMLElement;
     expect(root.querySelector('[data-testid="accounts-error"]')).toBeTruthy();
   });
+
+  it('surfaces the backend message when the account save fails (issue #37)', async () => {
+    const fixture = TestBed.createComponent(AccountsComponent);
+    flushAll();
+    fixture.detectChanges();
+
+    (fixture.nativeElement as HTMLElement)
+      .querySelector<HTMLButtonElement>('[data-testid="accounts-new"]')!
+      .click();
+    fixture.detectChanges();
+    const name = document.querySelector<HTMLInputElement>('[data-testid="dialog-name"]')!;
+    name.value = 'Conto nuovo';
+    name.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    // The save click only *schedules* the POST (afterClosed →
+    // subscribe): the failure must reach the snackbar as the
+    // backend's actionable message, not the generic key.
+    (document.querySelector('[data-testid="dialog-save"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => {
+      http
+        .expectOne(
+          (request) => request.method === 'POST' && request.url === '/api/v1/owned/accounts',
+        )
+        .flush(
+          {
+            error: {
+              code: 'invalid_parameter',
+              message: 'invalid parameter: account name is empty',
+            },
+          },
+          { status: 400, statusText: 'Bad Request' },
+        );
+    });
+    fixture.detectChanges();
+    await vi.waitFor(() => {
+      const snackbar = document.querySelector('mat-snack-bar-container, .mdc-snackbar');
+      expect(snackbar?.textContent).toContain('account name is empty');
+    });
+  });
 });
 
 // --- Dialog ------------------------------------------------------------------
@@ -618,11 +658,23 @@ describe('AccountDialogComponent', () => {
     await vi.waitFor(() => {
       http
         .expectOne('/api/v1/owned/currencies')
-        .flush(null, { status: 400, statusText: 'Bad Request' });
+        .flush(
+          {
+            error: {
+              code: 'in_use',
+              message: 'in use: currency "Duplicata" already exists',
+            },
+          },
+          { status: 409, statusText: 'Conflict' },
+        );
     });
     fixture.detectChanges();
     await vi.waitFor(() => {
-      expect(root.querySelector('[data-testid="dialog-currency-error"]')).toBeTruthy();
+      const error = root.querySelector('[data-testid="dialog-currency-error"]');
+      expect(error).toBeTruthy();
+      // Issue #37: the error is the backend's actionable message, not
+      // the transport's generic one.
+      expect(error!.textContent).toContain('Duplicata');
     });
     // The form stays open for a retry.
     expect(root.querySelector('[data-testid="dialog-currency-form"]')).toBeTruthy();

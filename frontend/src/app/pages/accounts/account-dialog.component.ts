@@ -25,7 +25,7 @@ import { MatOption, MatSelect } from '@angular/material/select';
 import { MatTooltip } from '@angular/material/tooltip';
 
 import { accountKindIconId } from '../../core/entity-icon-mapping';
-import { ApiService } from '../../core/api.service';
+import { ApiService, apiErrorMessage } from '../../core/api.service';
 import {
   FinancialInstitution,
   FinancialInstitutionsService,
@@ -276,7 +276,13 @@ export class AccountDialogComponent {
         },
         error: (err: unknown) => {
           this.currencySaving.set(false);
-          this.currencyError.set(err instanceof Error ? err.message : String(err));
+          // Issue #37: the backend's message (e.g. the duplicate
+          // conflict names the existing currency) when it carries one;
+          // the transport's own message otherwise. The form stays open
+          // for correction.
+          this.currencyError.set(
+            apiErrorMessage(err) ?? (err instanceof Error ? err.message : String(err)),
+          );
         },
       });
   }

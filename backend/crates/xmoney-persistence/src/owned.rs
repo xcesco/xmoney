@@ -496,6 +496,31 @@ impl OwnedAccess for OwnedDatabase {
         if name.is_empty() {
             return Err(Error::InvalidParameter("currency name is empty".into()));
         }
+        // Issue #37: the manual vocabulary rejects duplicates
+        // (case-insensitive) so the picker never lists two «Euro». The
+        // ETL writes source currencies straight through SQL, so a
+        // source-side name collision cannot reach this guard.
+        let duplicate: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM currencies WHERE name = ?1 COLLATE NOCASE",
+                params![name],
+                |r| r.get(0),
+            )
+            .map_err(map_err)?;
+        if duplicate > 0 {
+            // Name the **existing** currency (the canonical form), not
+            // the submitted casing.
+            let existing: String = conn
+                .query_row(
+                    "SELECT name FROM currencies WHERE name = ?1 COLLATE NOCASE LIMIT 1",
+                    params![name],
+                    |r| r.get(0),
+                )
+                .map_err(map_err)?;
+            return Err(Error::Conflict(format!(
+                "currency \"{existing}\" already exists"
+            )));
+        }
         conn.execute(
             "INSERT INTO currencies (id, source_id, name, iso_code, symbol) \
              VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM currencies), NULL, \
@@ -5222,6 +5247,17 @@ mod tests {
                 symbol: None
             }),
             Err(Error::InvalidParameter(_))
+        ));
+
+        // Issue #37: a duplicate name (case-insensitive, trimmed) is
+        // rejected — the manual vocabulary never lists two «Euro».
+        assert!(matches!(
+            db.create_currency(&CurrencyInput {
+                name: " eURO ".into(),
+                iso_code: None,
+                symbol: None
+            }),
+            Err(Error::Conflict(_))
         ));
 
         // An account may reference the XMoney-created currency by its

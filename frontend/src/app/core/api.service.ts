@@ -6,6 +6,7 @@ import {
   Account,
   AccountInput,
   AnnualReport,
+  ApiErrorResponse,
   BackupInfo,
   Budget,
   BudgetInput,
@@ -87,6 +88,22 @@ export function isSourceMissing(err: unknown): boolean {
     err.status === 409 &&
     (err.error as { error?: { code?: string } } | null)?.error?.code === 'source_missing'
   );
+}
+
+/**
+ * The backend's human-readable message from a failed request
+ * (issue #37's «actionable errors»), or `null` when the failure
+ * carries none. Works on **both transports**: the REST envelope
+ * (`{error: {code, message}}`) and the Tauri host's `wrapError`
+ * reconstruction land in the same `err.error.error.message` shape.
+ * Pages fall back to their own generic key when this is `null`.
+ */
+export function apiErrorMessage(err: unknown): string | null {
+  if (err instanceof HttpErrorResponse) {
+    const message = (err.error as ApiErrorResponse | null)?.error?.message;
+    if (message) return message;
+  }
+  return null;
 }
 
 /**

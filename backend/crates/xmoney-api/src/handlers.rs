@@ -536,6 +536,7 @@ pub async fn owned_currencies(
     responses(
         (status = 201, description = "The created currency", body = OwnedCurrency),
         (status = 400, description = "Invalid input (empty name)", body = ErrorResponse),
+        (status = 409, description = "A currency with this name already exists (issue #37)", body = ErrorResponse),
         (status = 500, description = "Unexpected error", body = ErrorResponse),
     )
 )]

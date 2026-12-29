@@ -667,6 +667,114 @@ test.describe('Accounts (Task 006)', () => {
     await expect(row.first().getByTestId('account-close')).toBeVisible();
   });
 
+  test('assigns an existing currency or creates one inline while setting up an account (issue #37)', async ({
+    page,
+  }) => {
+    await page.goto('/accounts');
+    // Idempotent ETL: the currency vocabulary exists even on a fresh
+    // volume.
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+    await expect(page.getByTestId('account-row').first()).toBeVisible();
+
+    const ownedCurrencies = await (
+      await page.request.get('/api/v1/owned/currencies', authHeaders())
+    ).json();
+    expect(ownedCurrencies.length).toBeGreaterThan(0);
+
+    const stamp = Date.now();
+    const name = `E2E Valuta Conta ${stamp}`;
+    const currencyName = `Valuta E2E ${stamp}`;
+    const currencyIso = `T${stamp % 100000}`;
+
+    await page.getByTestId('accounts-new').click();
+    await expect(page.getByTestId('account-dialog-title')).toBeVisible();
+    await page.getByTestId('dialog-name').fill(name);
+
+    // Assign path: the picker lists every owned currency plus the
+    // «no currency» entry; choose the first one (name order).
+    const first = ownedCurrencies[0] as { iso_code: string | null; name: string };
+    const firstLabel = first.iso_code ?? first.name;
+    await page.getByTestId('dialog-currency').click();
+    const options = page.locator('mat-option');
+    await expect(options).toHaveCount(ownedCurrencies.length + 1);
+    await options.nth(1).click();
+    await expect(page.getByTestId('dialog-currency')).toContainText(firstLabel);
+
+    // Create path: the inline «+» form creates a currency and the
+    // picker switches to it without reopening the dialog.
+    await page.getByTestId('dialog-currency-new').click();
+    await expect(page.getByTestId('dialog-currency-form')).toBeVisible();
+    await page.getByTestId('dialog-currency-name').fill(currencyName);
+    await page.getByTestId('dialog-currency-iso').fill(currencyIso);
+    await page.getByTestId('dialog-currency-symbol').fill('¤');
+    await page.getByTestId('dialog-currency-save').click();
+    await expect(page.getByTestId('dialog-currency-form')).toBeHidden();
+    await expect(page.getByTestId('dialog-currency')).toContainText(currencyIso);
+
+    // A second creation with the same name is rejected with the
+    // backend's actionable message (issue #37: duplicates). The form
+    // keeps its contents for correction.
+    await page.getByTestId('dialog-currency-new').click();
+    await expect(page.getByTestId('dialog-currency-form')).toBeVisible();
+    await page.getByTestId('dialog-currency-name').fill(currencyName);
+    await page.getByTestId('dialog-currency-save').click();
+    await expect(page.getByTestId('dialog-currency-error')).toContainText(currencyName);
+    await page.getByTestId('dialog-currency-cancel').click();
+    // The picker still carries the first (successful) creation.
+    await expect(page.getByTestId('dialog-currency')).toContainText(currencyIso);
+
+    await page.getByTestId('dialog-save').click();
+    await expect(page.getByTestId('account-dialog-title')).toBeHidden();
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+
+    // The stored account carries the new currency (owned-id
+    // vocabulary: `currency_owned_id` is the read-back identity).
+    const currencies = await (
+      await page.request.get('/api/v1/owned/currencies', authHeaders())
+    ).json();
+    const created = (currencies as { id: number; name: string }[])
+      .filter((currency) => currency.name === currencyName)
+      .at(-1)!;
+    const accounts = await (
+      await page.request.get('/api/v1/owned/accounts', authHeaders())
+    ).json();
+    const stored = (
+      accounts as {
+        name: string;
+        currency_owned_id: number | null;
+        currency_iso: string | null;
+      }[]
+    )
+      .filter((account) => account.name === name)
+      .at(-1)!;
+    expect(stored.currency_iso).toBe(currencyIso);
+    expect(stored.currency_owned_id).toBe(created.id);
+
+    // Reopen the dialog for the account: the picker prefills with the
+    // stored currency, and the choice survives a reload.
+    const row = page.getByTestId('account-row').filter({ hasText: name }).last();
+    await row.getByTestId('account-edit').click();
+    await expect(page.getByTestId('account-dialog-title')).toBeVisible();
+    await expect(page.getByTestId('dialog-currency')).toContainText(currencyIso);
+    await page.getByTestId('dialog-cancel').click();
+    await expect(page.getByTestId('account-dialog-title')).toBeHidden();
+
+    await page.reload();
+    await expect(row).toBeVisible();
+    await expect(row).toContainText(name);
+
+    // Minimum window size (issue body): the picker and the «+»
+    // affordance stay visible and usable on a phone-width dialog.
+    await page.setViewportSize({ width: 360, height: 740 });
+    await row.getByTestId('account-edit').click();
+    await expect(page.getByTestId('dialog-currency')).toBeVisible();
+    await expect(page.getByTestId('dialog-currency-new')).toBeVisible();
+    await page.getByTestId('dialog-cancel').click();
+  });
+
   test('associates a pictogram and a colour with an account (Task 016 follow-up)', async ({
     page,
   }) => {
