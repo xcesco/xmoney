@@ -10,7 +10,10 @@
 # compiled here (same recipe as docker/backend/Dockerfile) and a
 # Temurin 17 JRE (x64) is downloaded and bundled as the resource
 # `jre/` — the installed app needs no host Java. Packaging **fails**
-# when either piece is missing.
+# when either piece is missing. A packaged-import regression step
+# (issue #11) then probes the bundled JRE + helper jar against the
+# fixtures on the runner itself, so a broken packaging path fails the
+# build instead of the user's machine.
 name: Windows EXE
 
 on:
@@ -67,6 +70,44 @@ jobs:
           New-Item -ItemType Directory -Force desktop/src-tauri/jre | Out-Null
           Copy-Item (Join-Path $inner.FullName "*") desktop/src-tauri/jre -Recurse -Force
           if (-not (Test-Path desktop/src-tauri/jre/bin/java.exe)) { throw "bundled java.exe missing — the importer would be dead weight" }
+
+      - name: Packaged-import regression (bundled JRE + helper jar, issue #11)
+        shell: pwsh
+        run: |
+          # The installed app resolves these same pieces (the runtime
+          # classpath mirrors scripts/build-helper.sh and the Dockerfile:
+          # helper jar + Jackcess 5 + the BC engine). The Rust test
+          # helper_uses_the_bundled_jar_and_jre_when_present pins the
+          # resolution logic; this step pins the packaged artefacts
+          # themselves on a real Windows runner — no system Java.
+          $cp = "tools/mny-helper/build/mny-helper.jar;tools/lib/jackcess-5.0.4.jar;tools/lib/jackcess-encrypt-5.0.2.jar;tools/lib/bcprov-jdk18on-1.78.jar"
+          $java = "desktop/src-tauri/jre/bin/java.exe"
+          if (-not (Test-Path $java)) { throw "bundled java.exe missing" }
+          # 1. Plain fixture: opens with an empty password line, 18 tables.
+          $out = & $java -cp $cp MnyHelper inspect tests/fixtures/money_test.mny
+          if ($LASTEXITCODE -ne 0) { throw "inspect (plain) exit $LASTEXITCODE`: $($out -join "`n")" }
+          $joined = $out -join "`n"
+          if ($joined -notmatch '"ok":true') { throw "inspect (plain) not ok: $joined" }
+          if ($joined -notmatch '"tableCount":18') { throw "inspect (plain) tableCount != 18: $joined" }
+          # 2. Password fixture, correct password on stdin (first line):
+          #    opens and reports passwordNeeded.
+          $out = "money-test" | & $java -cp $cp MnyHelper inspect tests/fixtures/money_test_pw.mny
+          if ($LASTEXITCODE -ne 0) { throw "inspect (pw) exit $LASTEXITCODE`: $($out -join "`n")" }
+          $joined = $out -join "`n"
+          if ($joined -notmatch '"passwordNeeded":true') { throw "inspect (pw) passwordNeeded lost: $joined" }
+          # 3. Wrong password: actionable failure — exit 3 + the
+          #    wrong_password code (the app maps it to the dialog error).
+          $out = "nope" | & $java -cp $cp MnyHelper inspect tests/fixtures/money_test_pw.mny
+          if ($LASTEXITCODE -ne 3) { throw "wrong password exit $LASTEXITCODE (expected 3): $($out -join "`n")" }
+          $joined = $out -join "`n"
+          if ($joined -notmatch '"code":"wrong_password"') { throw "wrong password code missing: $joined" }
+          # 4. Export with the correct password: the preview/commit
+          #    payload (schema.json + per-table JSONL) is produced.
+          $exp = Join-Path $env:RUNNER_TEMP "import-check"
+          New-Item -ItemType Directory -Force $exp | Out-Null
+          $out = "money-test" | & $java -cp $cp MnyHelper export tests/fixtures/money_test_pw.mny $exp
+          if ($LASTEXITCODE -ne 0) { throw "export exit $LASTEXITCODE`: $($out -join "`n")" }
+          if (-not (Test-Path (Join-Path $exp "schema.json"))) { throw "schema.json missing after export" }
 
       - uses: dtolnay/rust-toolchain@stable
 

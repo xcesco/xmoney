@@ -1468,3 +1468,17 @@ stay deferred).
   `windows.yml` is dispatch-only and uploads artefacts (EXE +
   SHA256SUMS) without publishing. No `latest`, no tag moves, no
   releases until authorized.
+- **`windows.yml` carries a packaged-import regression step**
+  (issue #11, right after the JRE-bundle step): it probes the bundled
+  `desktop/src-tauri/jre/bin/java.exe` + the compiled helper jar
+  against the fixtures — plain inspect (exit 0, `"ok":true`,
+  `"tableCount":18`), pw inspect (`money-test` on stdin →
+  `"passwordNeeded":true`), wrong password (exit **3** +
+  `"code":"wrong_password"`), export (`schema.json` in the outdir).
+  It runs before the rust toolchain step, so a broken packaging path
+  fails the build early. History: the failed run 52336988451 was the
+  platform-named test artefact (fixed by `1aa7919`, verified by
+  dispatch 52342076127); Windows build #4 = run 52526225111 on branch
+  `build/windows-cb79c79a` (that branch's windows.yml briefly carried
+  a push trigger — master's is dispatch-only); #11 stays open until
+  #36 re-verifies the installed-app scenario.
