@@ -1174,7 +1174,11 @@ machine/session specifics learned while building Tasks 001–003.
   **all nine** columns (the 0006 trap: it initially dropped the 0008
   watchlist/maturity/coupon columns). The schema-version probes bumped
   11 → 12 at the usual four sites (`owned.rs` tests, `api.rs`
-  `owned_info_endpoint`, `smoke.sh`, `tests/e2e/app.spec.ts`).
+  `owned_info_endpoint`, `smoke.sh`, `tests/e2e/app.spec.ts`) **plus a
+  fifth: the desktop `setup.rs` bootstrap test** — the backend's
+  `cargo test --workspace` never compiles Tauri, so that probe only
+  runs on the Windows runner (the miss failed run 52571799685; fixed
+  by the follow-up commit).
 - ETL policy: the upsert conflicts on `source_id` — a **NULL source_id
   never conflicts**, and the reconcile's range filter
   (`source_id >= lo AND source_id < hi`) skips NULLs, so user-created
