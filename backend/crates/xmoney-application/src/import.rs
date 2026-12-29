@@ -3,8 +3,8 @@
 //!
 //! One upload becomes one **job**: the bytes land in a private staging
 //! directory (`XMONEY_IMPORT_DIR`, default `/imports` — a named volume,
-//! never the read-only source mount), the Java helper inspects and
-//! exports them ([`xmoney_import::helper`]) and
+//! never the read-only source mount), the native Money reader inspects
+//! and exports them ([`xmoney_import::native`] — ADR-033) and
 //! [`xmoney_import::source_builder`] builds the per-job source SQLite.
 //! The preview (format, counts, balances-by-currency, skipped,
 //! warnings, conflicts) is computed **before** the user confirms; the
@@ -28,7 +28,7 @@
 //!
 //! The password travels with the preview call only (a multipart field —
 //! never argv, never the environment, never logged, never on disk): the
-//! helper verifies it during `inspect`/`export`, and the confirm step
+//! reader verifies it when the file opens, and the confirm step
 //! needs no password at all.
 
 use std::collections::{BTreeMap, HashMap};
@@ -43,7 +43,8 @@ use utoipa::ToSchema;
 use xmoney_core::owned::ImportLineage;
 use xmoney_core::EtlReport;
 use xmoney_core::{Error, Result};
-use xmoney_import::helper::{ExportFacts, HelperConfig, InspectFacts, MnyHelper};
+use xmoney_import::helper::HelperConfig;
+use xmoney_import::native;
 use xmoney_import::source_builder;
 use xmoney_import::{format, sha256_file};
 use xmoney_persistence::{OwnedDatabase, SqliteDatabase};
@@ -67,12 +68,17 @@ pub const CONFIRM_TIMEOUT_SECS: u64 = 600;
 const DEFAULT_UPLOAD_MB: usize = 64;
 
 /// Where the staging directories live, how big an upload may be and
-/// where the Java helper lives.
+/// where a confirmed import publishes its source. The `helper` field
+/// is vestigial since the native reader (ADR-033) — retirement drops
+/// it.
 #[derive(Clone, Debug)]
 pub struct ImportConfig {
     /// Per-job private staging root (created on demand).
     pub staging_dir: PathBuf,
-    /// The helper transport (java binary, jar, library directory).
+    /// The Java helper transport (java binary, jar, library
+    /// directory). **Vestigial since ADR-033**: the native reader
+    /// ([`xmoney_import::native`]) ignores it; retirement deletes the
+    /// field.
     pub helper: HelperConfig,
     /// Maximum accepted `.mny` size in bytes.
     pub max_upload_bytes: usize,
@@ -131,8 +137,8 @@ pub enum ImportJobStatus {
     Imported,
     /// Cancelled by the user (staging removed).
     Cancelled,
-    /// Failed (the reconciliation left the run out of tolerance, or a
-    /// helper error during confirm).
+    /// Failed (the reconciliation left the run out of tolerance, or an
+    /// error during confirm).
     Failed,
 }
 
@@ -149,7 +155,7 @@ impl std::fmt::Display for ImportJobStatus {
 }
 
 /// The header facts of the uploaded file (the pure-Rust probe plus the
-/// helper's `inspect` verdict).
+/// reader's `inspect` verdict).
 #[derive(Clone, Debug, Serialize, ToSchema)]
 pub struct ImportFormatInfo {
     /// The engine string from the header (e.g. `Standard Jet DB`).
@@ -170,7 +176,7 @@ pub struct ImportFormatInfo {
     pub product: Option<String>,
 }
 
-/// One table's row count from the helper's `inspect`.
+/// One table's row count from the reader's `inspect`.
 #[derive(Clone, Debug, Serialize, ToSchema)]
 pub struct ImportTableCount {
     /// Table name.
@@ -230,7 +236,7 @@ pub struct ImportPreview {
     /// Transaction totals grouped by currency.
     pub balances: Vec<ImportBalance>,
     /// Diagnostics that do not lose content (PK demotions, index/view
-    /// problems, helper warnings).
+    /// problems, reader warnings).
     pub warnings: Vec<String>,
     /// Content that did not make it into the per-job source (row-count
     /// mismatches, absent tables).
@@ -446,11 +452,16 @@ pub fn preview_upload(
         std::fs::write(&mny, &bytes)
             .map_err(|e| Error::Database(format!("cannot stage {}: {e}", mny.display())))?;
         let fingerprint = sha256_file(&mny)?;
-        // The pure-Rust probe first: a garbage upload never costs a JVM.
+        // The pure-Rust probe first: a garbage upload never reaches
+        // the reader.
         let header = format::probe(&mny)?;
-        let helper = MnyHelper::new(cfg.helper.clone());
-        let facts: InspectFacts = helper.inspect(&mny, password.as_deref())?;
-        let export: ExportFacts = helper.export(&mny, &export_dir, password.as_deref())?;
+        // The native reader (ADR-033): the password ladder runs at
+        // open, and `inspect`/`export` reproduce the Java helper's
+        // facts byte-for-byte (pinned by the parity gate in
+        // `xmoney-import`).
+        let db = native::open_mny(&mny, password.as_deref())?;
+        let facts = db.inspect()?;
+        let export = db.export(&export_dir)?;
         let built = source_builder::build(&export_dir, &source_path)?;
         let balances = currency_balances(&source_path)?;
         let conflict = owned

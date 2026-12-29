@@ -88,10 +88,10 @@ fn test_app_with_backup(owned: OwnedDatabase, dir: PathBuf, keep: usize) -> axum
 }
 
 /// Locates a repo-relative path by the same ancestor walk
-/// `fixture_path()` uses (the helper jar under `tools/` and the `.mny`
-/// fixtures under `tests/fixtures/`). When nothing matches, the
-/// manifest-relative guess is returned — the gated import tests check
-/// availability themselves.
+/// `fixture_path()` uses (the `.mny` fixtures under `tests/fixtures/`,
+/// the helper jar under `tools/` for the still-constructed
+/// `ImportConfig.helper`). When nothing matches, the manifest-relative
+/// guess is returned.
 fn repo_path(relative: &str) -> PathBuf {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let mut dir = Some(manifest.clone());
@@ -106,8 +106,9 @@ fn repo_path(relative: &str) -> PathBuf {
 }
 
 /// An import config with per-tag staging/generated paths (parallel-safe,
-/// like every other temp path here) and the repo's helper jar +
-/// libraries.
+/// like every other temp path here). The `helper` transport is still
+/// part of the struct — the native reader ignores it; retirement drops
+/// the field.
 fn test_import_config(tag: &str) -> ImportConfig {
     let stem = format!("xmoney-import-{tag}-{}", std::process::id());
     ImportConfig {
@@ -120,22 +121,6 @@ fn test_import_config(tag: &str) -> ImportConfig {
         max_upload_bytes: 64 * 1024 * 1024,
         generated_db_path: std::env::temp_dir().join(format!("{stem}-source.sqlite")),
     }
-}
-
-/// True when the Java helper can actually run: the jar built by
-/// `scripts/build-helper.sh` (gitignored) plus a `java` on the PATH.
-/// The plain `rust:1-bookworm` container has neither, so the gated
-/// import tests report the skip instead of failing; the JRE-augmented
-/// run executes them.
-fn helper_available() -> bool {
-    repo_path("tools/mny-helper/build/mny-helper.jar").exists()
-        && std::process::Command::new("java")
-            .arg("-version")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
 }
 
 /// POSTs the multipart form the frontend sends (`file` part + optional
@@ -2950,8 +2935,9 @@ async fn currency_setup_and_manual_entry_without_source() {
 
 // ---------------------------------------------------------------------------
 // Import service (issue #1): upload → preview → confirm/cancel, the
-// lineage history and the upload budget. The helper-gated tests run
-// only when the jar + a `java` are available (see `helper_available`).
+// lineage history and the upload budget. The service reads the `.mny`
+// natively (ADR-033): no jar, no `java` — every test here runs in a
+// plain container.
 // ---------------------------------------------------------------------------
 
 /// A fresh owned database per tag (the parallel-safe pattern of
@@ -3059,10 +3045,6 @@ async fn import_upload_budget_is_enforced() {
 
 #[tokio::test]
 async fn import_preview_confirm_and_lineage() {
-    if !helper_available() {
-        eprintln!("skipping: the Java helper (jar + java) is unavailable");
-        return;
-    }
     let cfg = test_import_config("import-flow");
     let app = import_app(fresh_owned("import-flow"), cfg.clone());
 
@@ -3167,10 +3149,6 @@ async fn import_preview_confirm_and_lineage() {
 
 #[tokio::test]
 async fn import_protected_file_passwords() {
-    if !helper_available() {
-        eprintln!("skipping: the Java helper (jar + java) is unavailable");
-        return;
-    }
     let cfg = test_import_config("protected");
     let app = import_app(fresh_owned("protected"), cfg.clone());
     let pw = repo_path("tests/fixtures/money_test_pw.mny");
@@ -3212,10 +3190,6 @@ async fn import_protected_file_passwords() {
 
 #[tokio::test]
 async fn import_cancel_removes_staging() {
-    if !helper_available() {
-        eprintln!("skipping: the Java helper (jar + java) is unavailable");
-        return;
-    }
     let cfg = test_import_config("cancel");
     let app = import_app(fresh_owned("cancel"), cfg.clone());
     let mny = repo_path("tests/fixtures/money_test.mny");
