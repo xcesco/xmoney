@@ -14,6 +14,7 @@ docs/database/papa-mny-analysis.md
 
 # --- Rust ---
 backend/target/
+tools/jetprobe/target/
 
 # --- Node / Angular ---
 frontend/node_modules/

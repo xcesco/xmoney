@@ -925,7 +925,10 @@ warning line.
 
 ## ADR-026 — Money import: packaged Jackcess helper + private JRE + Rust conversion; optional source (issue #1)
 
-- **Status**: accepted (2026-12-28, issue #1)
+- **Status**: accepted (2026-12-28, issue #1); the **reader**
+  decision (packaged Jackcess helper) is superseded by ADR-033
+  (issue #36 — native Rust reader); the conversion, optional-source
+  and currency-write decisions stand.
 - **Context**: issue #1 must import legacy Microsoft Money `.mny`
   files (Jet/MSISAM, optionally password-protected) starting from an
   empty ledger, on the Docker stack (linux/arm64) and later on
@@ -1416,3 +1419,91 @@ warning line.
   and the same component serves the desktop edition through the DI
   swap. Deferred: intraday granularity, benchmark overlays and
   dual-currency comparison charts (the issue's stretch goals).
+
+
+## ADR-033 — Native Money reader: jetdb for Jet3/Jet4/ACE, a custom MSISAM engine, one shared contract layer (issue #36)
+
+- **Status**: accepted (2026-12-29, issue #36, wave 1)
+- **Context**: issue #36 replaces the packaged Jackcess helper
+  (ADR-026's reader decision) with a native Rust implementation for
+  both editions: the Windows installer's 328 MiB NSIS setup carries a
+  bundled Temurin 17 JRE + the helper jar, and the Docker backend
+  image ships Java too. `tools/mny-helper/MnyHelper.java` (845 lines,
+  tracked in-repo — the reference revision is whatever HEAD is at
+  cutover) is the porting source of truth and stays the executable
+  parity reference. Stage-1 probes (2026-12-29, the `tools/jetprobe`
+  scratch crate against `rust:1-bookworm`):
+  - **jetdb 0.4.0** (crates.io, MIT OR Apache-2.0, dominion525/jetdb,
+    updated 2026-10-27) reads the synthetic Jet-4 fixtures perfectly:
+    catalog (36 entries, `is_system`/hidden flags), all 18 user tables
+    with typed values, `IndexDef` primary keys and foreign keys, and
+    rich `ColumnDef` metadata (types, scale/precision, fixed offset,
+    flags, text encoding). Its gate is an **exact** signature match on
+    bytes 4..20 (`Standard Jet DB\0` / `Standard ACE DB\0`) plus the
+    version byte.
+  - **`papa.mny`** (the real file, MSISAM, gitignored) is
+    *structurally* identical to the fixture in its header (same magic,
+    version byte 0x01, page size 4096) — only the engine string
+    differs. A string-patched copy **opens** in jetdb but its catalog
+    read fails (`first page is not a TableDefinition page`), with and
+    without the password: the MSISAM table-definition/page layout is
+    genuinely different, so a **custom MSISAM engine is unavoidable**
+    (ADR-026's ~2000-line estimate stands). ADR-026's "jetdb rejects
+    the signature" finding was about this file — the fixture family
+    was never probed against jetdb until now.
+  - **Library alternatives**: datacraft-jet (rejected by ADR-026's
+    probe — unknown product string); mdbsql 0.1.8 (an FFI wrapper over
+    libmdb-sys — C linkage, not pure Rust); mdbtools-pure-rs 0.1.0
+    (single release, LGPL-2.0-or-later, 19k lines, no Jet/MSISAM
+    claims). None covers the fixture family with jetdb's metadata
+    richness while staying pure Rust.
+  - **Contract map**: the helper's behaviours to port once into a
+    shared layer — the `jsonValue` vocabulary per Jackcess type
+    (BOOLEAN→"1"/"0"; BYTE/INT/LONG→long string; MONEY/NUMERIC→
+    plain decimal string; FLOAT/DOUBLE→integral-string-when-integral;
+    SHORT_DATE_TIME→`yyyy-MM-dd`; EXT_DATE_TIME→`yyyy-MM-dd HH:mm:ss`;
+    GUID→upper hex; BINARY/OLE→`{"$hex":…}`), the manual `jstr`
+    escaping (byte-for-byte golden match), `sanitize` (file names),
+    `schema.json`/JSONL/stdout shapes, the warnings policy (metadata
+    row count vs iterated count), the password rule (first stdin
+    line, never argv/env/logs/disk), and the `openVerified` error
+    ladder (wrong_password/corrupt_file/unsupported_format/
+    helper_failed). `format.rs` (header probe + demasked password) is
+    already ported and stays.
+  - **Known jetdb gaps** the adapter must fill: per-table
+    created/updated dates (located empirically in the fixture as Jet-4
+    date doubles — resolved at stage 2 by a parity run), `sqlType`
+    derivation from `ColumnType`, and the flags decoding
+    (autoNumber/appendOnly/hyperlink).
+- **Decision**:
+  - **Hybrid architecture in `xmoney-import`**: one shared contract
+    layer (everything above ported once) behind a unified
+    `MnyDatabase` trait; a `JetDbAdapter` over jetdb 0.4.0 for
+    Jet-3/Jet-4/ACE files; a custom `MsisamReader` for the MSISAM
+    family. `helper.rs`'s process invocation is replaced; the service
+    in `xmoney-application` stays transport-neutral (same shapes:
+    `InspectFacts`/`ExportFacts`, same error codes, same exit
+    semantics).
+  - **The golden export is the contract**:
+    `tests/fixtures/money_test_export/` stays the committed, ungated
+    parity artefact; the Java helper stays reproducible behind the
+    Docker JRE gate until cutover, then dev-only (parity reference +
+    `make` fixture generation — ADR-026 precedent). `papa.mny`
+    validates the MSISAM engine locally (gitignored, never in CI).
+  - **License/attribution**: jetdb is MIT OR Apache-2.0 — attribution
+    lands in `xmoney-import/Cargo.toml` (dependency comment) and this
+    ADR; no code is copied verbatim (the adapter consumes jetdb's
+    public API).
+- **Consequences**: the backend image loses the JRE + helper jars and
+  the Windows edition loses the bundled JRE/resources (stage 4);
+  `windows.yml`'s packaged-import regression step is rewritten as a
+  Rust probe against the fixtures. Size deltas (setup EXE, installed
+  footprint, backend image, before/after in MiB and %) are measured
+  in issue #12, which distinguishes its own changes from this port's.
+  If the created/updated-dates and flags gaps prove deep during the
+  stage-2 parity run, the fallback is the fully custom single engine
+  family (drop jetdb, keep the same trait + contract layer) — the
+  contract layer is shared either way, so the fallback costs only the
+  adapter. Supersedes ADR-026's *reader* decision; ADR-026's other
+  decisions (import lineage ADR-027, job lifecycle ADR-028, optional
+  source) are untouched.
