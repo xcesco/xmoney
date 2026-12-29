@@ -121,8 +121,16 @@ jobs:
             Add-Content $env:GITHUB_STEP_SUMMARY
           $installer = Start-Process -FilePath $setup -ArgumentList "/S" -Wait -PassThru
           if ($installer.ExitCode -ne 0) { throw "silent install exit $($installer.ExitCode)" }
-          $app = Join-Path $env:LOCALAPPDATA "Programs\XMoney\xmoney-desktop.exe"
-          if (-not (Test-Path $app)) { throw "installed app missing at $app" }
+          # tauri-bundler's currentUser mode installs to
+          # $LOCALAPPDATA\{productName} (installer.nsi:
+          # `StrCpy $INSTDIR "$LOCALAPPDATA\${PRODUCTNAME}"` — no
+          # Programs segment) and `File` keeps the Cargo bin basename.
+          $dir = Join-Path $env:LOCALAPPDATA "XMoney"
+          $app = Join-Path $dir "xmoney-desktop.exe"
+          if (-not (Test-Path $app)) {
+            $listing = if (Test-Path $dir) { (Get-ChildItem $dir -Name) -join ", " } else { "(directory missing)" }
+            throw "installed app missing at $app — $dir contains: $listing"
+          }
           $running = Start-Process -FilePath $app -PassThru
           Start-Sleep -Seconds 12
           $running.Refresh()
