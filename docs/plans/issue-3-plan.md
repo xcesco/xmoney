@@ -123,12 +123,20 @@ re-reads `retrieved_at` from the observations).
 
 Workspace member + desktop path-dep (the `xmoney-import` pattern):
 - `FakeProvider` (deterministic, network-free) for all tests.
-- `TwelveDataAdapter` (primary, pending approval — §5) over **reqwest
-  (rustls, no OpenSSL on Windows)**, behind a `twelvedata` feature so the
-  fake-only builds stay dependency-light.
-- Credentials from config only: web `XMONEY_MARKET_DATA_KEY` env;
-  desktop a `market-data.json` under the app-data dir (never in Git,
-  never returned in DTOs/logs).
+- `MilanFinanzaAdapter` (primary, pending approval — §5) over
+  **reqwest (rustls, no OpenSSL on Windows)**, behind a `milano-finanza`
+  feature so the fake-only builds stay dependency-light. It parses the
+  two `/Grafici/*` JSON shapes (intraday quote + daily history) and
+  resolves instruments through the **bundled listings registry**
+  (`market-listings.json`, `include_str!` — the 399-stock listino +
+  22 indices + the verified international stocks captured by the
+  probes; provenance copy under `docs/reference/`, the bank-icon
+  pattern). `FrankfurterAdapter` (keyless ECB daily FX) implements the
+  port's `fx()`.
+- **No credentials needed** for the primary pair (MF + Frankfurter are
+  keyless); the config mechanism stays for the Twelve Data alternative
+  (web `XMONEY_MARKET_DATA_KEY` env; desktop a `market-data.json`
+  under the app-data dir — never in Git, never in DTOs/logs).
 
 ### 3.4 Application/persistence
 
@@ -205,32 +213,76 @@ evidence is already collected — §5).
 
 ## 5. Provider evaluation (PoC evidence, 2026-12-29)
 
-Probed live from this machine (curl, unauthenticated demo keys where
-offered):
+### 5.1 First-round candidates (curl PoC, unauthenticated demo keys)
 
 | Provider | Euronext Milan | ISIN lookup | History | FX | Cost / limits | Verdict |
 | --- | --- | --- | --- | --- | --- | --- |
-| **Twelve Data** | ✅ `ENI.MI` / MIC `XMIL` in `symbol_search` | ✅ `symbol_search?symbol=<ISIN>` returns symbol+MIC+currency+type (verified live) | ✅ `time_series` (1d–5min, adjustable) | ✅ currency pairs | free tier **800 req/day, 8 req/min**; key required (free signup); delayed quotes on Italian market | **recommended** |
+| Twelve Data | ✅ `ENI.MI` / MIC `XMIL` in `symbol_search` | ✅ `symbol_search?symbol=<ISIN>` returns symbol+MIC+currency+type (verified live) | ✅ `time_series` (1d–5min, adjustable) | ✅ currency pairs | free tier **800 req/day, 8 req/min**; key required (free signup); delayed quotes on Italian market | documented alternative |
 | Stooq | ✅ (`eni.mi` CSV) | ❌ | ✅ daily CSV | ❌ | free, no key — but the CSV endpoint now sits behind a JS proof-of-work challenge (verified: HTML challenge page, not CSV) | fallback only |
 | Alpha Vantage | partial (`ENI.MIL` via `GLOBAL_QUOTE`) | ❌ (symbol search weak) | ✅ | ✅ | free **25 req/day** — too tight for a refresh loop | rejected |
 | EODHD | ✅ | ✅ | ✅ | ✅ | paid (~$20/mo) — not "free when compatible" | rejected (cost) |
 | Yahoo Finance (unofficial) | ✅ | ⚠️ | ✅ | ✅ | free but undocumented/unlicensed; rate-limited (429 seen live) | rejected (no verified entitlement) |
-| Frankfurter (ECB) | — | — | — | ✅ | free, keyless, daily ECB rates | candidate **FX complement** only |
+| Frankfurter (ECB) | — | — | — | ✅ | free, keyless, daily ECB rates | **FX complement** |
 
-**Proposal (→ ADR-031, pending approval): Twelve Data** as the primary
-provider — documented REST API, verified ISIN→symbol/MIC lookup covering
-Euronext Milan, historical series, FX pairs, 800 req/day free tier
-(≈ one full manual refresh of a 60-security portfolio every ~2 h at
-8 req/min), 15-min delayed Italian quotes (labelled, never claimed
-real-time). **Frankfurter** stays available as the keyless FX fallback
-for the pre-euro gap and offline honesty. Stooq documented as the
-no-key fallback (challenged endpoint).
+### 5.2 Milano Finanza (user-requested evaluation, Playwright + curl probes)
+
+`www.milanofinanza.it` (Class Editori) is behind a Cloudflare
+challenge for its HTML pages — but the **chart JSON endpoints bypass it
+for plain HTTP clients** (verified with curl, no cookies, no key):
+
+| Capability | Endpoint (verified live 2026-12-29) | Evidence |
+| --- | --- | --- |
+| Current quote + previous close + session series | `GET /Grafici/GraficoIntraday?stockCodeRT={rt}&codiceStrumento={cs}` → `[[name],[prev_close],[epoch_ms,price],…]` | A2A (prev 2.195 = previous session close, 250 session points), Enel, A.B.P. Nocivelli; indices FTSE MIB / Dow Jones / NASDAQ / S&P 500; US stocks Apple/Microsoft/Tesla |
+| Daily historical series | `GET /Grafici/GraficoStorico?…&datadal={dd\|mm\|yyyy\|empty}` → `[[name],[epoch_ms,open,high,low,close,volume],…]` | **1300 daily bars ≈ 5 years** for A2A *and* Apple; `datadal` empty = full series, `dd/mm/yyyy` = subset (other formats → `"error"`); dot-decimal numbers, plain integer volumes |
+| ISIN/name search | `/mercati/ricerca?keyword={nome\|isin}&sezid=1` — **HTML, browser-only** (challenge) | ISIN `IT0003128367` → `ENEL \| MTA \| IT0003128367 → /quotazioni/dettaglio/enel-2ae008b`; name search works ("Apple", "Dow Jones"), **ticker search does not** ("AAPL"/"TSLA"/"NESN" → no results) |
+| Borsa Italiana universe | `/quotazioni/ricerca/listino-completo-2ae?…&pag={0..19}` — HTML, browser-only | **399 stocks / 20 pages** scraped 2026-12-29: Nome \| Codice ISIN \| Ultimo prezzo \| Var. % \| Ora ultimo prezzo \| … \| MF Risk; per-stock quote timestamps (e.g. `28/12/26 17.35.20`) |
+| Indices | `/mercati/indici` — HTML, browser-only | FTSE MIB, NASDAQ Composite, Dow Jones IA, S&P 500, DAX, CAC 40, AEX, BEL 20, IBEX 35, SMI, Nikkei, Hang Seng, NASDAQ 100, BTP–Bund spread, DJES sector indices (**MIBTEL/MIB30 absent** — old Money names need a manual mapping) |
+| FX | — | **none** (Dollaro/USD/cambio searches → no results) → Frankfurter (ECB, keyless) covers it |
+
+Instrument identity: the detail slug suffix is
+`codiceStrumento(3) + stockCodeRT(4)` (e.g. `a2a-2ae00c0` →
+`2ae`/`00c0`); the split was verified against the chart endpoints for
+stocks *and* indices. The `/Grafici/*WS` variants also answer but their
+`datadal` format stayed unresolved — the non-WS endpoints are the
+contract.
+
+Coverage verdict against the real database: the owned DB's securities
+are **indices** (SEC sct=6: MIBTEL/MIB30 positions, DJIA/NASDAQ
+watchlist) plus user-added instruments — MF covers FTSE MIB, Dow Jones,
+NASDAQ Composite directly; MIBTEL/MIB30 need a manual listing
+(`security_listings.manual`). US/CH large caps (Apple, Microsoft,
+Tesla, Nestlé, Dow Inc, Nasdaq Inc) are present with full 5-year
+histories. Quote currency is **not** in the JSON → it comes from the
+listing configuration (`security_listings.currency_iso`, defaulting to
+the security's `currency_iso`).
+
+MF weaknesses (accepted): no server-side search (challenged HTML) → a
+**bundled listings registry** (399 stocks + 22 indices + the verified
+international stocks, generated by the probe runs and committed like
+the bank-icon registry) provides ISIN/name resolution offline; no
+official API/versioning (internal endpoints — mitigated by the
+provider port + FakeProvider tests); no documented rate limit (the TTL
+cache + backoff below apply anyway); terms of use = the public site
+(free tier explicitly covers "l'andamento dettagliato di tutti i titoli
+della Borsa italiana e di quelle internazionali").
+
+### 5.3 Proposal (→ ADR-031, pending approval): **Milano Finanza**
+
+**Milano Finanza** as the primary provider — free, keyless, native
+Borsa Italiana universe (399 stocks with ISINs), 5-year daily
+histories, near-real-time intraday quotes with previous close, US/CH
+large caps and the world index set the portfolio actually uses.
+Resolution via the **bundled listings registry** + manual mappings;
+**Frankfurter** (ECB, keyless) for FX. **Twelve Data** stays documented
+as the alternative (official API, global coverage, ISIN search, FX —
+but a key, an 800 req/day free tier and shallower free history) should
+MF's endpoints ever break.
 
 Rate-limit strategy: TTL cache (default 15 min, configurable
-`XMONEY_QUOTE_TTL_MINUTES`), per-listing dedupe, 429 → exponential
-backoff (2 s/4 s/8 s, max 2 retries) → stale passthrough; 60-second
-auto-refresh only while the dashboard is visible and the provider tier
-allows it (8 req/min ⇒ ≥ 7.5 s between quotes worst case).
+`XMONEY_QUOTE_TTL_MINUTES`), per-listing dedupe, provider error →
+exponential backoff (2 s/4 s/8 s, max 2 retries) → stale passthrough;
+60-second auto-refresh only while the dashboard is visible and the
+provider tier allows it.
 
 ## 6. Synthetic coverage examples (T01 acceptance)
 
@@ -255,10 +307,13 @@ merge conflict by construction).
 
 **Risks**:
 
-1. *Twelve Data free-tier limits* (800/day, 8/min) — mitigated by the
-   TTL cache + dedupe; the app is fully usable offline (quotes cached).
-2. *Delayed quotes* (15 min on MTA) — every quote carries
-   `observed_at` + delay label; the UI never says "real-time".
+1. *MF internal endpoints / no rate limit docs* — the provider port +
+   FakeProvider pin the contract; the TTL cache + dedupe + backoff keep
+   the app fully usable offline (quotes cached). Twelve Data stays the
+   documented swap-in alternative.
+2. *Unknown quote delay* (MF publishes none; Italian stocks look
+   near-real-time, US names likely delayed) — every quote carries
+   `observed_at`; the UI shows the timestamp, never claims "real-time".
 3. *`SOQ` vs ledger disagreement* (the real export's 4 zero-quantity
    rows) — the ledger wins; `positions` rows without ledger history are
    flagged (fallback allocation), never silently dropped.
@@ -276,9 +331,9 @@ merge conflict by construction).
 
 **MVP scope** (gate #4–#8): derived holdings with FIFO lots, cost
 basis, unrealised/realised gains, cost-weighted portfolio %, provider
-port + Twelve Data adapter, persistence/refresh/REST/IPC, the dashboard
-page. **Full gate** (#9, #10): historical valuation + charts,
-verification, docs.
+port + Milano Finanza adapter (bundled listings registry + Frankfurter
+FX), persistence/refresh/REST/IPC, the dashboard page. **Full gate**
+(#9, #10): historical valuation + charts, verification, docs.
 
 **Out of scope** (epic): TWR/MWR, XIRR, dividend forecasting,
 allocation analytics, benchmarks, price alerts, separate watchlists.
