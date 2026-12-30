@@ -234,3 +234,110 @@ body {
     display: none;
   }
 }
+
+// --- Statement breakdown (issue #25, T08) -------------------------------------
+// The reports component's style budget is frozen (7.93 kB compiled against
+// the 8 kB error line — ADR-041's note): the breakdown's page rules live
+// here, in the global stylesheet.
+.statement-breakdown {
+  display: flex;
+  flex-direction: column;
+  gap: var(--xmoney-space-3);
+  margin-top: var(--xmoney-space-4);
+
+  &__title {
+    margin: 0;
+    font-size: var(--xmoney-text-lg-size);
+    line-height: var(--xmoney-text-lg-line);
+    font-weight: var(--xmoney-weight-semibold);
+  }
+}
+
+// Two side-by-side months; narrow screens stack them (the acceptance's
+// clause). The 720px line mirrors the $breakpoints.md territory.
+.statement-pies {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--xmoney-space-4);
+
+  @media (max-width: 719.98px) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.statement-pie-fig {
+  margin: 0;
+  padding: var(--xmoney-space-3);
+  border: 1px solid var(--xmoney-border);
+  border-radius: var(--xmoney-radius-md);
+
+  figcaption {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    margin-bottom: var(--xmoney-space-2);
+    font-size: var(--xmoney-text-md-size);
+    font-weight: var(--xmoney-weight-medium);
+  }
+
+  &__window {
+    color: var(--xmoney-text-muted);
+    font-weight: var(--xmoney-weight-regular);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.statement-refunds {
+  h5 {
+    margin: 0 0 var(--xmoney-space-1);
+    font-size: var(--xmoney-text-md-size);
+    font-weight: var(--xmoney-weight-medium);
+  }
+
+  ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+
+  li {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--xmoney-space-3);
+    font-size: var(--xmoney-text-sm-size);
+  }
+}
+
+.statement-observations {
+  h5 {
+    margin: 0 0 var(--xmoney-space-1);
+    font-size: var(--xmoney-text-md-size);
+    font-weight: var(--xmoney-weight-medium);
+  }
+
+  ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+
+  li {
+    font-size: var(--xmoney-text-sm-size);
+  }
+}
+
+// The category observations are buttons (they open the detail
+// dialog): keep the sentence's typography, mark the affordance.
+.observation-link {
+  padding: 0;
+  min-width: 0;
+  text-align: left;
+  font-size: inherit;
+  text-decoration: underline dotted;
+}

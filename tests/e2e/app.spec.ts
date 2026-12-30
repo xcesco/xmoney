@@ -2105,6 +2105,90 @@ test.describe('Reports (Task 009, issue #18)', () => {
     await expect(page.getByTestId('filter-from')).toHaveValue(`${periodBefore}-01`);
   });
 
+  // -- The spending breakdown (issue #25) -------------------------------------
+
+  test('compares monthly spending with stable pies, observations and a detail dialog', async ({
+    page,
+  }) => {
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/reports?report=monthly');
+    await expect(page.getByTestId('view-title')).toContainText('Rendiconto mensile');
+    await expect
+      .poll(() => page.getByTestId('statement-month').count())
+      .toBeGreaterThan(1);
+
+    // The archive's OLDEST month: no previous fold — the pie grid
+    // shows a single figure and the observations carry the honest
+    // no-history note (shape-based: the volume accumulates).
+    await page.getByTestId('statement-month').last().click();
+    await expect(page.getByTestId('statement-breakdown')).toBeVisible();
+    await expect(page.getByTestId('pie-fig-curr')).toBeVisible();
+    await expect(page.getByTestId('pie-fig-prev')).toHaveCount(0);
+    await expect(page.getByTestId('statement-observations')).toContainText(
+      /Storia non disponibile|No history/i,
+    );
+
+    // The second month: BOTH pies (the previous fold joins the
+    // forkJoin) and the selected pie renders its slices — or the
+    // honest empty state (never a broken chart).
+    await page.getByTestId('statement-next').click();
+    await expect(page.getByTestId('pie-fig-prev')).toBeVisible();
+    await expect(page.getByTestId('pie-fig-curr')).toBeVisible();
+    await expect
+      .poll(() =>
+        page
+          .getByTestId('pie-fig-curr')
+          .locator('[data-testid="pie-svg"], [data-testid="chart-empty"]')
+          .count(),
+      )
+      .toBe(1);
+
+    // The accessible twin: the comparison table renders rows.
+    const table = page.getByTestId('category-comparison');
+    await expect(table).toBeVisible();
+    await expect
+      .poll(() => table.getByTestId('category-comparison-row').count())
+      .toBeGreaterThan(0);
+
+    // A comparison row opens the detail dialog for the exact month
+    // and category; closing restores the report.
+    await table.getByTestId('category-comparison-row').first().click();
+    const dialogTitle = page.getByTestId('statement-detail-title');
+    await expect(dialogTitle).toBeVisible();
+    await expect(page.getByTestId('sd-window')).toContainText(/\d{4}-\d{2}-\d{2}/);
+    await expect
+      .poll(() =>
+        page.locator('[data-testid="sd-table"], [data-testid="sd-empty"]').count(),
+      )
+      .toBe(1);
+    await page.getByTestId('statement-detail-close').click();
+    await expect
+      .poll(async () => (await dialogTitle.count()))
+      .toBe(0);
+    await expect(page.getByTestId('statement-breakdown')).toBeVisible();
+
+    // Narrow viewport: the two pies STACK (the acceptance's clause —
+    // the grid collapses below 720 px).
+    await page.setViewportSize({ width: 360, height: 740 });
+    const prevBox = await page.getByTestId('pie-fig-prev').boundingBox();
+    const currBox = await page.getByTestId('pie-fig-curr').boundingBox();
+    expect(prevBox).not.toBeNull();
+    expect(currBox).not.toBeNull();
+    expect(currBox!.y).toBeGreaterThan(prevBox!.y + prevBox!.height / 2);
+
+    // Navigation re-runs the breakdown pair: back on the oldest
+    // month the previous pie disappears again (the scope is the
+    // statement's own — no account filter is set here).
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.getByTestId('statement-prev').click();
+    await expect
+      .poll(async () => (await page.getByTestId('pie-fig-prev').count()))
+      .toBe(0);
+    await expect(page.getByTestId('pie-fig-curr')).toBeVisible();
+  });
+
   test('the dashboard financial card summarises the latest year and links to the reports', async ({
     page,
   }) => {

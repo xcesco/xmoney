@@ -1,0 +1,231 @@
+// The generic pie chart (issue #25). Every colour is a token: the
+// slice hues come from `--xmoney-chart-1..4` (validated per theme),
+// «Altre» from `--xmoney-chart-baseline`, the text from the text
+// inks. Component-scoped copy of the bar chart's sheet — the repo's
+// deliberate pattern (the investments/portfolio precedent).
+
+.xm-pie {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--xmoney-space-2, 0.5rem);
+
+  &__empty {
+    margin: 0;
+    color: var(--xmoney-text-muted);
+    font-size: 0.8125rem;
+  }
+
+  &__plot {
+    position: relative;
+  }
+
+  &__svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    max-width: 240px;
+    margin-inline: auto;
+  }
+
+  &__slice {
+    // The 2 px surface gap between adjacent slices (dataviz spacer).
+    stroke: var(--xmoney-surface);
+    stroke-width: 2;
+    cursor: pointer;
+
+    &--chart-1 {
+      fill: var(--xmoney-chart-1);
+    }
+
+    &--chart-2 {
+      fill: var(--xmoney-chart-2);
+    }
+
+    &--chart-3 {
+      fill: var(--xmoney-chart-3);
+    }
+
+    &--chart-4 {
+      fill: var(--xmoney-chart-4);
+    }
+
+    &--other {
+      fill: var(--xmoney-chart-baseline);
+    }
+
+    &--active {
+      filter: saturate(1.25) brightness(1.06);
+    }
+  }
+
+  &__chip {
+    flex: none;
+    width: 10px;
+    height: 10px;
+    border-radius: 3px;
+
+    &--chart-1 {
+      background: var(--xmoney-chart-1);
+    }
+
+    &--chart-2 {
+      background: var(--xmoney-chart-2);
+    }
+
+    &--chart-3 {
+      background: var(--xmoney-chart-3);
+    }
+
+    &--chart-4 {
+      background: var(--xmoney-chart-4);
+    }
+
+    &--other {
+      background: var(--xmoney-chart-baseline);
+    }
+  }
+
+  &__legend {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 0.125rem;
+  }
+
+  &__legend-row {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+  }
+
+  &__legend-item {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.25rem 0.5rem;
+    border: 1px solid transparent;
+    border-radius: var(--xmoney-radius-sm, 6px);
+    background: none;
+    font: inherit;
+    font-size: 0.8125rem;
+    text-align: left;
+    cursor: pointer;
+    color: var(--xmoney-text);
+
+    &:hover {
+      border-color: var(--xmoney-border);
+      background: var(--xmoney-surface);
+    }
+
+    &:focus-visible {
+      outline: var(--xmoney-focus-ring);
+      outline-offset: 2px;
+    }
+  }
+
+  &__legend-label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__legend-value,
+  &__legend-share {
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  &__legend-share {
+    color: var(--xmoney-text-muted);
+  }
+
+  &__toggle {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.25rem;
+    border: 1px solid var(--xmoney-border);
+    border-radius: var(--xmoney-radius-full, 999px);
+    background: var(--xmoney-surface);
+    color: var(--xmoney-text-muted);
+    cursor: pointer;
+
+    .material-symbols-outlined {
+      font-size: 16px;
+    }
+
+    &:hover {
+      border-color: var(--xmoney-border-strong);
+      color: var(--xmoney-text);
+    }
+
+    &:focus-visible {
+      outline: var(--xmoney-focus-ring);
+      outline-offset: 2px;
+    }
+  }
+
+  &__members {
+    margin: 0;
+    padding: 0 0.5rem 0 1.75rem;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 0.125rem;
+    font-size: 0.8125rem;
+
+    li {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+  }
+
+  &__member-label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--xmoney-text-muted);
+  }
+
+  &__member-value {
+    font-variant-numeric: tabular-nums;
+    color: var(--xmoney-text-muted);
+  }
+
+  &__tooltip {
+    position: absolute;
+    top: 0.25rem;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.375rem 0.625rem;
+    border: 1px solid var(--xmoney-border);
+    border-radius: var(--xmoney-radius-md, 10px);
+    background: var(--xmoney-surface);
+    box-shadow: 0 4px 12px rgb(0 0 0 / 12%);
+    pointer-events: none;
+    z-index: 2;
+    font-size: 0.8125rem;
+    white-space: nowrap;
+  }
+
+  &__tooltip-label {
+    font-weight: 600;
+    color: var(--xmoney-text);
+  }
+
+  &__tooltip-value {
+    color: var(--xmoney-text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+}

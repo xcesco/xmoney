@@ -1,4 +1,8 @@
-import { HttpClientTestingModule, HttpTestingController } from '@angular/common/http/testing';
+import {
+  HttpClientTestingModule,
+  HttpTestingController,
+  TestRequest,
+} from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { provideZonelessChangeDetection, WritableSignal } from '@angular/core';
 import { ActivatedRoute, provideRouter } from '@angular/router';
@@ -288,6 +292,52 @@ const BALANCES_EMPTY: ReportBalances = {
   complete: true,
   rows: [],
 };
+
+// -- The breakdown's windowed folds (issue #25) --------------------------------
+
+/** Builds the ReportActivity shape from category rows (the fold's
+ * `from`/`to` are irrelevant — the component derives the windows and
+ * `buildBreakdown` reads only rows + expenses). */
+function bdFold(rows: ReportActivityRow[]): ReportActivity {
+  return {
+    group_by: 'category',
+    from: null,
+    to: null,
+    base_currency_id: null,
+    rows,
+    income: rows.reduce((sum, row) => sum + row.income, 0),
+    expenses: rows.reduce((sum, row) => sum + row.expenses, 0),
+    net: rows.reduce((sum, row) => sum + row.net, 0),
+    operations: rows.reduce((sum, row) => sum + row.operations, 0),
+    undated_operations: 0,
+    transfer_operations: 0,
+    complete: true,
+    currency_subtotals: [],
+  };
+}
+
+/** The selected month's fold: four spending categories — two big
+ * ones (kept as slices) and two small ones (15,00 each, within the
+ * 10% «Altre» budget of 380,00 = 38,00 → 30,00 fits) — plus a
+ * refund bucket (Stipendio: no expense leg, positive net). The
+ * top-level expenses reconcile exactly (|−380| = 250+100+15+15). */
+const BD_CURR: ReportActivity = bdFold([
+  activityRow({ category_id: 12, category_name: 'Alimentari', expenses: -250, net: -250, operations: 3 }),
+  activityRow({ category_id: 13, category_name: 'Affitti', expenses: -100, net: -100, operations: 1 }),
+  activityRow({ category_id: 14, category_name: 'Trasporti', expenses: -15, net: -15, operations: 1 }),
+  activityRow({ category_id: 15, category_name: 'Tempo libero', expenses: -15, net: -15, operations: 1 }),
+  activityRow({ category_id: 7, category_name: 'Stipendio', income: 2000, net: 2000, operations: 1 }),
+]);
+
+/** The previous month's fold: only the two big categories (a lone
+ * «Altre» member would promote back — the module's guard). */
+const BD_PREV: ReportActivity = bdFold([
+  activityRow({ category_id: 12, category_name: 'Alimentari', expenses: -200, net: -200, operations: 2 }),
+  activityRow({ category_id: 13, category_name: 'Affitti', expenses: -150, net: -150, operations: 1 }),
+]);
+
+/** The empty month's fold (the acceptance's "empty month"). */
+const BD_EMPTY: ReportActivity = bdFold([]);
 
 // -- Net worth (issue #20) ----------------------------------------------------
 
@@ -664,6 +714,8 @@ interface RenderOptions extends BaseOverrides {
   nwhHistory?: ReportNetWorthHistory;
   acctBalances?: ReportAccountBalances;
   acctHistory?: ReportAccountHistory;
+  breakdownPrev?: ReportActivity;
+  breakdownCurr?: ReportActivity;
 }
 
 describe('ReportsComponent', () => {
@@ -708,6 +760,34 @@ describe('ReportsComponent', () => {
     payeesReq.flush(overrides.payees ?? PAYEES);
   }
 
+  /** Flushes the pending breakdown pair (issue #25): the windowed
+   * category folds `refreshBreakdown` fires after every statement
+   * re-run (the fold callback AND every month navigation). The pair
+   * is sorted by window start — the earlier month is the previous
+   * one; a SINGLE request means the archive's oldest month is
+   * selected (the `of(null)` placeholder keeps the forkJoin's
+   * shape). Returns the flushed requests so a test can assert the
+   * shared scope (the acceptance's "preserve all filters"). */
+  function drainBreakdown(
+    folds: { breakdownPrev?: ReportActivity; breakdownCurr?: ReportActivity } = {},
+  ): TestRequest[] {
+    const pair = http.match(
+      (r) => r.url === ACTIVITY_URL && r.params.get('group_by') === 'category',
+    );
+    pair.sort((a, b) =>
+      (a.request.params.get('from') ?? '').localeCompare(
+        b.request.params.get('from') ?? '',
+      ),
+    );
+    pair.forEach((request, index) => {
+      const isPrev = pair.length > 1 && index === 0;
+      request.flush(
+        isPrev ? (folds.breakdownPrev ?? BD_PREV) : (folds.breakdownCurr ?? BD_CURR),
+      );
+    });
+    return pair;
+  }
+
   /**
    * Renders the page for a catalog entry (the deep link is the cheapest
    * way to drive the selection — clicking the menu item needs the same
@@ -726,6 +806,10 @@ describe('ReportsComponent', () => {
       // The statement's single open-range request — the archive's
       // source (issue #24, "T02 actuals").
       http.expectOne((r) => r.url === ACTIVITY_URL).flush(options.activity ?? ACTIVITY);
+      // The breakdown's windowed folds follow SYNCHRONOUSLY (the
+      // ADR-017 imperative refresh fires inside the flush callback):
+      // drain the pair (issue #25).
+      drainBreakdown(options);
     } else if (entry.view === 'position') {
       http.expectOne((r) => r.url === BALANCES_URL).flush(options.balances ?? BALANCES);
     } else if (entry.view === 'networth') {
@@ -1365,6 +1449,7 @@ describe('ReportsComponent', () => {
     const fixture2 = TestBed.createComponent(ReportsComponent);
     flushBase();
     http.expectOne((r) => r.url === ACTIVITY_URL).flush(ACTIVITY);
+    drainBreakdown();
     fixture2.detectChanges();
     const root2 = fixture2.nativeElement as HTMLElement;
     const favoriteItem = root2.querySelector('[data-group="favorites"] [data-entry]') as HTMLElement;
@@ -1379,6 +1464,7 @@ describe('ReportsComponent', () => {
     expect(reopened.request.params.get('group_by')).toBe('month');
     expect(reopened.request.params.has('from')).toBe(false);
     reopened.flush(ACTIVITY);
+    drainBreakdown();
     fixture2.detectChanges();
     const active = root2.querySelector('[data-group="favorites"] [data-entry]');
     expect(active?.classList.contains('catalog__item--active')).toBe(true);
@@ -1424,6 +1510,7 @@ describe('ReportsComponent', () => {
     internal.select(internal.favorites()[0].id);
     fixture.detectChanges();
     http.expectOne((r) => r.url === ACTIVITY_URL).flush(ACTIVITY);
+    drainBreakdown();
     fixture.detectChanges();
 
     const removeButton = root.querySelector(
@@ -1474,6 +1561,7 @@ describe('ReportsComponent', () => {
     const request = http.expectOne((r) => r.url === ACTIVITY_URL);
     expect(request.request.params.has('account')).toBe(false);
     request.flush(ACTIVITY);
+    drainBreakdown();
     fixture.detectChanges();
 
     expect(root.querySelector('[data-testid="filters-gone"]')).toBeTruthy();
@@ -1485,6 +1573,7 @@ describe('ReportsComponent', () => {
     fixture.detectChanges();
     const cleared = http.expectOne((r) => r.url === ACTIVITY_URL);
     cleared.flush(ACTIVITY);
+    drainBreakdown();
     fixture.detectChanges();
     expect(root.querySelector('[data-testid="filters-gone"]')).toBeNull();
   });
@@ -1496,11 +1585,13 @@ describe('ReportsComponent', () => {
     const accountReq = http.expectOne((r) => r.url === ACTIVITY_URL);
     expect(accountReq.request.params.get('account')).toBe('1');
     accountReq.flush(ACTIVITY);
+    drainBreakdown();
     internal.setBaseCurrency(43);
     fixture.detectChanges();
     const baseReq = http.expectOne((r) => r.url === ACTIVITY_URL);
     expect(baseReq.request.params.get('base_currency')).toBe('43');
     baseReq.flush(ACTIVITY);
+    drainBreakdown();
     fixture.detectChanges();
 
     const chips = root.querySelectorAll('[data-testid="filter-chips"] [data-chip]');
@@ -1517,6 +1608,7 @@ describe('ReportsComponent', () => {
     const after = http.expectOne((r) => r.url === ACTIVITY_URL);
     expect(after.request.params.has('account')).toBe(false);
     after.flush(ACTIVITY);
+    drainBreakdown();
     fixture.detectChanges();
     expect(root.querySelector('[data-chip="account"]')).toBeNull();
   });
@@ -1643,22 +1735,40 @@ describe('ReportsComponent', () => {
     scoped.flush(statementActivity());
     fixture.detectChanges();
 
+    // The breakdown pair follows the scope: EVERY windowed fold
+    // carries the account and the category grouping (issue #25's
+    // "preserve all filters, including the correct comparison
+    // month").
+    const pair = drainBreakdown();
+    expect(pair.length).toBe(2);
+    for (const request of pair) {
+      expect(request.request.params.get('account')).toBe('1');
+      expect(request.request.params.get('group_by')).toBe('category');
+      expect(request.request.params.has('from')).toBe(true);
+    }
+
     // The shared chip carries the scope.
     const chip = () => root.querySelector('[data-testid="filter-chips"] [data-chip="account"]');
     expect(chip()?.textContent).toContain('Conto test');
     const selected = () => root.querySelector('.statement-row--selected') as HTMLElement;
     expect(selected().getAttribute('data-period')).toBe(current);
 
-    // Previous month: pure navigation — no request, and the scope
-    // survives by construction (the acceptance's clause).
+    // Previous month: the archive is NOT re-requested (the selection
+    // is client-side), but the breakdown pair follows — and the
+    // scope survives by construction (the acceptance's clause).
     (root.querySelector('[data-testid="statement-prev"]') as HTMLElement).click();
     fixture.detectChanges();
+    const navPair = drainBreakdown();
+    for (const request of navPair) {
+      expect(request.request.params.get('account')).toBe('1');
+    }
     expect(selected().getAttribute('data-period')).toBe(shiftPeriod(current, -1));
     expect(chip()?.textContent).toContain('Conto test');
 
     // Next month: back to the current month.
     (root.querySelector('[data-testid="statement-next"]') as HTMLElement).click();
     fixture.detectChanges();
+    drainBreakdown();
     expect(selected().getAttribute('data-period')).toBe(current);
   });
 
@@ -1674,6 +1784,7 @@ describe('ReportsComponent', () => {
     ) as HTMLElement;
     afterGap.click();
     fixture.detectChanges();
+    drainBreakdown();
     const metrics = root.querySelectorAll('[data-testid="comparison-row"]');
     expect(metrics.length).toBe(3);
     for (const metric of metrics) {
@@ -1690,7 +1801,228 @@ describe('ReportsComponent', () => {
     ) as HTMLElement;
     oldest.click();
     fixture.detectChanges();
+    // The oldest month has no previous fold: the pair is a SINGLE
+    // windowed request (the of(null) placeholder).
+    drainBreakdown();
     expect(root.querySelector('[data-testid="statement-comparison"]')?.textContent).toContain(
+      'Storia non disponibile',
+    );
+  });
+
+  // -- The spending breakdown (issue #25) ------------------------------------
+
+  it('compares two months with stable colours, the Altre membership and the refund bucket', () => {
+    const { fixture, root } = render('monthly', { activity: statementActivity() });
+
+    expect(
+      root.querySelector('[data-testid="statement-breakdown"]')?.textContent,
+    ).toContain('Spese mensili a confronto');
+    const prevFig = root.querySelector('[data-testid="pie-fig-prev"]');
+    const currFig = root.querySelector('[data-testid="pie-fig-curr"]');
+    expect(prevFig?.querySelector('[data-testid="pie-svg"]')).toBeTruthy();
+    expect(currFig?.querySelector('[data-testid="pie-svg"]')).toBeTruthy();
+
+    // The current pie: the two big categories stay slices; the two
+    // small ones (15,00 each) group under «Altre» (the 10% cap of
+    // 380,00 = 38,00 → 30,00 fits).
+    const legend = currFig?.querySelectorAll('[data-testid="pie-legend-item"]');
+    expect(legend?.length).toBe(3);
+    expect(legend?.[0]?.textContent).toContain('Alimentari');
+    expect(legend?.[1]?.textContent).toContain('Affitti');
+    expect(legend?.[2]?.textContent).toContain('Altre');
+    expect(legend?.[2]?.textContent).toContain('30,00');
+
+    // The «Altre» membership is inspectable (magnitude-descending
+    // display order, the tie falls to the name).
+    (currFig?.querySelector('[data-testid="pie-other-toggle"]') as HTMLElement).click();
+    fixture.detectChanges();
+    const members = currFig?.querySelectorAll(
+      '[data-testid="pie-members"] .xm-pie__member-label',
+    );
+    expect(
+      Array.from(members ?? []).map((el) => el.textContent?.trim()),
+    ).toEqual(['Tempo libero', 'Trasporti']);
+
+    // The previous pie: both categories kept — a lone «Altre»
+    // member would carry no information (the module's guard).
+    const prevLegend = prevFig?.querySelectorAll('[data-testid="pie-legend-item"]');
+    expect(prevLegend?.length).toBe(2);
+    expect(prevFig?.querySelector('[data-testid="pie-other-toggle"]')).toBeNull();
+
+    // Colour stability: the union map orders names ascending
+    // (Affitti chart-1, Alimentari chart-2) — the SAME hue on both
+    // pies (the acceptance's clause).
+    const chipOf = (fig: Element | null, label: string): string => {
+      const item = Array.from(
+        fig?.querySelectorAll('[data-testid="pie-legend-item"]') ?? [],
+      ).find((candidate) => candidate.textContent?.includes(label));
+      return item?.querySelector('.xm-pie__chip')?.className ?? '';
+    };
+    const currChip = chipOf(currFig, 'Alimentari');
+    expect(currChip).toContain('xm-pie__chip--chart-2');
+    expect(chipOf(prevFig, 'Alimentari')).toBe(currChip);
+
+    // The refund bucket (Stipendio: no expense leg, positive net —
+    // the pie cannot represent it).
+    const refunds = root.querySelector('[data-testid="statement-refunds"]');
+    expect(refunds?.textContent).toContain('Stipendio');
+    // The apostrophe regrouping applies (useGrouping forces it even
+    // for 4-digit integers in it-IT): "2'000,00".
+    expect(refunds?.textContent).toContain("2'000,00");
+
+    // The reconciliation note anchors on |expenses| (380,00).
+    expect(root.querySelector('[data-testid="statement-reconciled"]')?.textContent).toContain(
+      '380,00',
+    );
+  });
+
+  it('twins the pies with an accessible comparison table and the observations', () => {
+    const { root } = render('monthly', { activity: statementActivity() });
+
+    const rows = root.querySelectorAll('[data-testid="category-comparison-row"]');
+    expect(rows.length).toBe(4);
+    // Current magnitude descending; the 15,00 tie falls to the name
+    // (Tempo libero before Trasporti).
+    expect(rows[0]?.textContent).toContain('Alimentari');
+    expect(rows[0]?.textContent).toContain('200,00');
+    expect(rows[0]?.textContent).toContain('250,00');
+    expect(rows[0]?.textContent).toContain('50,00');
+    expect(rows[1]?.textContent).toContain('Affitti');
+    expect(rows[1]?.textContent).toContain('150,00');
+    expect(rows[1]?.textContent).toContain('100,00');
+    expect(rows[2]?.textContent).toContain('Tempo libero');
+    expect(rows[3]?.textContent).toContain('Trasporti');
+    // The honest zero baseline: prev 0,00 shows, but the percentage
+    // stays «—» (no division by zero).
+    expect(rows[2]?.textContent).toContain('0,00');
+    expect(rows[2]?.lastElementChild?.textContent?.trim()).toBe('—');
+
+    // The observations: income up (+900 over a positive baseline →
+    // the percentage shows), savings up (+800 over a NEGATIVE
+    // baseline → the percentage stays out), the changed categories
+    // by |Δ| descending, then the new ones.
+    const obs = root.querySelectorAll(
+      '[data-testid="statement-observations"] [data-testid="observation"]',
+    );
+    expect(obs.length).toBe(6);
+    expect(obs[0]?.textContent).toContain('Reddito in aumento di 900,00');
+    expect(obs[1]?.textContent).toContain('Risparmi in aumento di 800,00');
+    // The changed pair ties on |Δ| = 50,00 — the name tie-break
+    // orders Affitti before Alimentari (the module's contract).
+    expect(obs[2]?.textContent).toContain('Variazione «Affitti»');
+    expect(obs[2]?.textContent).toContain('50,00');
+    expect(obs[3]?.textContent).toContain('Variazione «Alimentari»');
+    expect(obs[3]?.textContent).toContain('50,00');
+    expect(obs[4]?.textContent).toContain('Nuova spesa: Tempo libero (15,00)');
+    expect(obs[5]?.textContent).toContain('Nuova spesa: Trasporti (15,00)');
+    // The category observations are the clickable ones (the metric
+    // notes are plain text).
+    expect(obs[0]?.tagName).toBe('SPAN');
+    expect(obs[2]?.tagName).toBe('BUTTON');
+  });
+
+  it('opens the detail dialog for the clicked month and category', async () => {
+    const current = statementMonthOf(new Date().toISOString().slice(0, 10));
+    const { fixture, root } = render('monthly', { activity: statementActivity() });
+
+    (
+      root.querySelector(
+        '[data-testid="pie-fig-curr"] [data-testid="pie-legend-item"]',
+      ) as HTMLElement
+    ).click();
+    fixture.detectChanges();
+
+    // The dialog renders into document.body (the D11 family).
+    const title = document.querySelector('[data-testid="statement-detail-title"]');
+    expect(title?.textContent).toContain('Dettaglio: Alimentari');
+    expect(document.querySelector('[data-testid="sd-window"]')?.textContent).toContain(
+      `${current}-01`,
+    );
+
+    // The dialog's request: the month window + the category + the
+    // row cap (no account param — the filter is unset).
+    const txReq = http.expectOne(
+      (r) => r.url === '/api/v1/owned/transactions' && r.params.get('category') === '12',
+    );
+    expect(txReq.request.params.get('from')).toBe(`${current}-01`);
+    expect(txReq.request.params.get('limit')).toBe('500');
+    expect(txReq.request.params.has('account')).toBe(false);
+    txReq.flush({ transactions: [], total: 0, limit: 500, offset: 0 });
+    fixture.detectChanges();
+    expect(document.querySelector('[data-testid="sd-empty"]')).toBeTruthy();
+
+    // The close button closes it (happy-dom keeps the closed dialog
+    // attached — wait the removal out, the D11 family).
+    (
+      document.querySelector('[data-testid="statement-detail-close"]') as HTMLElement
+    ).click();
+    fixture.detectChanges();
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="statement-detail-title"]')).toBeNull();
+    });
+  });
+
+  it('reports an empty month honestly (no pie, no division by zero)', () => {
+    const current = statementMonthOf(new Date().toISOString().slice(0, 10));
+    const gap = shiftPeriod(current, -2);
+    const { fixture, root } = render('monthly', { activity: statementActivity() });
+
+    // The zero-activity gap month: the pair re-fires, the selected
+    // fold comes back empty.
+    (
+      root.querySelector(
+        `[data-testid="statement-month"][data-period="${gap}"]`,
+      ) as HTMLElement
+    ).click();
+    fixture.detectChanges();
+    drainBreakdown({ breakdownCurr: BD_EMPTY });
+    // The flush lands inside the drain: the view re-renders only on
+    // the next change-detection tick (the zoneless pin).
+    fixture.detectChanges();
+
+    const currFig = root.querySelector('[data-testid="pie-fig-curr"]');
+    expect(currFig?.querySelector('[data-testid="chart-empty"]')).toBeTruthy();
+    expect(currFig?.querySelector('[data-testid="pie-svg"]')).toBeNull();
+
+    const obs = root.querySelectorAll(
+      '[data-testid="statement-observations"] [data-testid="observation"]',
+    );
+    expect(
+      Array.from(obs).some((o) => o.textContent?.includes('Nessuna spesa registrata')),
+    ).toBe(true);
+
+    // The comparison table: only the previous month's categories —
+    // every current cell reads the honest zero.
+    const rows = root.querySelectorAll('[data-testid="category-comparison-row"]');
+    expect(rows.length).toBe(2);
+    expect(rows[0]?.textContent).toContain('0,00');
+  });
+
+  it('marks the oldest month as unavailable history (one fold, no previous pie)', () => {
+    const current = statementMonthOf(new Date().toISOString().slice(0, 10));
+    const oldest = shiftPeriod(current, -3);
+    const { fixture, root } = render('monthly', { activity: statementActivity() });
+
+    (
+      root.querySelector(
+        `[data-testid="statement-month"][data-period="${oldest}"]`,
+      ) as HTMLElement
+    ).click();
+    fixture.detectChanges();
+    // The archive's oldest month has no previous fold: ONE windowed
+    // request (the of(null) placeholder keeps the forkJoin's shape).
+    const pair = drainBreakdown();
+    expect(pair.length).toBe(1);
+    fixture.detectChanges();
+
+    expect(root.querySelector('[data-testid="pie-fig-prev"]')).toBeNull();
+    const obs = root.querySelectorAll(
+      '[data-testid="statement-observations"] [data-testid="observation"]',
+    );
+    expect(obs.length).toBe(1);
+    expect(obs[0]?.textContent).toContain('Storia non disponibile');
+    // The comparison table's prev column reads the same.
+    expect(root.querySelector('[data-testid="category-comparison"]')?.textContent).toContain(
       'Storia non disponibile',
     );
   });

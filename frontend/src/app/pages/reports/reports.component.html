@@ -624,6 +624,171 @@
                     }
                   </table>
                 </div>
+
+                <!-- --- Issue #25: «Spese mensili a confronto» (T08) -------
+                     two side-by-side pies with a stable colour map, the
+                     «Altre» membership, the refund bucket, the
+                     accessible comparison table and the deterministic
+                     observations. Selections open the detail dialog. -->
+                <div class="statement-breakdown" data-testid="statement-breakdown">
+                  <h4 class="statement-breakdown__title">
+                    {{ settings.t('reports.breakdown.title') }}
+                  </h4>
+                  @if (breakdownLoading()) {
+                    <div class="state-block" data-testid="breakdown-loading">
+                      <mat-progress-spinner mode="indeterminate" diameter="36" />
+                    </div>
+                  } @else if (breakdownError(); as message) {
+                    <div class="section-error" data-testid="breakdown-error">
+                      <p class="section-error__detail">{{ message }}</p>
+                      <button mat-stroked-button type="button" (click)="refreshBreakdown()">
+                        {{ settings.t('common.retry') }}
+                      </button>
+                    </div>
+                  } @else if (currBreakdown(); as curr) {
+                    <div class="statement-pies">
+                      @if (prevBreakdown(); as prev) {
+                        <figure class="statement-pie-fig" data-testid="pie-fig-prev">
+                          <figcaption>
+                            {{ monthLabel(prev.period) }}
+                            <small class="statement-pie-fig__window">
+                              {{ statementWindowLabel(prev.period) }}
+                            </small>
+                          </figcaption>
+                          <xm-pie-chart
+                            [slices]="pieSlicesPrev()"
+                            [label]="monthLabel(prev.period)"
+                            [currency]="baseIso()"
+                            (select)="openSlice($event)"
+                          />
+                        </figure>
+                      }
+                      <figure class="statement-pie-fig" data-testid="pie-fig-curr">
+                        <figcaption>
+                          {{ monthLabel(view.period) }}
+                          @if (view.partial) {
+                            <xm-badge
+                              [label]="settings.t('reports.statement.inCorso')"
+                              tone="info"
+                            />
+                          }
+                          <small class="statement-pie-fig__window">
+                            {{ statementWindowLabel(view.period) }}
+                          </small>
+                        </figcaption>
+                        <xm-pie-chart
+                          [slices]="pieSlicesCurr()"
+                          [label]="monthLabel(view.period)"
+                          [currency]="baseIso()"
+                          (select)="openSlice($event)"
+                        />
+                      </figure>
+                    </div>
+
+                    @if (curr.refunds.length > 0) {
+                      <div class="statement-refunds" data-testid="statement-refunds">
+                        <h5>{{ settings.t('reports.breakdown.refunds') }}</h5>
+                        <ul>
+                          @for (refund of curr.refunds; track refund.categoryId ?? 'null') {
+                            <li>
+                              <span>
+                                {{ categoryLabel(refund.categoryId, refund.name ?? '—') }}
+                              </span>
+                              <xm-amount [value]="refund.net" [currency]="baseIso()" />
+                            </li>
+                          }
+                        </ul>
+                      </div>
+                    }
+
+                    <p class="report-note" data-testid="statement-reconciled">
+                      {{ settings.t('reports.breakdown.reconciled', { amount: reconciledAmount() }) }}
+                    </p>
+
+                    <!-- The accessible twin: one row per category of
+                         the union, the guarded percentages. -->
+                    <div class="table-scroll">
+                      <table class="row-table" data-testid="category-comparison">
+                        <tr class="head-row">
+                          <th>{{ settings.t('reports.breakdown.categoryColumn') }}</th>
+                          <th class="num">
+                            {{ settings.t('reports.statement.prevMonth') }}
+                            @if (previousStatement(); as prev) {
+                              <small class="th-window">{{ statementWindowLabel(prev.period) }}</small>
+                            }
+                          </th>
+                          <th class="num">{{ settings.t('reports.statement.selectedColumn') }}</th>
+                          <th class="num">{{ settings.t('reports.statement.change') }}</th>
+                          <th class="num">{{ settings.t('reports.statement.changePct') }}</th>
+                        </tr>
+                        @for (row of categoryRows(); track row.categoryId ?? 'null') {
+                          <tr
+                            class="comparison-row"
+                            tabindex="0"
+                            data-testid="category-comparison-row"
+                            (click)="openCategory(row)"
+                            (keydown.enter)="openCategory(row)"
+                          >
+                            <td>{{ categoryLabel(row.categoryId, row.name ?? '—') }}</td>
+                            <td class="num">
+                              @if (row.prev !== null) {
+                                <xm-amount [value]="row.prev" [currency]="baseIso()" />
+                              } @else {
+                                <!-- Unavailable history: the oldest
+                                     archive month has no previous one. -->
+                                <span class="statement-none">
+                                  {{ settings.t('reports.statement.noHistory') }}
+                                </span>
+                              }
+                            </td>
+                            <td class="num">
+                              <xm-amount [value]="row.curr" [currency]="baseIso()" />
+                            </td>
+                            <td class="num">
+                              @if (row.abs !== null) {
+                                <xm-amount [value]="row.abs" [currency]="baseIso()" />
+                              } @else {
+                                <span class="statement-none">—</span>
+                              }
+                            </td>
+                            <td class="num">
+                              @if (row.pct !== null) {
+                                <xm-delta [value]="row.pct" unit="percent" />
+                              } @else {
+                                <!-- Zero/negative baseline or unavailable
+                                     history: no misleading percentage. -->
+                                <span class="statement-none">—</span>
+                              }
+                            </td>
+                          </tr>
+                        }
+                      </table>
+                    </div>
+
+                    <div class="statement-observations" data-testid="statement-observations">
+                      <h5>{{ settings.t('reports.breakdown.obsTitle') }}</h5>
+                      <ul>
+                        @for (obs of observations(); track $index) {
+                          <li>
+                            @if (isCategoryObservation(obs)) {
+                              <button
+                                mat-button
+                                type="button"
+                                class="observation-link"
+                                data-testid="observation"
+                                (click)="openCategoryObservation(obs)"
+                              >
+                                {{ observationText(obs) }}
+                              </button>
+                            } @else {
+                              <span data-testid="observation">{{ observationText(obs) }}</span>
+                            }
+                          </li>
+                        }
+                      </ul>
+                    </div>
+                  }
+                </div>
               } @else {
                 <xm-empty-state
                   icon="calendar_month"

@@ -11,13 +11,14 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { MatButton, MatIconButton } from '@angular/material/button';
 import { MatCard, MatCardContent } from '@angular/material/card';
 import { MatCheckbox } from '@angular/material/checkbox';
+import { MatDialog } from '@angular/material/dialog';
 import { MatFormField, MatLabel } from '@angular/material/form-field';
 import { MatInput } from '@angular/material/input';
 import { MatOption, MatSelect } from '@angular/material/select';
 import { MatProgressSpinner } from '@angular/material/progress-spinner';
 import { MatSnackBar } from '@angular/material/snack-bar';
 import { MatTooltip } from '@angular/material/tooltip';
-import { forkJoin } from 'rxjs';
+import { forkJoin, of } from 'rxjs';
 
 import { ApiService, apiErrorMessage } from '../../core/api.service';
 import { TranslationKey } from '../../core/i18n';
@@ -71,13 +72,29 @@ import {
   type StatementDelta,
   type StatementMonth,
 } from '../../core/statement';
+import {
+  buildBreakdown,
+  buildCategoryComparison,
+  buildObservations,
+  buildStableColorMap,
+  type BreakdownMonth,
+  type BreakdownObservation,
+  type CategoryComparisonRow,
+} from '../../core/statement-breakdown';
 import { AmountComponent } from '../../ui/amount.component';
 import { BadgeComponent } from '../../ui/badge.component';
 import { BarChartComponent, BarPoint } from '../../ui/bar-chart.component';
 import { ConfirmService } from '../../ui/confirm.service';
 import { DeltaComponent } from '../../ui/delta.component';
 import { EmptyStateComponent } from '../../ui/empty-state.component';
+import { regroup } from '../../ui/format';
 import { ChartColor, ChartSeries, LineChartComponent } from '../../ui/line-chart.component';
+import { PieChartComponent, type PieSliceInput } from '../../ui/pie-chart.component';
+import {
+  StatementDetailDialogComponent,
+  type StatementDetailCategory,
+  type StatementDetailScope,
+} from './statement-detail-dialog.component';
 
 /**
  * Best-effort portfolio value (Task 009): the sum of the investment-kind
@@ -255,6 +272,7 @@ const todayIso = (): string => new Date().toISOString().slice(0, 10);
     DeltaComponent,
     EmptyStateComponent,
     LineChartComponent,
+    PieChartComponent,
     MatButton,
     MatCard,
     MatCardContent,
@@ -278,6 +296,7 @@ export class ReportsComponent {
   private readonly route = inject(ActivatedRoute);
   private readonly snackbar = inject(MatSnackBar);
   private readonly confirm = inject(ConfirmService);
+  private readonly dialog = inject(MatDialog);
   private readonly uiPrefs = inject(UiPreferencesService);
   // Captured once: the error card's retry re-invokes `load()` from a
   // template event, where the bare `takeUntilDestroyed()` has no
@@ -385,6 +404,19 @@ export class ReportsComponent {
    * default, reset on every view-state application. */
   protected readonly statementMonth = signal(statementMonthOf(todayIso()));
 
+  // -- Issue #25's breakdown state (T08) ------------------------------------
+  // The two windowed category folds: the previous month's only when
+  // the archive has one. The refresh is IMPERATIVE (never a component
+  // `effect()` — the ADR-017 browser trap): `runStatement`'s callback
+  // and `openStatementMonth` drive it, so every selection path
+  // (nav buttons, archive rows, the account filter, favorites) flows
+  // through the same pair of requests.
+
+  protected readonly breakdownPrev = signal<ReportActivity | null>(null);
+  protected readonly breakdownCurr = signal<ReportActivity | null>(null);
+  protected readonly breakdownLoading = signal(false);
+  protected readonly breakdownError = signal<string | null>(null);
+
   // -- Issue #21's ephemeral controls (the #31 family: a reload resets
   // them — only the selection itself persists through `lastEntry`).
 
@@ -450,6 +482,84 @@ export class ReportsComponent {
       { key: 'reports.statement.totalExpenses', delta: comparison.expenses },
       { key: 'reports.statement.savings', delta: comparison.savings },
     ];
+  });
+
+  // -- Issue #25's derived breakdown state ----------------------------------
+
+  /** The previous month's breakdown (null: the archive's oldest
+   * month — the acceptance's unavailable history). */
+  protected readonly prevBreakdown = computed<BreakdownMonth | null>(() => {
+    const fold = this.breakdownPrev();
+    const prev = this.previousStatement();
+    if (fold === null || prev === null) return null;
+    return buildBreakdown(prev.period, fold);
+  });
+
+  /** The selected month's breakdown. */
+  protected readonly currBreakdown = computed<BreakdownMonth | null>(() => {
+    const fold = this.breakdownCurr();
+    const view = this.statementView();
+    if (fold === null || view === null) return null;
+    return buildBreakdown(view.period, fold);
+  });
+
+  /** ONE colour map over the union of both months' slices: a
+   * category keeps its hue between the two pies (the acceptance's
+   * "keep category colors stable between months"; the #21 deviation
+   * applies — identity never rests on the hue alone). */
+  protected readonly breakdownColorMap = computed(() => {
+    const prev = this.prevBreakdown();
+    const curr = this.currBreakdown();
+    if (curr === null) return null;
+    return buildStableColorMap([
+      ...(prev?.slices ?? []),
+      ...(prev?.others ?? []),
+      ...curr.slices,
+      ...curr.others,
+    ]);
+  });
+
+  /** The two pies' slice inputs (the «Altre» slice carries its
+   * inspectable membership; the ids embed period + category). */
+  protected readonly pieSlicesPrev = computed<PieSliceInput[]>(() => {
+    const month = this.prevBreakdown();
+    return month === null ? [] : this.pieInputs(month);
+  });
+  protected readonly pieSlicesCurr = computed<PieSliceInput[]>(() => {
+    const month = this.currBreakdown();
+    return month === null ? [] : this.pieInputs(month);
+  });
+
+  /** The accessible per-category comparison rows (the pies' twin). */
+  protected readonly categoryRows = computed<ReadonlyArray<CategoryComparisonRow>>(
+    () => {
+      const curr = this.currBreakdown();
+      if (curr === null) return [];
+      return buildCategoryComparison(this.prevBreakdown(), curr);
+    },
+  );
+
+  /** The deterministic observations' material (the page formats
+   * them — the module stays i18n-free). */
+  protected readonly observations = computed<ReadonlyArray<BreakdownObservation>>(
+    () => {
+      const curr = this.currBreakdown();
+      const comparison = this.statementComparison();
+      if (curr === null || comparison === null) return [];
+      return buildObservations(
+        this.previousStatement(),
+        comparison,
+        this.prevBreakdown(),
+        curr,
+      );
+    },
+  );
+
+  /** The reconciliation note's formatted anchor (|expenses| — the
+   * slices sum to it exactly under the fold convention). */
+  protected readonly reconciledAmount = computed(() => {
+    const curr = this.currBreakdown();
+    return curr === null ? '' : this.fmtAmount(curr.expensesTotal);
   });
 
   /** The navigation bounds: the prev/next buttons disable at the
@@ -919,11 +1029,14 @@ export class ReportsComponent {
   // -- The monthly statement's controls ----------------------------------------
 
   /** Selects an archive month (the membership check clamps a stale
-   * selection). Pure navigation — no re-request: the account scope
+   * selection). The archive fold is NOT re-requested (one open-range
+   * request is its single source) — but the breakdown's windowed
+   * folds are month-scoped, so they refresh. The account scope
    * survives by construction (the acceptance's clause). */
   protected openStatementMonth(period: string): void {
     if (this.statementArchive().some((month) => month.period === period)) {
       this.statementMonth.set(period);
+      this.refreshBreakdown();
     }
   }
 
@@ -987,6 +1100,9 @@ export class ReportsComponent {
         next: (activity) => {
           this.statement.set(activity);
           this.statementLoading.set(false);
+          // The breakdown's windowed folds follow the archive (the
+          // account scope is shared — the acceptance's clause).
+          this.refreshBreakdown();
         },
         error: (err: unknown) => {
           this.statementError.set(
@@ -1028,6 +1144,276 @@ export class ReportsComponent {
     const account = this.accountFilter();
     if (account !== null) query['account'] = account.toString();
     return query;
+  }
+
+  // -- Issue #25's breakdown plumbing (T08) ----------------------------------
+
+  /** Fetches the two windowed category folds (the breakdown's single
+   * source). The previous month is fetched ONLY when the archive has
+   * one — the `of(null)` placeholder keeps the forkJoin's shape
+   * stable. The account/category/payee/base-currency scope is shared
+   * with the statement fold (the acceptance's "preserve all
+   * filters"). */
+  protected refreshBreakdown(): void {
+    const view = this.statementView();
+    if (view === null) {
+      this.breakdownPrev.set(null);
+      this.breakdownCurr.set(null);
+      return;
+    }
+    const prev = this.previousStatement();
+    const scope = this.buildStatementParams();
+    this.breakdownLoading.set(true);
+    this.breakdownError.set(null);
+    forkJoin({
+      prev:
+        prev === null
+          ? of(null)
+          : this.api.ownedReportActivity(this.windowedParams(scope, prev.period)),
+      curr: this.api.ownedReportActivity(this.windowedParams(scope, view.period)),
+    })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ prev: prevFold, curr: currFold }) => {
+          this.breakdownPrev.set(prevFold);
+          this.breakdownCurr.set(currFold);
+          this.breakdownLoading.set(false);
+        },
+        error: (err: unknown) => {
+          this.breakdownError.set(
+            apiErrorMessage(err) ?? (err instanceof Error ? err.message : String(err)),
+          );
+          this.breakdownLoading.set(false);
+        },
+      });
+  }
+
+  /** One month's windowed fold params: the validated scope with the
+   * category grouping forced over the month's own window (the
+   * partial month stops at today — `statementWindow`). */
+  private windowedParams(
+    scope: ReportActivityParams,
+    period: string,
+  ): ReportActivityParams {
+    const window = statementWindow(period, todayIso());
+    return { ...scope, from: window.from, to: window.to, groupBy: 'category' };
+  }
+
+  /** The pie inputs of one month: stable-hue slices + the «Altre»
+   * aggregate with its inspectable membership. The id embeds the
+   * period and the category — `openSlice` re-derives the dialog
+   * scope from it. */
+  private pieInputs(month: BreakdownMonth): PieSliceInput[] {
+    const colors = this.breakdownColorMap();
+    const slices: PieSliceInput[] = month.slices.map((slice) => ({
+      id: `${month.period}:${slice.categoryId ?? 'null'}`,
+      kind: 'slice',
+      label: this.categoryLabel(slice.categoryId, slice.name ?? '—'),
+      value: slice.magnitude,
+      share: slice.share,
+      color: colors?.get(slice.categoryId),
+    }));
+    if (month.others.length > 0) {
+      slices.push({
+        id: `${month.period}:other`,
+        kind: 'other',
+        label: this.settings.t('reports.breakdown.other'),
+        value: month.otherMagnitude,
+        share: month.otherShare,
+        members: month.others.map((other) => ({
+          label: this.categoryLabel(other.categoryId, other.name ?? '—'),
+          value: other.magnitude,
+        })),
+      });
+    }
+    return slices;
+  }
+
+  /** The category's display label: the review-list breadcrumb
+   * idiom (`parent / child`, #31), the uncategorised bucket's key,
+   * or the fold's own name for a row that vanished from the loaded
+   * list. */
+  protected categoryLabel(id: number | null, fallback: string): string {
+    if (id === null) return this.settings.t('reports.bucket.category');
+    const category = this.categories().find((candidate) => candidate.id === id);
+    if (category === undefined) return fallback;
+    if (category.parent_id === null) return category.name;
+    const parent = this.categories().find(
+      (candidate) => candidate.id === category.parent_id,
+    );
+    return parent === undefined ? category.name : `${parent.name} / ${category.name}`;
+  }
+
+  /** A pie/legend selection opens the detail dialog for the exact
+   * month and category set (the acceptance's clause). «Altre»
+   * selects its whole membership. */
+  protected openSlice(slice: PieSliceInput): void {
+    const period = slice.id.slice(0, 7);
+    const view = this.statementView();
+    if (view === null) return;
+    const month =
+      period === view.period ? this.currBreakdown() : this.prevBreakdown();
+    if (month === null) return;
+    if (slice.kind === 'other') {
+      const categories = month.others.map((other) => ({
+        id: other.categoryId,
+        label: this.categoryLabel(other.categoryId, other.name ?? '—'),
+      }));
+      this.openDetail(
+        period,
+        `${this.monthLabel(period)} · ${this.settings.t('reports.breakdown.other')}`,
+        categories,
+      );
+      return;
+    }
+    const raw = slice.id.slice(8);
+    const categoryId = raw === 'null' ? null : Number(raw);
+    const target = [...month.slices, ...month.others].find(
+      (candidate) => candidate.categoryId === categoryId,
+    );
+    const label =
+      target === undefined
+        ? slice.label
+        : this.categoryLabel(target.categoryId, target.name ?? '—');
+    this.openDetail(period, label, [{ id: categoryId, label }]);
+  }
+
+  /** A comparison row opens the dialog for the selected month and
+   * that one category (the accessible twin's click target). */
+  protected openCategory(row: CategoryComparisonRow): void {
+    const view = this.statementView();
+    if (view === null) return;
+    const label = this.categoryLabel(row.categoryId, row.name ?? '—');
+    this.openDetail(view.period, label, [{ id: row.categoryId, label }]);
+  }
+
+  /** The category observations are buttons (they carry a target);
+   * the metric/no-history/no-spending notes are plain text. */
+  protected isCategoryObservation(obs: BreakdownObservation): boolean {
+    return (
+      obs.id === 'category-changed' ||
+      obs.id === 'category-new' ||
+      obs.id === 'category-discontinued'
+    );
+  }
+
+  protected openCategoryObservation(obs: BreakdownObservation): void {
+    const view = this.statementView();
+    if (view === null) return;
+    const label = this.categoryLabel(obs.categoryId, obs.name ?? '—');
+    this.openDetail(view.period, label, [{ id: obs.categoryId, label }]);
+  }
+
+  /** The detail dialog: the exact month window, the validated
+   * account scope and the clicked category set (#26 generalises it
+   * into the reusable «Elenco operazioni»). */
+  private openDetail(
+    period: string,
+    title: string,
+    categories: readonly StatementDetailCategory[],
+  ): void {
+    const window = statementWindow(period, todayIso());
+    const scope: StatementDetailScope = {
+      title,
+      period,
+      from: window.from,
+      to: window.to,
+      account: this.detailAccount(),
+      categories,
+    };
+    this.dialog.open(StatementDetailDialogComponent, {
+      width: 'min(720px, 92vw)',
+      data: scope,
+    });
+  }
+
+  /** The validated account filter (a filter whose row vanished from
+   * the loaded list is dropped — the ledger-switch clause). */
+  private detailAccount(): number | null {
+    const account = this.accountFilter();
+    return account !== null &&
+      this.accounts().some((candidate) => candidate.id === account)
+      ? account
+      : null;
+  }
+
+  /** The observation sentence's percentage suffix (` (+12,5 %)` or
+   * '' when the guard yielded no percentage — "without dividing by
+   * zero"). */
+  private fmtPctText(value: number | null): string {
+    if (value === null) return '';
+    const locale = this.settings.language() === 'it' ? 'it-IT' : 'en-GB';
+    return ` (${new Intl.NumberFormat(locale, {
+      style: 'percent',
+      maximumFractionDigits: 1,
+      signDisplay: 'exceptZero',
+    }).format(value / 100)})`;
+  }
+
+  /** Currency formatting — the `xm-amount` idiom (locale + regroup +
+   * the RangeError fallback for non-ISO codes), for the observation
+   * sentences and the reconciliation note. */
+  protected fmtAmount(value: number): string {
+    const locale = this.settings.language() === 'it' ? 'it-IT' : 'en-GB';
+    const currency = this.baseIso();
+    if (currency !== null) {
+      try {
+        return regroup(
+          new Intl.NumberFormat(locale, {
+            style: 'currency',
+            currency,
+            useGrouping: true,
+          }).format(value),
+          locale,
+        );
+      } catch {
+        // Non-ISO code: fall through to the plain decimal.
+      }
+    }
+    return regroup(
+      new Intl.NumberFormat(locale, {
+        style: 'decimal',
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+        useGrouping: true,
+      }).format(value),
+      locale,
+    );
+  }
+
+  /** The localized observation text (the module stays i18n-free; the
+   * keys carry the `{amount}`/`{pct}`/`{name}`/`{delta}` slots —
+   * `translate()` substitutes single-brace placeholders). */
+  protected observationText(obs: BreakdownObservation): string {
+    const amount = obs.amount === null ? '' : this.fmtAmount(obs.amount);
+    const pct = this.fmtPctText(obs.pct);
+    const name = this.categoryLabel(obs.categoryId, obs.name ?? '—');
+    const t = (key: TranslationKey, params?: Record<string, string>): string =>
+      this.settings.t(key, params);
+    switch (obs.id) {
+      case 'no-history':
+        return t('reports.breakdown.obs.noHistory');
+      case 'no-spending':
+        return t('reports.breakdown.obs.noSpending');
+      case 'income-up':
+        return t('reports.breakdown.obs.incomeUp', { amount, pct });
+      case 'income-down':
+        return t('reports.breakdown.obs.incomeDown', { amount, pct });
+      case 'income-flat':
+        return t('reports.breakdown.obs.incomeFlat');
+      case 'savings-up':
+        return t('reports.breakdown.obs.savingsUp', { amount, pct });
+      case 'savings-down':
+        return t('reports.breakdown.obs.savingsDown', { amount, pct });
+      case 'savings-flat':
+        return t('reports.breakdown.obs.savingsFlat');
+      case 'category-changed':
+        return t('reports.breakdown.obs.categoryChanged', { name, delta: amount, pct });
+      case 'category-new':
+        return t('reports.breakdown.obs.categoryNew', { name, amount });
+      case 'category-discontinued':
+        return t('reports.breakdown.obs.categoryDiscontinued', { name, amount });
+    }
   }
 
   // -- The position report's controls -------------------------------------------

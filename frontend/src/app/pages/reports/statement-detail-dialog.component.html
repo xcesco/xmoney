@@ -1,0 +1,59 @@
+<h2 mat-dialog-title data-testid="statement-detail-title">
+  {{ settings.t('reports.detail.title', { scope: data.title }) }}
+</h2>
+<mat-dialog-content>
+  <p class="sd-window" data-testid="sd-window">{{ data.period }} · {{ data.from }} – {{ data.to }}</p>
+
+  @if (loading()) {
+    <p data-testid="sd-loading">{{ settings.t('common.loading') }}</p>
+  } @else if (errorMessage(); as message) {
+    <p class="sd-error" data-testid="sd-error">{{ message }}</p>
+  } @else {
+    @if (!rows().length) {
+      <p class="sd-empty" data-testid="sd-empty">{{ settings.t('reports.detail.empty') }}</p>
+    } @else {
+      <div class="sd-scroll">
+        <table class="sd-table" data-testid="sd-table">
+          <thead>
+            <tr>
+              <th scope="col">{{ settings.t('transactions.col.date') }}</th>
+              <th scope="col">{{ settings.t('transactions.col.memo') }}</th>
+              <th scope="col">{{ settings.t('transactions.col.account') }}</th>
+              <th scope="col">{{ settings.t('transactions.col.payee') }}</th>
+              <th scope="col">{{ settings.t('transactions.col.category') }}</th>
+              <th scope="col" class="sd-num">{{ settings.t('transactions.col.amount') }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of rows(); track row.id) {
+              <tr>
+                <td>{{ row.date ?? settings.t('transactions.noDate') }}</td>
+                <td>{{ row.memo ?? '' }}</td>
+                <td>{{ row.account_name }}</td>
+                <td>{{ row.payee_name ?? settings.t('reports.bucket.payee') }}</td>
+                <td>{{ row.category_name ?? settings.t('reports.bucket.category') }}</td>
+                <td class="sd-num">
+                  <xm-amount [value]="row.amount" [currency]="row.currency_iso" />
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+      <p class="sd-subtotal" data-testid="sd-subtotal">
+        {{ settings.t('reports.detail.subtotal', { amount: subtotalLabel() }) }}
+      </p>
+    }
+    @if (truncated()) {
+      <p class="sd-note" data-testid="sd-truncated">
+        {{ settings.t('reports.detail.truncated', { limit: limitLabel }) }}
+      </p>
+    }
+    <p class="sd-note">{{ settings.t('reports.detail.signNote') }}</p>
+  }
+</mat-dialog-content>
+<mat-dialog-actions align="end">
+  <button mat-button type="button" mat-dialog-close data-testid="statement-detail-close">
+    {{ settings.t('reports.detail.close') }}
+  </button>
+</mat-dialog-actions>

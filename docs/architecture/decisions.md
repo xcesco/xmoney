@@ -2414,3 +2414,121 @@ in MiB and %) is measured in issue #12.
   `styles.scss`). Synthetic data only per the acceptance (the unit
   and component fixtures; the e2e stack keeps the real-source
   baseline with shape assertions, the #21 pattern).
+
+## ADR-042 — Spending comparison: two windowed category folds, a stable union colour map, the Altre budget and deterministic observations (issue #25)
+
+- **Status**: accepted (2026-12-30, issue #25, wave 3 — EPIC
+  Reports #27)
+- **Context**: #25 («Spese mensili a confronto», T08) extends the
+  #24 statement: **two side-by-side pie charts** for the previous
+  and selected months (stacking on narrow screens) with category
+  colours **stable between months**; legends with amounts and
+  shares; an **accessible comparison table** as the pies' twin;
+  small categories grouped under **«Altre» with inspectable
+  membership**; refunds/negative-net categories shown separately
+  (a pie cannot represent them); the breakdown **reconciled** with
+  the expense totals; **localized, deterministic observations**
+  about income, savings, spending categories and subcategories
+  (absolute changes and percentages where valid, no division by
+  zero, new/discontinued spending identified); selecting a slice,
+  legend item or linked observation **opens T09 for the exact
+  month and category set**; changed rankings, an empty month and
+  different category sets tested; synthetic data only.
+- **Decision**:
+  - **Frontend-only, three requests per month**: #24's open-range
+    month fold stays the archive's single source; the breakdown
+    adds TWO window-scoped `ownedReportActivity` calls
+    (`groupBy: 'category'`, the month's own window from
+    `statementWindow`) — the selected month's fold and, only when
+    `previousStatement() !== null`, the previous month's. The
+    unavailable-history case keeps the forkJoin's shape with an
+    `of(null)` placeholder (the archive's oldest month fires ONE
+    request). No new endpoint, no migration, no schema bump.
+  - **The refresh is IMPERATIVE, not an effect** (ADR-017's
+    component-`effect()` browser trap): `refreshBreakdown()` is
+    called from the month fold's `next` callback (after
+    `statement.set`) and from `openStatementMonth` (after
+    `statementMonth.set`); the account filter flows through
+    `applyStatement` → the same callback. A bare `effect()` in a
+    lazy-route component never flushed under zoneless change
+    detection in the browser.
+  - **The pure `core/statement-breakdown.ts` module owns every
+    piece of maths** (22 unit tests): the fold reads (expenses
+    rows → slices with magnitude and share; the `expenses === 0 ∧
+    net > 0` **refund bucket**; the reconciliation anchor is
+    `|expenses|` — slices sum to it exactly under the fold
+    convention); **`groupAltre`** budgets `OTHER_SHARE_CAP`
+    (10%) of the month's total, walks the ascending tail and
+    promotes the taken set back when it holds fewer than two
+    members (a lone «Altre» carries no information) — the
+    returned order is magnitude-descending for display while the
+    membership list keeps the fold's names; **`buildStableColorMap`**
+    unions BOTH months' slices and others, sorts the names
+    ascending (case-insensitive; a null category id sorts last),
+    and cycles the four-hue palette by index — a category keeps
+    its hue between the two pies even when the other month's
+    membership differs; **`buildCategoryComparison`** is the
+    accessible twin (union of kept and Altre members individually,
+    current magnitude descending → previous descending → name
+    ascending → id ascending; `prev = null` renders the honest
+    «Storia non disponibile»); **`buildObservations`** is
+    deterministic: no-history (the oldest month), the income and
+    savings metric notes (`pctChange`'s guard keeps percentages
+    out of zero/negative baselines — the absolute change always
+    shows), an empty month's «no spending» note, then changed
+    (|Δ| descending, name tie-break), new and discontinued
+    categories — the tie-break and the order are pinned by tests.
+  - **The pie chart is a UI-kit component** (`ui/pie-chart`):
+    SVG arcs from the slice inputs (two half-arcs for a full
+    circle), a legend of buttons carrying amount and share (the
+    identity never rests on the hue alone — the #21 deviation),
+    hover/tooltip, and the «Altre» slice's **inspectable
+    membership** (`aria-expanded` toggle listing its members with
+    values). `select` emits the slice; the page's `openSlice`
+    decodes the id (`<period>:<categoryId|null>` / `<period>:other`)
+    and opens the detail dialog for the exact month and category
+    set («Altre» selects its whole membership).
+  - **The detail dialog seeds T09** (`statement-detail-dialog`):
+    scope-titled («Dettaglio: <scope>»), the month's window
+    printed, one `ownedTransactions` fold per selected category
+    (the month window, the account filter when set, a 500-row
+    cap with a truncation note), rows date-descending with nulls
+    last, a **full-result subtotal independent of paging** and the
+    sign/currency note so it reconciles with the clicked measure.
+    #26 generalises it (sorting, paging, splits, focus/scroll
+    restoration). Comparison rows and category observations open
+    the same dialog (keyboard-operable rows: `tabindex="0"`,
+    click/Enter).
+  - **Localization**: `Intl` percentages/amounts stay behind the
+    existing `fmtAmount`/`fmtPctText` helpers (the xm-amount
+    idiom — the apostrophe regrouping, the RangeError fallback
+    for non-ISO currency codes); ~18×2 new `reports.breakdown.*`/
+    `reports.detail.*` keys in both dictionaries (the typed union
+    enforces it). New styles live in the **global `styles.scss`**
+    (the component scss is frozen at 7.93 kB compiled — ~70 B
+    below its 8 kB error line): the pies grid stacks below
+    719.98 px (the acceptance's narrow-screen clause, pinned by
+    an e2e bounding-box probe).
+- **Consequences**: vitest 472 → **519** (37 files: the new
+  `statement-breakdown.spec.ts` 22 tests — Altre budget maths,
+  promotion guards, the colour map's union order, the comparison
+  sort, the observation order and ties — plus `pie-chart.
+  component.spec.ts` 11 and `statement-detail-dialog.
+  component.spec.ts` 9; the reports spec 41 → 46 — five #25 tests
+  over a synthetic two-month fixture, and every existing
+  `render('monthly')` site drains the breakdown pair the wiring
+  leaves pending); e2e 73 → **74** (+1 shape-based test — both
+  sources start at 2001-01 with data in its first months, so the
+  oldest-month no-history branch and the second month's two-pie
+  branch are reachable in fixture AND real mode); cargo workspace
+  283, desktop 6, commands 105, schema version 15 and smoke 128
+  all **unchanged** (frontend-only; the desktop reuses
+  `owned_report_activity` and `owned_transactions` — Tauri
+  verified by the shared bundle). Initial bundle 739.89 →
+  **749.50 kB** (warn-only against the 600 kB line — the new i18n
+  keys and the pie/dialog code; the 1 MB error budget holds, the
+  reports chunk stays lazy); `reports.component.scss` stays
+  **7.93 kB** (the freeze held — the new rules went to
+  `styles.scss`). Synthetic data only per the acceptance (the
+  unit/component fixtures; the e2e keeps the real-source baseline
+  with shape assertions, the #21 pattern).

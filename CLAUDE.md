@@ -2039,3 +2039,58 @@ stay deferred).
   then `page.locator('mat-option').nth(1)` — nth(0) is «Tutti»)
   and finds the current month with
   `.filter({ hasText: /In corso|In progress/ })`.
+
+## Backend/frontend pitfalls (issue #25 — spending comparison, ADR-042)
+
+- **The breakdown pair must be DRAINED at every `render('monthly')`
+  site**: the wiring leaves TWO pending windowed category requests
+  (`group_by=category`) after every statement flush (or ONE for the
+  archive's oldest month — the `of(null)` placeholder). A later
+  non-discriminating `expectOne((r) => r.url === ACTIVITY_URL)`
+  over-matches ("found 3 requests") and `http.verify()` fails. The
+  spec's `drainBreakdown()` helper `http.match`es the pair, sorts
+  by the `from` param ascending (earlier = previous) and flushes
+  `BD_PREV`/`BD_CURR` defaults — call it after EVERY flush that
+  re-runs the statement (inside `render`, favorites, filters,
+  chips, navigation, guards tests).
+- **A drain flush needs `fixture.detectChanges()` after it** (the
+  zoneless pin): without it the DOM still shows the loading branch
+  (the spinner REPLACES the pies/observations/table) and the
+  assertions read `undefined`/`0` — the empty-month and oldest-month
+  tests failed exactly there.
+- **The observations' changed-tie order is name ascending**: two
+  categories with equal |Δ| (50,00) sort Affitti before Alimentari
+  (the module's `|Δ| desc → name` contract) — assert the pair in
+  that order.
+- **`useGrouping: true` DOES group 4-digit integers in it-IT**:
+  2000 renders `2'000,00` (the ADR-017-era note "it-IT does not
+  group 4-digit integers" predates the boolean and was about the
+  default/auto path — the refunds assertion pins `2'000,00`).
+- **`monthLabel` is a component METHOD**: the Altre dialog title
+  needs `this.monthLabel(period)` (a bare call is TS2663).
+- **The ADR-017 imperative refresh**: `refreshBreakdown()` is
+  called from the month fold's `next` callback and from
+  `openStatementMonth` — never a component `effect()` (the
+  browser-flush trap); `setStatementAccount` flows through
+  `applyStatement` → the same callback, so the scope survives by
+  construction (the navigation e2e asserts `account=1` on BOTH
+  windowed folds).
+- **e2e month choice**: BOTH sources (real `data/money.sqlite` and
+  the fixture) start at **2001-01 with data in its first months**
+  (real TRN: 16 ops in 2001-01) — the oldest archive row
+  (`.last()`, reverse-chronological) is the no-history branch and
+  `statement-next` lands on a month with expense data in BOTH
+  modes; keep the assertions shape-based (the volume accumulates).
+- **The pie/dialog stacking probe**: `.statement-pies` stacks
+  below 719.98 px in the GLOBAL `styles.scss` (the component scss
+  freeze at 7.93 kB held — #25's rules never touched
+  `reports.component.scss`); the e2e asserts the bounding boxes
+  (curr's y > prev's y + half its height) at a 360×740 viewport.
+- Baselines after #25: cargo workspace **283** · desktop **6** ·
+  vitest **519** (37 files — `statement-breakdown.spec` 22,
+  `pie-chart.component.spec` 11, `statement-detail-dialog.spec` 9,
+  the reports spec 41 → 46) · e2e **74** · smoke **128** ·
+  commands **105** · schema **15** · initial bundle **749.50 kB**
+  (warn-only vs the 600 kB line — the ~18×2 new i18n keys; the
+  1 MB error budget holds) · `reports.component.scss` **7.93 kB**
+  (frozen, warn-only vs 4 kB).

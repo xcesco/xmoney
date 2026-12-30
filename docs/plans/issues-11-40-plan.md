@@ -890,3 +890,66 @@ schema version 15 · version 0.1.0 · initial bundle 739.89 kB
 (warn-only, under the 8 kB error line).
 
 Next: **#25** → #26 → #22 → #23.
+
+### Wave 3 — #25 complete (2026-12-30); the spending comparison is in (T08)
+
+- **Issue #25 — Spese mensili a confronto (T08), frontend-only
+  (ADR-042)**: the statement view gains the breakdown block —
+  #24's month fold stays the archive's single source and the
+  breakdown adds TWO window-scoped `ownedReportActivity` calls
+  (`groupBy:'category'`, the month's own window) for the selected
+  month and, only when a previous month exists, the previous one
+  (the oldest month keeps the forkJoin's shape with an `of(null)`
+  placeholder — ONE request). **The refresh is imperative, not an
+  effect** (ADR-017's component-`effect()` browser trap):
+  `refreshBreakdown()` fires from the fold's `next` callback and
+  from `openStatementMonth`.
+- The pure `core/statement-breakdown.ts` module owns the maths
+  (22 unit tests): slices from the expenses rows (magnitude +
+  share), the **refund bucket** (`expenses === 0 ∧ net > 0` — a
+  pie cannot represent it), the reconciliation anchor `|expenses|`
+  (slices sum to it exactly); **`groupAltre`** with the 10%
+  budget, the ascending-tail walk and the promote-back guard for a
+  lone member; **`buildStableColorMap`** unioning BOTH months'
+  categories, names ascending (null id last), four-hue cycle —
+  colours stable between the two pies; **`buildCategoryComparison`**
+  (the accessible twin: union rows sorted current desc → prev desc
+  → name asc → id asc; null prev = «Storia non disponibile»);
+  **`buildObservations`** deterministic (no-history / income /
+  savings with the guarded percentages / changed by |Δ| desc with
+  the name tie-break / new / discontinued; an empty month's
+  «no spending» note — no division by zero anywhere).
+- `ui/pie-chart` (SVG arcs, legend buttons with amount + share,
+  tooltip, the «Altre» membership toggle) emits `select`; the
+  page's `openSlice` decodes `<period>:<categoryId|null>` /
+  `<period>:other` and opens the **statement-detail-dialog** (the
+  T09 seed: scope-titled, the month window printed, one
+  `ownedTransactions` fold per category with a 500-row cap +
+  truncation note, date-descending rows, full-result subtotal,
+  sign/currency note). Comparison rows and category observations
+  open the same dialog. ~18×2 new i18n keys; the new styles live
+  in the global `styles.scss` (the component scss freeze held at
+  7.93 kB); the pies grid stacks below 720 px.
+
+Tests: vitest 472 → **519** (37 files — `statement-breakdown.spec`
+22, `pie-chart.component.spec` 11, `statement-detail-dialog.
+component.spec` 9, the reports spec 41 → 46 incl. the drain
+helper every `render('monthly')` site needs) · e2e 73 → **74**
+(+1 shape-based: the oldest month's no-history branch, the second
+month's two pies, the comparison table, the dialog open/close, the
+narrow-viewport stacking probe, the navigation re-run) · cargo
+workspace **283** · desktop **6** · smoke **128** · commands
+**105** · schema version **15** — all unchanged (frontend-only;
+the desktop reuses `owned_report_activity`/`owned_transactions`) ·
+version 0.1.0 · initial bundle **749.50 kB** (warn-only — the new
+i18n keys; the 1 MB error budget holds) · `reports.component.scss`
+**7.93 kB** (frozen — the new rules went to `styles.scss`).
+Synthetic data only per the acceptance.
+
+**Post-#25 baseline**: cargo workspace 283 · desktop 6 · vitest
+519 (37 files) · e2e 74 · smoke 128 · desktop commands 105 ·
+schema version 15 · version 0.1.0 · initial bundle 749.50 kB
+(warn-only) · `reports.component.scss` 7.93 kB compiled (warn-only,
+under the 8 kB error line — the freeze held).
+
+Next: **#26** → #22 → #23.
