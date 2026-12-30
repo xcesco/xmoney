@@ -122,6 +122,15 @@ export const it = {
   'overview.quickActions.report.desc':
     'Apre il report delle spese suddivise per categoria.',
 
+  'overview.reminders.title': 'Promemoria',
+  'overview.reminders.overdue': 'In ritardo',
+  'overview.reminders.today': 'Oggi',
+  'overview.reminders.upcoming': 'In arrivo',
+  'overview.reminders.more': '… altri {n} — vai allo scadenzario per vederle tutte.',
+  'overview.reminders.empty':
+    'Nessun promemoria: nessuna scadenza in sospeso. Le occorrenze registrate o annullate restano sullo scadenzario.',
+  'overview.reminders.viewSchedule': 'Vai allo scadenzario',
+
   'overview.sourceAbsent.title': 'Nessun file Money',
   'overview.sourceAbsent.message':
     'XMoney non ha ancora un database Microsoft Money: i conti e i movimenti si inseriscono a mano, e l’import di un file .mny resta disponibile in ogni momento.',
@@ -1431,6 +1440,15 @@ export const en: Record<TranslationKey, string> = {
   'overview.quickActions.report.label': 'Spending by category',
   'overview.quickActions.report.desc':
     'Opens the spending-by-category report.',
+
+  'overview.reminders.title': 'Reminders',
+  'overview.reminders.overdue': 'Overdue',
+  'overview.reminders.today': 'Today',
+  'overview.reminders.upcoming': 'Upcoming',
+  'overview.reminders.more': '… {n} more — open the schedule to see them all.',
+  'overview.reminders.empty':
+    'No reminders: nothing pending. Recorded or cancelled occurrences stay on the schedule.',
+  'overview.reminders.viewSchedule': 'Open the schedule',
 
   'overview.sourceAbsent.title': 'No Money file',
   'overview.sourceAbsent.message':

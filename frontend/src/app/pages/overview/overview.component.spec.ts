@@ -2,7 +2,8 @@ import { HttpClientTestingModule, HttpTestingController } from '@angular/common/
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 
-import { AnnualReport, OwnedAccount } from '../../core/models';
+import { AnnualReport, OwnedAccount, OwnedOccurrence } from '../../core/models';
+import { localTodayIso } from '../../core/reminders';
 import { formatBytes, OverviewComponent } from './overview.component';
 
 describe('formatBytes', () => {
@@ -70,8 +71,13 @@ describe('OverviewComponent', () => {
     },
   ];
 
-  /** Flushes the four GETs the page fires (health, info, annual, accounts). */
-  function flushAll(annual: AnnualReport[] = [], accounts: OwnedAccount[] = []): void {
+  /** Flushes the five GETs the page fires (health, info, annual,
+   *  accounts, occurrences — issue #15's card owns the last one). */
+  function flushAll(
+    annual: AnnualReport[] = [],
+    accounts: OwnedAccount[] = [],
+    occurrences: OwnedOccurrence[] = [],
+  ): void {
     http.expectOne('/api/v1/health').flush({
       status: 'ok',
       checks: [{ name: 'database_file', ok: true, detail: '61440 bytes' }],
@@ -79,11 +85,16 @@ describe('OverviewComponent', () => {
     http.expectOne('/api/v1/database/info').flush(INFO);
     http.expectOne('/api/v1/owned/reports/annual').flush(annual);
     http.expectOne('/api/v1/owned/accounts').flush(accounts);
+    http.expectOne('/api/v1/owned/occurrences').flush(occurrences);
   }
 
-  function render(annual: AnnualReport[] = [], accounts: OwnedAccount[] = []): HTMLElement {
+  function render(
+    annual: AnnualReport[] = [],
+    accounts: OwnedAccount[] = [],
+    occurrences: OwnedOccurrence[] = [],
+  ): HTMLElement {
     const fixture = TestBed.createComponent(OverviewComponent);
-    flushAll(annual, accounts);
+    flushAll(annual, accounts, occurrences);
     fixture.detectChanges();
     return fixture.nativeElement as HTMLElement;
   }
@@ -118,6 +129,7 @@ describe('OverviewComponent', () => {
     });
     http.expectOne('/api/v1/owned/reports/annual').flush([]);
     http.expectOne('/api/v1/owned/accounts').flush([]);
+    http.expectOne('/api/v1/owned/occurrences').flush([]);
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
     expect(root.querySelector('[data-testid="backend-status"]')?.textContent).toContain(
@@ -155,6 +167,7 @@ describe('OverviewComponent', () => {
     const healthReq = http.expectOne('/api/v1/health');
     const annualReq = http.expectOne('/api/v1/owned/reports/annual');
     const accountsReq = http.expectOne('/api/v1/owned/accounts');
+    const occReq = http.expectOne('/api/v1/owned/occurrences');
     healthReq.flush({
       status: 'ok',
       checks: [
@@ -167,6 +180,7 @@ describe('OverviewComponent', () => {
     });
     annualReq.flush([]);
     accountsReq.flush([]);
+    occReq.flush([]);
     infoReq.flush(
       { error: { code: 'source_missing', message: 'no Money source database' } },
       { status: 409, statusText: 'Conflict' },
@@ -195,9 +209,11 @@ describe('OverviewComponent', () => {
     const healthReq = http.expectOne('/api/v1/health');
     const annualReq = http.expectOne('/api/v1/owned/reports/annual');
     const accountsReq = http.expectOne('/api/v1/owned/accounts');
+    const occReq = http.expectOne('/api/v1/owned/occurrences');
     infoReq.flush({});
     annualReq.flush([]);
     accountsReq.flush([]);
+    occReq.flush([]);
     healthReq.flush('boom', { status: 500, statusText: 'Server Error' });
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
@@ -364,5 +380,123 @@ describe('OverviewComponent', () => {
     expect(
       fixture.nativeElement.querySelectorAll('[data-testid="quick-action-row"]').length,
     ).toBe(2);
+  });
+
+  // --- Issue #15: Promemoria -------------------------------------------------
+
+  /** Today shifted by `days` LOCAL calendar days (the card's boundary). */
+  function shiftIso(days: number): string {
+    const date = new Date();
+    date.setDate(date.getDate() + days);
+    return localTodayIso(date);
+  }
+
+  function occ(id: number, dueDate: string, extra: Partial<OwnedOccurrence> = {}): OwnedOccurrence {
+    return {
+      id,
+      recurrence_id: 1,
+      due_date: dueDate,
+      status: 'pending',
+      transaction_id: null,
+      account_id: 3,
+      account_name: 'Titoli',
+      currency_iso: 'EUR',
+      category_name: null,
+      payee_name: 'Affitti',
+      amount: -500,
+      memo: null,
+      frequency: 'monthly',
+      paused: false,
+      ...extra,
+    };
+  }
+
+  it('groups reminders overdue-first with an explicit count and deep links', () => {
+    const root = render(ANNUAL, ACCOUNTS, [
+      occ(11, shiftIso(20)), // upcoming, later
+      occ(10, shiftIso(-30)), // overdue
+      occ(12, shiftIso(0)), // today
+      occ(13, shiftIso(-10), { status: 'recorded' }), // settled: excluded
+      occ(14, shiftIso(-5), { status: 'skipped' }), // cancelled: excluded
+      occ(15, shiftIso(-1), { paused: true }), // paused rule: excluded
+    ]);
+    const groups = root.querySelectorAll('[data-testid="reminder-group"]');
+    expect(groups.length).toBe(3);
+    expect(Array.from(groups).map((g) => g.getAttribute('data-group'))).toEqual([
+      'overdue',
+      'today',
+      'upcoming',
+    ]);
+    // The overdue group is explicit in TEXT and carries its count.
+    const overdue = groups[0];
+    expect(overdue.querySelector('.reminder-group__title')?.textContent).toContain('In ritardo');
+    expect(overdue.querySelector('.reminder-group__count')?.textContent).toBe('(1)');
+    // One row per group, deep-linked at the occurrence, with the due
+    // date, the payee and the signed amount.
+    const row = overdue.querySelector('[data-testid="reminder-row"]')!;
+    expect(row.getAttribute('href')).toContain('occurrence=10');
+    expect(row.textContent).toContain(shiftIso(-30));
+    expect(row.textContent).toContain('Affitti');
+    expect(row.textContent).toContain('500,00');
+    // The recorded/skipped/paused occurrences never render.
+    expect(root.querySelectorAll('[data-testid="reminder-row"]').length).toBe(3);
+    // The full-schedule link is always there.
+    expect(root.querySelector('[data-testid="reminders-schedule"]')?.getAttribute('href')).toContain(
+      '/schedule',
+    );
+  });
+
+  it('caps each group at the preview limit and reports the overflow', () => {
+    const root = render(ANNUAL, ACCOUNTS, [
+      occ(1, shiftIso(-30)),
+      occ(2, shiftIso(-25)),
+      occ(3, shiftIso(-20)),
+      occ(4, shiftIso(-15)),
+      occ(5, shiftIso(-10)),
+    ]);
+    const overdue = root.querySelector('[data-testid="reminder-group"]')!;
+    expect(overdue.querySelectorAll('[data-testid="reminder-row"]').length).toBe(3);
+    expect(overdue.querySelector('[data-testid="reminder-more"]')?.textContent).toContain('2');
+  });
+
+  it('shows the no-reminders state when nothing is pending', () => {
+    const root = render(ANNUAL, ACCOUNTS, [
+      occ(1, shiftIso(-3), { status: 'recorded' }),
+      occ(2, shiftIso(-2), { status: 'skipped' }),
+    ]);
+    expect(root.querySelector('[data-testid="reminders-empty"]')).toBeTruthy();
+    expect(root.querySelector('[data-testid="reminder-row"]')).toBeNull();
+    expect(root.querySelector('[data-testid="reminders-schedule"]')).toBeTruthy();
+  });
+
+  it('keeps its own error state and retries without touching the page', () => {
+    const fixture = TestBed.createComponent(OverviewComponent);
+    // The reminders request is SEPARATE from the page forkJoin: the
+    // main four stay healthy while it fails.
+    const infoReq = http.expectOne('/api/v1/database/info');
+    const healthReq = http.expectOne('/api/v1/health');
+    const annualReq = http.expectOne('/api/v1/owned/reports/annual');
+    const accountsReq = http.expectOne('/api/v1/owned/accounts');
+    const occReq = http.expectOne('/api/v1/owned/occurrences');
+    healthReq.flush({
+      status: 'ok',
+      checks: [{ name: 'database_file', ok: true, detail: '61440 bytes' }],
+    });
+    infoReq.flush(INFO);
+    annualReq.flush(ANNUAL);
+    accountsReq.flush(ACCOUNTS);
+    occReq.flush('boom', { status: 500, statusText: 'Server Error' });
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('[data-testid="reminders-error"]')).toBeTruthy();
+    // The independent areas rendered regardless (the #17 clause).
+    expect(root.querySelector('[data-testid="financial-year"]')).toBeTruthy();
+    // Retry re-fires the card's own request only.
+    (root.querySelector('[data-testid="reminders-error"] button') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    http.expectOne('/api/v1/owned/occurrences').flush([]);
+    fixture.detectChanges();
+    expect(root.querySelector('[data-testid="reminders-empty"]')).toBeTruthy();
+    expect(root.querySelector('[data-testid="reminders-error"]')).toBeNull();
   });
 });

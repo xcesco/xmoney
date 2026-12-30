@@ -274,6 +274,22 @@ describe('ScheduleComponent', () => {
     expect(recorded?.querySelector('[data-testid="schedule-record"]')).toBeNull();
   });
 
+  it('highlights the deep-linked occurrence (dashboard reminders, issue #15)', async () => {
+    // The reminders card deep-links `/schedule?occurrence=<id>`: the
+    // row scrolls into view and keeps a highlight class. The lookup
+    // runs in a microtask after the signal writes, so the assertion
+    // waits one tick.
+    routeParams = { occurrence: '12' };
+    const { root } = render();
+    const row = Array.from(rows(root, 'schedule-occurrence-row')).find(
+      (candidate) => candidate.getAttribute('data-id') === '12',
+    );
+    expect(row).toBeTruthy();
+    await vi.waitFor(() => {
+      expect(row!.classList.contains('occurrence-row--linked')).toBe(true);
+    });
+  });
+
   it('skips a pending occurrence (PATCH status) and restores it', () => {
     const { fixture, root } = render();
     root.querySelector<HTMLButtonElement>('[data-testid="schedule-skip"]')!.click();

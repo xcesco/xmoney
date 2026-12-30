@@ -208,6 +208,44 @@ test.describe('Dashboard', () => {
     await page.reload();
     await expect(page.getByTestId('quick-action-row')).toHaveCount(3);
   });
+
+  test('reminders card groups pending occurrences and deep-links the schedule (issue #15)', async ({
+    page,
+  }) => {
+    // Seed the ETL like the other Dashboard tests (the card reads the
+    // scheduler's own occurrences; the real source's TRN families
+    // backfill recurrences, so pending due dates exist).
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+    await page.goto('/dashboard');
+    await expect(page.getByTestId('reminders-card')).toBeVisible();
+    // Wait the card's own request out (it has its loading state).
+    await expect(page.getByTestId('reminders-loading')).toBeHidden();
+    const empty = page.getByTestId('reminders-empty');
+    const groups = page.getByTestId('reminder-group');
+    if (await empty.isVisible()) {
+      expect(await groups.count()).toBe(0);
+    } else {
+      // Shape-based: at least one group, every group heading carries
+      // its explicit count, and rows deep-link the schedule AT the
+      // occurrence (the highlight contract, asserted on arrival).
+      expect(await groups.count()).toBeGreaterThan(0);
+      await expect(groups.first().locator('.reminder-group__title')).toContainText(/\(\d+\)/);
+      const row = page.getByTestId('reminder-row').first();
+      const href = await row.getAttribute('href');
+      expect(href).toMatch(/\/schedule\?occurrence=\d+/);
+      await row.click();
+      await expect(page).toHaveURL(/\/schedule\?occurrence=\d+/);
+      const occId = href!.match(/occurrence=(\d+)/)![1];
+      await expect(
+        page.locator(`[data-testid="schedule-occurrence-row"][data-id="${occId}"]`),
+      ).toHaveClass(/occurrence-row--linked/);
+    }
+    // The full-schedule link is always on the card.
+    await page.goto('/dashboard');
+    await expect(page.getByTestId('reminders-loading')).toBeHidden();
+    await expect(page.getByTestId('reminders-schedule')).toHaveAttribute('href', '/schedule');
+  });
 });
 
 test.describe('Database Explorer', () => {

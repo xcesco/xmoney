@@ -198,3 +198,11 @@
   font-size: var(--xmoney-text-sm-size);
   color: var(--xmoney-text-muted);
 }
+// Issue #15: the dashboard reminders card deep-links here with
+// `?occurrence=<id>` — the row scrolls into view and gets this
+// persistent highlight (the "direct access to the selected
+// occurrence" contract).
+.occurrence-row--linked {
+  outline: var(--xmoney-focus-ring);
+  outline-offset: -2px;
+}

@@ -3023,3 +3023,75 @@ in MiB and %) is measured in issue #12.
   `overview.component.scss` stays under the 4 kB warn line.
   Synthetic data only per the acceptance (the component fixtures;
   the e2e asserts shapes, never figures).
+
+## ADR-048 — Reminders: the scheduler's own occurrences grouped locally, a local-date boundary and the `?occurrence=` deep link (issue #15)
+
+- **Status**: accepted (2026-12-30, wave 4)
+- **Context**: the Home epic (#17) asks for «Promemoria» on
+  /dashboard using the same occurrences and payment status as the
+  existing scheduler: overdue items first (explicit text + count),
+  then due-today and upcoming payments and deposits ordered by due
+  date within each group; settled/cancelled excluded; refreshed
+  after payment, rescheduling or dismissal; a compact preview, a
+  link to the full schedule and direct access to the selected
+  occurrence; the local date boundary and recurring-without-
+  duplicates tested.
+- **Decision** (frontend-only — no migration, no endpoint, no
+  desktop command):
+  - **The scheduler's vocabulary, verbatim**: the card reads
+    `GET /owned/occurrences` (Task 010) and renders **pending,
+    non-paused** occurrences — «settled or cancelled» maps to
+    `recorded`/`skipped`, and a paused rule leaves the schedule
+    (its occurrences carry `paused`).
+  - **Pure module `core/reminders.ts`**: `buildReminders(occurrences,
+    today)` filters, dedups on `(recurrence_id, due_date)` (a
+    recurring payment never nags twice for the same date; the
+    different due dates of one rule stay separate reminders),
+    groups against the local today (overdue/today/upcoming, empty
+    groups drop — the card's no-reminders state is
+    `groups.length === 0`), sorts each group by due date with the
+    id tie-breaker and reports the preview overflow
+    (`REMINDER_PREVIEW_LIMIT` = 3 rows per group).
+  - **The local-date boundary**: the module's `localTodayIso()`
+    composes the LOCAL calendar date (`getFullYear`/`getMonth`/
+    `getDate`, zero-padded) — deliberately NOT the schedule
+    page's `todayIso()` (a UTC `toISOString()` slice). The
+    acceptance asks the local boundary to be tested, and a due
+    date is a local calendar day in Money's world; the
+    divergence (the schedule's overdue badge stays UTC-based)
+    is recorded here, not hidden.
+  - **Independent states**: the card owns its request — a
+    separate `loadReminders()` with its own loading/error
+    signals and retry button, so a schedule failure never hides
+    the rest of the dashboard (the #17 clause; the overview's
+    main forkJoin is untouched). «Refresh after payment,
+    rescheduling or dismissal» is the lazy-route remount: the
+    dashboard refetches on navigation, the same clause as
+    #13/#14.
+  - **Direct access**: every preview row deep-links
+    `/schedule?occurrence=<id>`; the schedule page reads the
+    param once at field init and, after its load, scrolls the
+    row into view and adds `.occurrence-row--linked` — the
+    lookup RETRIES on a short timeout chain: a single queued
+    microtask is NOT ordered after the browser's
+    change-detection tick (the first e2e run found the row
+    class-less after 15 s; vitest's `vi.waitFor` had masked
+    it). The «Vai allo scadenzario» link is
+    always present on the card (also in the empty state).
+  - **Typed i18n**: the group heading keys route through the
+    `REMINDER_GROUP_LABELS` const (the TS2345 concatenation
+    trap); the count is a plain `({{ n }})` span and the
+    overflow note uses the repo's `{n}` interpolation.
+- **Consequences**: vitest 616 → **631** (41 files — new
+  reminders spec **10**, overview spec 17 → **21**, schedule
+  spec +1: the deep-link highlight). e2e 82 → **83** (shape-
+  based: the card waits its own request out, then either the
+  no-reminders state or groups with counts; the row click lands
+  on `/schedule?occurrence=…` with the highlighted row). Smoke
+  **128**, cargo workspace **283**, desktop **6**, commands
+  **105**, schema **15**, version 0.1.0 unchanged. Initial
+  bundle 760.79 → **761.65 kB** (warn-only against the 600 kB
+  line — the 7×2 new i18n keys; the 1 MB error budget holds);
+  `overview.component.scss` and `schedule.component.scss` stay
+  under the 4 kB warn line. Synthetic data only per the
+  acceptance (the e2e asserts shapes, never figures).

@@ -190,3 +190,93 @@ mat-card-content > button {
   flex-wrap: wrap;
   gap: 0.75rem;
 }
+
+// --- Reminders card (issue #15) -------------------------------------
+
+.reminders-state {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  align-items: flex-start;
+
+  p {
+    margin: 0;
+    font-size: 0.9rem;
+  }
+}
+
+.reminders-empty {
+  margin: 0 0 0.75rem;
+  font-size: 0.9rem;
+  color: var(--xmoney-text-muted);
+}
+
+.reminder-group {
+  & + & {
+    margin-top: 0.75rem;
+  }
+
+  &__title {
+    display: flex;
+    align-items: baseline;
+    gap: 0.4rem;
+    margin: 0 0 0.35rem;
+    font-size: 0.85rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--xmoney-text-muted);
+  }
+
+  &__count {
+    font-variant-numeric: tabular-nums;
+  }
+
+  &__more {
+    margin: 0.25rem 0 0;
+    font-size: 0.8rem;
+    color: var(--xmoney-text-muted);
+  }
+}
+
+.reminder-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+
+  li + li {
+    border-top: 1px solid var(--xmoney-border);
+  }
+}
+
+.reminder-row {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  padding: 0.4rem 0;
+  text-decoration: none;
+  color: inherit;
+
+  &:hover .reminder-row__name {
+    text-decoration: underline;
+  }
+
+  &__due {
+    font-variant-numeric: tabular-nums;
+    font-size: 0.85rem;
+    white-space: nowrap;
+  }
+
+  &__name {
+    flex: 1;
+    font-size: 0.9rem;
+    overflow-wrap: anywhere;
+  }
+
+  &__amount {
+    white-space: nowrap;
+  }
+}
+
+mat-card-content > a {
+  margin-top: 0.75rem;
+}

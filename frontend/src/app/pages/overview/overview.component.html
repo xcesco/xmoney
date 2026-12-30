@@ -165,6 +165,85 @@
         </mat-card-content>
       </mat-card>
 
+      <!-- Issue #15 (Promemoria): the scheduler's pending occurrences,
+           overdue first with an explicit count, then today and
+           upcoming. Every row deep-links the schedule page AT the
+           occurrence (scroll + highlight); the card keeps its own
+           loading/error states so a schedule failure never hides the
+           rest of the dashboard. -->
+      <mat-card data-testid="reminders-card">
+        <mat-card-header>
+          <mat-card-title>{{ settings.t('overview.reminders.title') }}</mat-card-title>
+        </mat-card-header>
+        <mat-card-content>
+          @if (remindersLoading()) {
+            <div class="reminders-state" data-testid="reminders-loading">
+              <mat-progress-spinner mode="indeterminate" diameter="24" />
+            </div>
+          } @else if (remindersError(); as reminderError) {
+            <div class="reminders-state" data-testid="reminders-error">
+              <p>
+                <strong>{{ settings.t('common.error') }}:</strong> {{ reminderError }}
+              </p>
+              <button mat-stroked-button type="button" (click)="loadReminders()">
+                {{ settings.t('common.retry') }}
+              </button>
+            </div>
+          } @else if (reminderGroups().length === 0) {
+            <p class="reminders-empty" data-testid="reminders-empty">
+              {{ settings.t('overview.reminders.empty') }}
+            </p>
+          } @else {
+            @for (group of reminderGroups(); track group.key) {
+              <div
+                class="reminder-group"
+                [attr.data-group]="group.key"
+                data-testid="reminder-group"
+              >
+                <h3 class="reminder-group__title">
+                  {{ settings.t(group.labelKey) }}
+                  <span class="reminder-group__count">({{ group.items.length }})</span>
+                </h3>
+                <ul class="reminder-list">
+                  @for (item of reminderPreview(group); track item.id) {
+                    <li>
+                      <a
+                        class="reminder-row"
+                        [routerLink]="['/schedule']"
+                        [queryParams]="{ occurrence: item.id }"
+                        data-testid="reminder-row"
+                      >
+                        <span class="reminder-row__due">{{ item.due_date }}</span>
+                        <span class="reminder-row__name">
+                          {{ item.payee_name ?? item.memo ?? item.account_name }}
+                        </span>
+                        <xm-amount
+                          class="reminder-row__amount"
+                          [value]="item.amount"
+                          [currency]="item.currency_iso"
+                        />
+                      </a>
+                    </li>
+                  }
+                </ul>
+                @if (group.hidden > 0) {
+                  <p class="reminder-group__more" data-testid="reminder-more">
+                    {{
+                      settings.t('overview.reminders.more', {
+                        n: group.hidden.toString(),
+                      })
+                    }}
+                  </p>
+                }
+              </div>
+            }
+          }
+          <a mat-stroked-button routerLink="/schedule" data-testid="reminders-schedule">
+            {{ settings.t('overview.reminders.viewSchedule') }}
+          </a>
+        </mat-card-content>
+      </mat-card>
+
       <mat-card>
         <mat-card-header>
           <mat-card-title>{{ settings.t('overview.backendStatus') }}</mat-card-title>

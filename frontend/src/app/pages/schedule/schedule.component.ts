@@ -139,6 +139,11 @@ export class ScheduleComponent {
   private readonly prefillParam = this.route.snapshot.queryParamMap.get('recurrenceFrom');
   private prefillOpen = false;
 
+  /** The `?occurrence=<id>` deep link of the dashboard reminders card
+   *  (issue #15): scroll the row into view and highlight it. */
+  private readonly occurrenceParam = this.route.snapshot.queryParamMap.get('occurrence');
+  private occurrenceLinked = false;
+
   constructor() {
     this.load();
   }
@@ -166,6 +171,7 @@ export class ScheduleComponent {
           }
           this.loading.set(false);
           this.openPrefilledDialog();
+          this.highlightLinkedOccurrence();
         },
         error: (err: unknown) => {
           this.errorMessage.set(err instanceof Error ? err.message : String(err));
@@ -272,6 +278,34 @@ export class ScheduleComponent {
           error: () => this.notify(this.settings.t('schedule.actionFailed')),
         });
       });
+  }
+
+  /**
+   * Scrolls the deep-linked occurrence row into view and marks it.
+   * The row renders on a change-detection tick AFTER the signal
+   * writes above — and in the browser that tick is NOT guaranteed to
+   * precede a single queued microtask (the first e2e run found the
+   * row class-less after 15 s). The lookup therefore retries on a
+   * short timeout chain (the component-side twin of the e2e
+   * `expect.poll` idiom), which is deterministic in the specs too.
+   */
+  private highlightLinkedOccurrence(attempt = 0): void {
+    const id = this.occurrenceParam;
+    if (id === null || this.occurrenceLinked) return;
+    const row = document.querySelector(
+      `[data-testid="schedule-occurrence-row"][data-id="${id}"]`,
+    );
+    if (row !== null) {
+      this.occurrenceLinked = true;
+      // happy-dom ships no scroll geometry: the optional call keeps
+      // the highlight (the assertion target) independent of it.
+      row.scrollIntoView?.({ block: 'center' });
+      row.classList.add('occurrence-row--linked');
+      return;
+    }
+    if (attempt < 20) {
+      setTimeout(() => this.highlightLinkedOccurrence(attempt + 1), 25);
+    }
   }
 
   protected togglePaused(recurrence: OwnedRecurrence): void {

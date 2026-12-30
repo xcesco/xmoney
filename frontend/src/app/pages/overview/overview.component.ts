@@ -1,4 +1,4 @@
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import {
   MatCard,
   MatCardContent,
@@ -20,7 +20,14 @@ import {
   DatabaseInfo,
   HealthResponse,
   OwnedAccount,
+  OwnedOccurrence,
 } from '../../core/models';
+import {
+  REMINDER_PREVIEW_LIMIT,
+  ReminderGroup,
+  buildReminders,
+  localTodayIso,
+} from '../../core/reminders';
 import { SettingsService } from '../../core/settings.service';
 import { FavoriteAccountsService } from '../../core/favorite-accounts.service';
 import { UiPreferencesService } from '../../core/ui-preferences.service';
@@ -78,6 +85,10 @@ export class OverviewComponent {
   protected readonly settings = inject(SettingsService);
   protected readonly favorites = inject(FavoriteAccountsService);
   private readonly dialog = inject(MatDialog);
+  // `loadReminders()` also runs from the card's retry button (a click
+  // callback, no injection context): the no-argument form would throw
+  // NG0203 there (the Task 006 lesson).
+  private readonly destroyRef = inject(DestroyRef);
 
   /** Entity-catalogue pictogram per health check result (Task 016). */
   protected checkIcon(ok: boolean): string {
@@ -108,6 +119,30 @@ export class OverviewComponent {
   });
 
   protected readonly formatBytes = formatBytes;
+
+  // -- Reminders (issue #15) --------------------------------------------------
+
+  /**
+   * The scheduler's own occurrences (`GET /owned/occurrences`) — the
+   * same pending/recorded/skipped vocabulary the schedule page
+   * renders. The request is SEPARATE from the page forkJoin: a
+   * schedule failure must not hide the rest of the dashboard (the
+   * #17 independent-states clause), so the card owns its loading and
+   * error signals and its retry.
+   */
+  protected readonly reminders = signal<OwnedOccurrence[]>([]);
+  protected readonly remindersLoading = signal(true);
+  protected readonly remindersError = signal<string | null>(null);
+
+  /** Overdue first, then today, then upcoming (the pure grouping). */
+  protected readonly reminderGroups = computed<ReminderGroup[]>(() =>
+    buildReminders(this.reminders(), localTodayIso()),
+  );
+
+  /** The compact preview: at most `REMINDER_PREVIEW_LIMIT` rows/group. */
+  protected reminderPreview(group: ReminderGroup): readonly OwnedOccurrence[] {
+    return group.items.slice(0, REMINDER_PREVIEW_LIMIT);
+  }
 
   // -- Frequent operations (issue #13) ---------------------------------------
 
@@ -143,6 +178,26 @@ export class OverviewComponent {
     // Runs in the injection context, so `takeUntilDestroyed()` below binds
     // to this component's lifecycle.
     this.load();
+    this.loadReminders();
+  }
+
+  /** The reminders card's own request (independent loading/error). */
+  loadReminders(): void {
+    this.remindersLoading.set(true);
+    this.remindersError.set(null);
+    this.api
+      .ownedOccurrences()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (occurrences) => {
+          this.reminders.set(occurrences);
+          this.remindersLoading.set(false);
+        },
+        error: (err: unknown) => {
+          this.remindersError.set(err instanceof Error ? err.message : String(err));
+          this.remindersLoading.set(false);
+        },
+      });
   }
 
   load(): void {

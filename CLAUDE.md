@@ -2316,3 +2316,38 @@ stay deferred).
   initial bundle **760.79 kB** (warn-only vs 600 kB — the 13×2
   new i18n keys; the 1 MB error budget holds) ·
   `overview.component.scss` under the 4 kB warn line.
+
+## Frontend pitfalls (issue #15 — reminders, ADR-048)
+
+- **The reminders card owns its request** (a separate
+  `loadReminders()` with its own loading/error/retry signals):
+  the #17 independent-states clause — a schedule failure must
+  not hide the rest of the dashboard. Every overview-spec test
+  now ALSO flushes `GET /owned/occurrences` (the
+  `afterEach(http.verify())` family); `flushAll`/`render` grew
+  a third `occurrences` parameter.
+- **The local-date boundary lives in the pure module**:
+  `core/reminders.ts` `localTodayIso()` composes the LOCAL
+  calendar date — the schedule page's `todayIso()` stays a UTC
+  `toISOString()` slice by design (both coexist; the acceptance
+  tests the local one). The dedup key is
+  `(recurrence_id, due_date)` — the tie-break test must use
+  TWO rules, or the dedup collapses a same-rule same-date pair
+  before the sort ever sees it (vitest caught it).
+- **The `?occurrence=<id>` deep link** (schedule page): the row
+  renders on the change-detection tick AFTER the signal writes,
+  and in the browser a single `queueMicrotask` is NOT ordered
+  after that tick (the first e2e run found the row class-less
+  after 15 s; vitest's `vi.waitFor` masked it). The scroll +
+  `.occurrence-row--linked` lookup therefore RETRIES on a
+  25 ms timeout chain (20 attempts) — the component-side twin
+  of the e2e `expect.poll` idiom. happy-dom has no scroll
+  geometry → `row.scrollIntoView?.(...)`.
+- Baselines after #15: vitest **631** (41 files — reminders
+  spec 10, overview spec 21, schedule spec +1) · e2e **83** ·
+  smoke **128** · cargo workspace **283** / desktop **6** /
+  commands **105** / schema **15** unchanged (frontend-only) ·
+  initial bundle **761.65 kB** (warn-only vs 600 kB — the 7×2
+  new i18n keys; the 1 MB error budget holds) ·
+  `overview.component.scss` + `schedule.component.scss` under
+  the 4 kB warn line.

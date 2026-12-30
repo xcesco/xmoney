@@ -1202,3 +1202,56 @@ schema version 15 · version 0.1.0 · initial bundle 760.79 kB
 (warn-only).
 
 Wave 4 continues: next **#15 — Reminders**.
+
+### Wave 4 — #15 complete (2026-12-30); Promemoria is in (Home T04)
+
+- **Issue #15 — Reminders for overdue and upcoming payments and
+  deposits, frontend-only (ADR-048)**: the dashboard gains the
+  «Promemoria» card over the scheduler's OWN occurrences
+  (`GET /owned/occurrences` — the same pending/recorded/skipped
+  vocabulary the schedule page renders). A PURE module
+  (`core/reminders.ts`) filters pending ∧ non-paused, dedups on
+  `(recurrence_id, due_date)` (a recurring payment never nags
+  twice for the same date), groups against the LOCAL today
+  (overdue FIRST with an explicit count, then today, then
+  upcoming — due-date order + id tie-breaker within each group,
+  empty groups drop) and reports the preview overflow
+  (`REMINDER_PREVIEW_LIMIT` = 3 rows/group, «… altri N» note).
+  `localTodayIso()` composes the local calendar date — the
+  schedule page's `todayIso()` stays UTC by design (the
+  acceptance's local-boundary clause is the module's job).
+- **The card owns its request** (separate `loadReminders()` +
+  its own loading/error/retry): the #17 independent-states
+  clause — a schedule failure never hides the rest of the
+  dashboard. Refresh after payment/rescheduling/dismissal is
+  the lazy-route remount (the #13/#14 clause). Every preview
+  row deep-links `/schedule?occurrence=<id>`; the schedule
+  page reads the param once at field init and, after its load,
+  scrolls the row into view + `.occurrence-row--linked` via a
+  RETRYING lookup (a single queued microtask is NOT ordered
+  after the browser's change-detection tick — the first e2e
+  run caught it). The «Vai allo scadenzario» link is always
+  on the card.
+
+Tests: vitest 616 → **631** (41 files — new reminders spec
+**10**, overview spec 17 → **21**: the overdue-first grouping
+with the explicit count and the occurrence deep links, the
+preview cap + overflow note, the no-reminders state, the
+card-local error + retry; schedule spec +1: the deep-link
+highlight) · e2e 82 → **83** (clean volumes: shape-based —
+the card waits its own request out, then either the empty
+state or groups with counts; the row click lands on
+`/schedule?occurrence=…` with the highlighted row) · smoke
+**128** · cargo workspace **283** · desktop **6** · commands
+**105** · schema version **15** — unchanged (frontend-only) ·
+version 0.1.0 · initial bundle **761.65 kB** (warn-only — the
+7×2 new i18n keys; the 1 MB error budget holds) ·
+`overview.component.scss` and `schedule.component.scss` under
+the 4 kB warn line. Synthetic data only per the acceptance.
+
+**Post-#15 baseline**: cargo workspace 283 · desktop 6 · vitest
+631 (41 files) · e2e 83 · smoke 128 · desktop commands 105 ·
+schema version 15 · version 0.1.0 · initial bundle 761.65 kB
+(warn-only).
+
+Wave 4 continues: next **#16 — Current financial position**.
