@@ -1,6 +1,9 @@
 import { HttpClientTestingModule, HttpTestingController } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
-import { provideZonelessChangeDetection } from '@angular/core';
+import {
+  provideZonelessChangeDetection,
+  WritableSignal,
+} from '@angular/core';
 import { ActivatedRoute, provideRouter } from '@angular/router';
 import {
   MAT_DIALOG_DATA,
@@ -8,9 +11,16 @@ import {
 } from '@angular/material/dialog';
 
 import {
+  adjacentIso,
+  MonthAnchor,
+  ViewMode,
+} from '../../core/calendar';
+import {
   CashFlowProjection,
   OwnedAccount,
   OwnedCategory,
+  OwnedClassification,
+  OwnedClassificationItem,
   OwnedOccurrence,
   OwnedPayee,
   OwnedRecurrence,
@@ -109,6 +119,10 @@ const ACCOUNTS: OwnedAccount[] = [
 
 const CATEGORIES: OwnedCategory[] = [category({ id: 3, name: 'Stipendio', source_id: 12 })];
 const PAYEES: OwnedPayee[] = [payee({ id: 1, name: 'Datore Test', source_id: 101 })];
+// Issue #33: the reused transaction dialog needs the classification
+// vocabulary — empty is a valid (honest) vocabulary.
+const CLASSIFICATIONS: OwnedClassification[] = [];
+const CLASSIFICATION_ITEMS: OwnedClassificationItem[] = [];
 
 const RECURRENCES: OwnedRecurrence[] = [
   recurrence({ id: 1 }),
@@ -196,7 +210,8 @@ describe('ScheduleComponent', () => {
 
   afterEach(() => http.verify());
 
-  /** Flushes the five load() GETs (all handles grabbed before flushing). */
+  /** Flushes the seven load() GETs (all handles grabbed before
+   *  flushing — the cancelled-siblings family, issue #33 grew it). */
   function flushLoad(
     recurrences: OwnedRecurrence[] = RECURRENCES,
     occurrences: OwnedOccurrence[] = OCCURRENCES,
@@ -206,11 +221,15 @@ describe('ScheduleComponent', () => {
     const a = http.expectOne('/api/v1/owned/accounts');
     const c = http.expectOne('/api/v1/owned/categories');
     const p = http.expectOne('/api/v1/owned/payees');
+    const cl = http.expectOne('/api/v1/owned/classifications');
+    const ci = http.expectOne('/api/v1/owned/classification-items');
     r.flush(recurrences);
     o.flush(occurrences);
     a.flush(ACCOUNTS);
     c.flush(CATEGORIES);
     p.flush(PAYEES);
+    cl.flush(CLASSIFICATIONS);
+    ci.flush(CLASSIFICATION_ITEMS);
   }
 
   function render(occurrences: OwnedOccurrence[] = OCCURRENCES) {
@@ -580,6 +599,390 @@ describe('ScheduleComponent', () => {
     const inc = rowWith(root, '17').querySelector('[data-direction]')!;
     expect(inc.getAttribute('data-direction')).toBe('in');
     expect(inc.textContent).toContain('Incasso');
+  });
+
+  // -- Calendar view (issue #33) -------------------------------------------
+
+  /** The component's protected calendar surface (the intersection-cast
+   *  pattern — #19's ReportsInternal family). */
+  type ScheduleInternal = ScheduleComponent & {
+    calendarAnchor: WritableSignal<MonthAnchor>;
+    accountFilter: WritableSignal<number | null>;
+    viewMode: WritableSignal<ViewMode>;
+    selectedDay: WritableSignal<string | null>;
+  };
+
+  function castInternal(fixture: { componentInstance: unknown }): ScheduleInternal {
+    return fixture.componentInstance as unknown as ScheduleInternal;
+  }
+
+  /** Switches the schedule to the calendar view. */
+  function switchToCalendar(
+    fixture: { componentInstance: unknown; detectChanges(): void },
+    root: HTMLElement,
+  ): void {
+    root
+      .querySelector<HTMLButtonElement>('[data-testid="schedule-view-calendar"]')!
+      .click();
+    fixture.detectChanges();
+  }
+
+  function dayCell(root: HTMLElement, iso: string): HTMLElement {
+    return root.querySelector(
+      `[data-testid="calendar-day"][data-iso="${iso}"]`,
+    ) as HTMLElement;
+  }
+
+  it('switches between the agenda list and the calendar, persisting the choice', () => {
+    const { fixture, root } = render();
+    expect(castInternal(fixture).viewMode()).toBe('list');
+    expect(rows(root, 'schedule-occurrence-row').length).toBe(2);
+    expect(rows(root, 'calendar-grid').length).toBe(0);
+
+    switchToCalendar(fixture, root);
+    expect(rows(root, 'calendar-grid').length).toBe(1);
+    expect(rows(root, 'schedule-occurrence-row').length).toBe(0);
+
+    // The ADR-017 write-back effect is anchored to the service injector.
+    TestBed.flushEffects();
+    expect(localStorage.getItem('schedule.viewMode')).toBe('"calendar"');
+
+    // A re-created page (reload) comes back in the persisted view.
+    const second = TestBed.createComponent(ScheduleComponent);
+    flushLoad();
+    second.detectChanges();
+    expect(rows(second.nativeElement as HTMLElement, 'calendar-grid').length).toBe(1);
+
+    // …and switching back works the same way.
+    root
+      .querySelector<HTMLButtonElement>('[data-testid="schedule-view-list"]')!
+      .click();
+    fixture.detectChanges();
+    expect(rows(root, 'calendar-grid').length).toBe(0);
+    expect(rows(root, 'schedule-occurrence-row').length).toBe(2);
+  });
+
+  it('renders the Monday-first grid, leap February included', () => {
+    const { fixture, root } = render();
+    switchToCalendar(fixture, root);
+    castInternal(fixture).calendarAnchor.set({ year: 2024, month: 2 });
+    fixture.detectChanges();
+
+    expect(
+      root.querySelector('[data-testid="calendar-month"]')?.textContent,
+    ).toContain('Febbraio 2024');
+    const headers = Array.from(root.querySelectorAll('.calendar-weekdays th')).map(
+      (th) => th.textContent?.trim().toLowerCase() ?? '',
+    );
+    expect(headers).toHaveLength(7);
+    expect(headers[0]).toContain('lun');
+    expect(headers[6]).toContain('dom');
+
+    const days = root.querySelectorAll('[data-testid="calendar-day"]');
+    expect(days.length % 7).toBe(0);
+    // 2024-02-01 is a Thursday: the Monday-first grid leads on 2024-01-29.
+    expect(days[0].getAttribute('data-iso')).toBe('2024-01-29');
+    expect((days[days.length - 1] as HTMLElement).getAttribute('data-iso')).toBe(
+      '2024-03-03',
+    );
+    expect(
+      root.querySelectorAll('.calendar-cell[data-in-month="true"]').length,
+    ).toBe(29);
+  });
+
+  it('marks today once and gives the grid exactly one tab stop', () => {
+    const { fixture, root } = render();
+    switchToCalendar(fixture, root);
+    const today = todayIso();
+    const todayCell = dayCell(root, today);
+    expect(todayCell.getAttribute('data-today')).toBe('true');
+    expect(todayCell.getAttribute('aria-current')).toBe('date');
+    // The default anchor is the current month: today IS the roving cell.
+    const roving = root.querySelectorAll(
+      '[data-testid="calendar-day"][tabindex="0"]',
+    );
+    expect(roving).toHaveLength(1);
+    expect(roving[0].getAttribute('data-iso')).toBe(today);
+  });
+
+  it('navigates months across the year boundary and back to today', () => {
+    const { fixture, root } = render();
+    switchToCalendar(fixture, root);
+    const internal = castInternal(fixture);
+    internal.calendarAnchor.set({ year: 2026, month: 12 });
+    fixture.detectChanges();
+    expect(
+      root.querySelector('[data-testid="calendar-month"]')?.textContent,
+    ).toContain('Dicembre 2026');
+
+    root
+      .querySelector<HTMLButtonElement>('[data-testid="calendar-next"]')!
+      .click();
+    fixture.detectChanges();
+    expect(internal.calendarAnchor()).toEqual({ year: 2027, month: 1 });
+    expect(
+      root.querySelector('[data-testid="calendar-month"]')?.textContent,
+    ).toContain('Gennaio 2027');
+
+    root
+      .querySelector<HTMLButtonElement>('[data-testid="calendar-prev"]')!
+      .click();
+    root
+      .querySelector<HTMLButtonElement>('[data-testid="calendar-prev"]')!
+      .click();
+    fixture.detectChanges();
+    expect(internal.calendarAnchor()).toEqual({ year: 2026, month: 11 });
+
+    root.querySelector<HTMLButtonElement>('[data-testid="calendar-today"]')!.click();
+    fixture.detectChanges();
+    const today = todayIso();
+    expect(internal.calendarAnchor()).toEqual({
+      year: Number(today.slice(0, 4)),
+      month: Number(today.slice(5, 7)),
+    });
+    expect(dayCell(root, today).getAttribute('data-today')).toBe('true');
+  });
+
+  it('opens the day panel listing every distinct entry of the day', () => {
+    const items = [
+      occurrence({ id: 21, due_date: '2026-03-02', amount: 1500 }),
+      occurrence({
+        id: 22,
+        due_date: '2026-03-02',
+        amount: -40,
+        account_id: 2,
+        account_name: 'Altro Conto',
+      }),
+      occurrence({ id: 23, due_date: '2026-03-02', status: 'recorded', transaction_id: 50 }),
+      occurrence({ id: 24, due_date: '2026-03-02', status: 'skipped' }),
+    ];
+    const { fixture, root } = render(items);
+    switchToCalendar(fixture, root);
+    castInternal(fixture).calendarAnchor.set({ year: 2026, month: 3 });
+    fixture.detectChanges();
+
+    dayCell(root, '2026-03-02').click();
+    fixture.detectChanges();
+
+    const panel = root.querySelector('[data-testid="day-panel"]')!;
+    expect(panel.textContent).toContain('Operazioni programmate per');
+    expect(panel.textContent).toContain('marzo');
+    expect(dayCell(root, '2026-03-02').getAttribute('data-selected')).toBe('true');
+
+    // All four entries — including the two with the same payee.
+    const entries = rows(root, 'day-entry');
+    expect(entries.length).toBe(4);
+    expect(
+      Array.from(entries)
+        .map((entry) => entry.getAttribute('data-id'))
+        .sort(),
+    ).toEqual(['21', '22', '23', '24']);
+
+    // The estimated marker covers exactly the pending entries.
+    expect(panel.textContent?.match(/Prevista/g)?.length).toBe(2);
+
+    // Per-status actions: record/skip on pending, restore on skipped,
+    // edit on the recorded entry.
+    const entry = (id: string): HTMLElement =>
+      Array.from(entries).find((candidate) =>
+        candidate.getAttribute('data-id') === id,
+      ) as HTMLElement;
+    expect(entry('21').querySelector('[data-testid="schedule-record"]')).toBeTruthy();
+    expect(entry('21').querySelector('[data-testid="schedule-skip"]')).toBeTruthy();
+    expect(entry('24').querySelector('[data-testid="schedule-restore"]')).toBeTruthy();
+    expect(entry('23').querySelector('[data-testid="day-entry-edit"]')).toBeTruthy();
+  });
+
+  it('collapses a crowded day to three chips and an overflow badge', () => {
+    const items = [31, 32, 33, 34, 35].map((id) =>
+      occurrence({ id, due_date: '2026-03-02' }),
+    );
+    const { fixture, root } = render(items);
+    switchToCalendar(fixture, root);
+    castInternal(fixture).calendarAnchor.set({ year: 2026, month: 3 });
+    fixture.detectChanges();
+
+    const cell = dayCell(root, '2026-03-02');
+    expect(cell.querySelectorAll('.calendar-chip').length).toBe(3);
+    expect(cell.querySelector('[data-testid="calendar-overflow"]')?.textContent).toContain(
+      '+2',
+    );
+    expect(cell.getAttribute('aria-label')).toContain('5');
+  });
+
+  it('offers creation on an empty day', () => {
+    const { fixture, root } = render();
+    switchToCalendar(fixture, root);
+    castInternal(fixture).calendarAnchor.set({ year: 2026, month: 3 });
+    fixture.detectChanges();
+    dayCell(root, '2026-03-15').click();
+    fixture.detectChanges();
+
+    expect(root.querySelector('[data-testid="day-panel-empty"]')).toBeTruthy();
+    expect(
+      root.querySelector('[data-testid="day-panel-new"]')?.textContent,
+    ).toContain('Nuovo pagamento o incasso');
+  });
+
+  it('creates a payment prefilled with the chosen date', async () => {
+    const { fixture, root } = render();
+    switchToCalendar(fixture, root);
+    castInternal(fixture).calendarAnchor.set({ year: 2026, month: 3 });
+    fixture.detectChanges();
+    dayCell(root, '2026-03-15').click();
+    fixture.detectChanges();
+    root.querySelector<HTMLButtonElement>('[data-testid="day-panel-new"]')!.click();
+    fixture.detectChanges();
+
+    // The dialog renders into the overlay (document.body), not the fixture.
+    const dialog = document.querySelector('app-transaction-dialog')!;
+    expect(
+      dialog.querySelector('[data-testid="transaction-dialog-title"]')?.textContent,
+    ).toContain('Nuovo movimento');
+    const dateInput = dialog.querySelector<HTMLInputElement>('[data-testid="dialog-date"]')!;
+    expect(dateInput.value).toBe('2026-03-15');
+
+    // Book it on «Conto Test» through the opened select panel.
+    (dialog.querySelector('[data-testid="dialog-account"]') as HTMLElement).click();
+    fixture.detectChanges();
+    const option = Array.from(document.querySelectorAll('mat-option')).find(
+      (candidate) => candidate.textContent?.includes('Conto Test'),
+    ) as HTMLElement;
+    option.click();
+    fixture.detectChanges();
+    const amount = dialog.querySelector<HTMLInputElement>('[data-testid="dialog-amount"]')!;
+    amount.value = '-1500';
+    amount.dispatchEvent(new Event('input'));
+    dialog.querySelector<HTMLButtonElement>('[data-testid="dialog-save"]')!.click();
+
+    await vi.waitFor(() => {
+      const post = http.expectOne(
+        (request) =>
+          request.url === '/api/v1/owned/transactions' && request.method === 'POST',
+      );
+      expect(post.request.body).toEqual({
+        account_id: 1,
+        category_id: null,
+        payee_id: null,
+        classification_1_id: null,
+        classification_2_id: null,
+        date: '2026-03-15',
+        amount: -1500,
+        memo: null,
+      });
+      post.flush({ ...TRANSACTION, date: '2026-03-15', amount: -1500 });
+    });
+    fixture.detectChanges();
+
+    // The dialog's afterClosed reloads the page (the shared load()).
+    await vi.waitFor(() => flushLoad());
+    fixture.detectChanges();
+    expect(dayCell(root, '2026-03-15').querySelectorAll('.calendar-chip').length).toBe(0);
+  });
+
+  it('records a pending entry from the day panel', () => {
+    const { fixture, root } = render();
+    switchToCalendar(fixture, root);
+    castInternal(fixture).calendarAnchor.set({ year: 2026, month: 11 });
+    fixture.detectChanges();
+    dayCell(root, '2026-11-01').click();
+    fixture.detectChanges();
+
+    rows(root, 'day-entry')[0]
+      .querySelector<HTMLButtonElement>('[data-testid="schedule-record"]')!
+      .click();
+    const post = http.expectOne('/api/v1/owned/occurrences/11/record');
+    expect(post.request.method).toBe('POST');
+    post.flush(TRANSACTION);
+    flushLoad(RECURRENCES, [
+      occurrence({ id: 11, due_date: '2026-11-01', status: 'recorded', transaction_id: 50 }),
+    ]);
+    fixture.detectChanges();
+
+    const entry = rows(root, 'day-entry')[0];
+    expect(entry.getAttribute('data-status')).toBe('recorded');
+    expect(entry.querySelector('[data-testid="schedule-record"]')).toBeNull();
+    expect(entry.querySelector('[data-testid="day-entry-edit"]')).toBeTruthy();
+  });
+
+  it('navigates the grid with the arrow keys', () => {
+    const { fixture, root } = render();
+    switchToCalendar(fixture, root);
+    const roving = root.querySelector<HTMLElement>(
+      '[data-testid="calendar-day"][tabindex="0"]',
+    )!;
+    const from = roving.getAttribute('data-iso')!;
+    roving.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+    );
+    fixture.detectChanges();
+    expect((document.activeElement as HTMLElement | null)?.getAttribute('data-iso')).toBe(
+      adjacentIso(from, 1),
+    );
+  });
+
+  it('applies the shared account filter to the calendar', () => {
+    const items = [
+      occurrence({
+        id: 21,
+        due_date: '2026-03-02',
+        account_id: 2,
+        account_name: 'Altro Conto',
+        amount: -80,
+      }),
+    ];
+    const { fixture, root } = render(items);
+    switchToCalendar(fixture, root);
+    castInternal(fixture).calendarAnchor.set({ year: 2026, month: 3 });
+    fixture.detectChanges();
+    expect(dayCell(root, '2026-03-02').querySelectorAll('.calendar-chip').length).toBe(1);
+
+    castInternal(fixture).accountFilter.set(1);
+    fixture.detectChanges();
+    expect(dayCell(root, '2026-03-02').querySelectorAll('.calendar-chip').length).toBe(0);
+    expect(dayCell(root, '2026-03-02').getAttribute('aria-label')).toContain('0');
+  });
+
+  it('edits a recorded entry through the transaction dialog', async () => {
+    const { fixture, root } = render();
+    switchToCalendar(fixture, root);
+    castInternal(fixture).calendarAnchor.set({ year: 2026, month: 10 });
+    fixture.detectChanges();
+    dayCell(root, '2026-10-01').click();
+    fixture.detectChanges();
+
+    root.querySelector<HTMLButtonElement>('[data-testid="day-entry-edit"]')!.click();
+    fixture.detectChanges();
+    const req = http.expectOne(
+      (request) =>
+        request.url === '/api/v1/owned/transactions' &&
+        request.params.get('account') === '1' &&
+        request.params.get('from') === '2026-10-01' &&
+        request.params.get('to') === '2026-10-01',
+    );
+    expect(req.request.method).toBe('GET');
+    req.flush({
+      transactions: [{ ...TRANSACTION, date: '2026-10-01' }],
+      total: 1,
+      limit: 50,
+      offset: 0,
+    });
+    fixture.detectChanges();
+
+    const dialog = document.querySelector('app-transaction-dialog')!;
+    expect(
+      dialog.querySelector('[data-testid="transaction-dialog-title"]')?.textContent,
+    ).toContain('Modifica movimento');
+    expect(
+      dialog.querySelector<HTMLInputElement>('[data-testid="dialog-date"]')!.value,
+    ).toBe('2026-10-01');
+
+    // Cancelling leaves the ledger untouched (no reload, no POST).
+    dialog.querySelector<HTMLButtonElement>('[data-testid="dialog-cancel"]')!.click();
+    fixture.detectChanges();
+    await vi.waitFor(() => {
+      expect(document.querySelector('app-transaction-dialog')).toBeNull();
+    });
   });
 });
 

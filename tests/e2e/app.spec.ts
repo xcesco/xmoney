@@ -3037,6 +3037,109 @@ test.describe('Schedule', () => {
     await page.getByTestId('agenda-forecast').click();
     await expect(page.getByTestId('projection-result')).toBeVisible();
   });
+
+  test('the calendar view switches, navigates months and opens the day panel (issue #33)', async ({
+    page,
+  }) => {
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/schedule');
+    await page.getByTestId('schedule-view-calendar').click();
+    const grid = page.getByTestId('calendar-grid');
+    await expect(grid).toBeVisible();
+    // A Monday-first week: seven weekday headers and full week rows
+    // (28–35 cells; shape-based — the month varies).
+    await expect(page.locator('.calendar-weekdays th')).toHaveCount(7);
+    await expect(page.locator('[data-testid="calendar-day"]')).not.toHaveCount(0);
+    // Today is marked exactly once (the default anchor is its month).
+    await expect(
+      page.locator('[data-testid="calendar-day"][data-today="true"]'),
+    ).toHaveCount(1);
+
+    // Navigation: next changes the month title, prev restores it,
+    // «Oggi» returns to the current month.
+    const title = page.getByTestId('calendar-month');
+    const current = (await title.textContent())?.trim() ?? '';
+    await page.getByTestId('calendar-next').click();
+    await expect(title).not.toHaveText(current);
+    await page.getByTestId('calendar-prev').click();
+    await expect(title).toHaveText(current);
+    await page.getByTestId('calendar-today').click();
+    await expect(title).toHaveText(current);
+
+    // Find a day carrying entries: walk forward a few months at most
+    // (the fixture seeds November/January, the real source has rows
+    // every month — the loop covers both without pinning figures).
+    const chipCell = () =>
+      page.locator('[data-testid="calendar-day"]:has(.calendar-chip)').first();
+    let attempts = 0;
+    while ((await chipCell().count()) === 0 && attempts < 6) {
+      await page.getByTestId('calendar-next').click();
+      attempts++;
+    }
+    await expect(chipCell()).toBeVisible();
+    // Payments and deposits stay distinguishable on the chips.
+    await expect(chipCell().locator('.calendar-chip').first()).toHaveAttribute(
+      'data-direction',
+      /^(in|out)$/,
+    );
+    await chipCell().click();
+
+    const panel = page.getByTestId('day-panel');
+    await expect(panel).toBeVisible();
+    await expect(page.getByTestId('day-panel-title')).toContainText(/\d{4}/);
+    const entry = panel.getByTestId('day-entry').first();
+    await expect(entry).toBeVisible();
+    // The shared account filter is live on the calendar too.
+    await expect(page.getByTestId('calendar-account-filter')).toBeVisible();
+    // The creation affordance is always present.
+    await expect(page.getByTestId('day-panel-new')).toBeVisible();
+
+    // Record from the panel when the entry is pending: the row turns
+    // recorded after the reload (the volume accumulates runs).
+    const recordBtn = entry.getByTestId('schedule-record');
+    if ((await recordBtn.count()) > 0) {
+      await recordBtn.click();
+      await expect(
+        page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+      ).toBeHidden({ timeout: 8000 });
+      await expect
+        .poll(async () =>
+          panel.locator('[data-testid="day-entry"][data-status="recorded"]').count(),
+        )
+        .toBeGreaterThan(0);
+    }
+
+    // Closing the panel restores the month view.
+    await page.getByTestId('day-panel-close').click();
+    await expect(panel).toBeHidden();
+  });
+
+  test('the calendar renders on a 900×600 window (issue #33 acceptance)', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 900, height: 600 });
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/schedule');
+    await page.getByTestId('schedule-view-calendar').click();
+    const grid = page.getByTestId('calendar-grid');
+    await expect(grid).toBeVisible();
+    // The week headers stay readable (seven columns, none collapsed)
+    // and the grid keeps its size inside the scroll wrapper.
+    const headers = page.locator('.calendar-weekdays th');
+    await expect(headers).toHaveCount(7);
+    await expect(headers.first()).toBeVisible();
+    const box = await grid.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.width).toBeGreaterThan(300);
+    // A day opens its panel at this size too.
+    await page.locator('[data-testid="calendar-day"][data-today="true"]').click();
+    await expect(page.getByTestId('day-panel')).toBeVisible();
+    await expect(page.getByTestId('day-panel-new')).toBeVisible();
+  });
 });
 
 test.describe('Budgets (Task 011)', () => {

@@ -1488,3 +1488,65 @@ only; the source stays read-only.
 
 **Wave 5 continues**: next **#33 — calendar** (#29 → #35 → #32 →
 #33 → #34).
+
+### Wave 5 — #33 complete (2026-12-30); the schedule calendar lands
+
+- **Issue #33 — calendar (ADR-053)**: `/schedule` gains a persisted
+  List/Calendar switch (`persistedSignal('schedule.viewMode', 'list',
+  { validate: isViewMode })` — the ADR-017 family) over the SAME
+  occurrence ids, the SAME shared `accountFilter` signal and the SAME
+  record/skip/restore actions as the list and Home #15 (testids
+  reused — safe because only one view renders at a time). The grid is
+  a **pure module** (`core/calendar.ts`): Monday-first for Italian
+  (`CAL_LOCALES = { it: 'it-IT', en: 'en-US' }` — en-US Sunday-first
+  is deliberate, en-GB would kill the acceptance's contrast), leap
+  February / year boundaries pinned, `rovingIso` single tab stop,
+  `adjacentIso` arrow navigation, `dayOverflow` (3 chips + «+N
+  altri»). The calendar covers the WHOLE materialised grid (no
+  horizon bound — the acceptance's clause): one `load()` fetch, month
+  navigation is client-side arithmetic.
+- **Day panel**: inline (never a dialog — computeds live-update
+  through the shared `load()`), «Operazioni programmate per {date}»
+  with every distinct entry even for the same payee (groupByDay id
+  tie-break), estimated marker pending-derived («Prevista» — #34
+  owns the explicit overrides), per-status actions, «Nuovo pagamento
+  o incasso» prefilled with the chosen date on empty days too.
+  Recorded entries edit through the register's OWN
+  `TransactionDialogComponent` (new optional `prefillDate`, ignored
+  when editing) reached via the proven ledger window
+  `{account, from: due, to: due, limit: 50}`; snackbars reuse
+  `transactions.dialog.created/updated`. The `load()` forkJoin grew
+  5 → 7 (+classifications, +classificationItems — the reused dialog
+  needs the full vocabulary; empty is a valid honest vocabulary).
+- **Acceptance matrix**: leap February + year boundaries + crowded
+  days + keyboard navigation + single tab stop (`calendar.spec.ts`
+  20 tests + the schedule spec's 12); 900×600 (the e2e viewport test
+  — headers readable, grid ≥ 300 px, day panel opens); same ids/
+  filter/actions as the list and #15 (the reused testids and the one
+  shared filter signal); full visible range (no horizon bound);
+  refresh of list/calendar/forecast/reminders after changes (the
+  shared `load()` — #15's card re-fetches on navigation); month/
+  focus/filters restored on close (`closeDay()` refocuses the cell;
+  the anchor/filter are never mutated by selection). Web verified
+  (e2e 91/91 on the real source), installed Windows Tauri by
+  construction (frontend-only, 105 commands untouched); IT/EN (26×2
+  keys) and both themes (existing tokens).
+
+Tests: vitest 673 → **707** (43 files — new `calendar.spec.ts` 20,
+schedule spec +12, transaction-dialog spec +2) · e2e 89 → **91**
+(the two new Schedule tests passed first try) · smoke **129/129**
+(unchanged — no endpoint moved) · cargo workspace **287** / desktop
+**6** / commands **105** / schema **15** — all unchanged (no Rust, no
+migration) · version 0.1.0 · initial bundle **765.93 kB** (warn-only
+vs 600 kB — the 26×2 new i18n keys; the 1 MB error budget holds) ·
+`schedule.component.scss` **7.43 kB** compiled (warn-only vs 4 kB,
+under the 8 kB error line — the portfolio/reports precedent accepts).
+Synthetic data only; the source stays read-only.
+
+**Post-#33 baseline**: cargo workspace 287 · desktop 6 · vitest 707
+(43 files) · e2e 91 · smoke 129 · commands 105 · schema 15 · version
+0.1.0 · initial bundle 765.93 kB (warn-only) ·
+`schedule.component.scss` 7.43 kB (warn-only).
+
+**Wave 5 continues**: next **#34 — one-off items & occurrence edits**
+(#29 → #35 → #32 → #33 → #34).

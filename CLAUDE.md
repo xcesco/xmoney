@@ -2561,3 +2561,43 @@ stay deferred).
   1 MB error budget holds) · `schedule.component.scss` **4.46 kB**
   compiled (warn-only vs 4 kB — the line-chart 4.50 / gallery 4.77
   precedent accepts).
+
+## Frontend pitfalls (issue #33 — calendar, ADR-053)
+
+- **An `@if` block opened inside a nested div must CLOSE at the same
+  nesting level**: the view-mode `@if (viewMode() === 'list') {` was
+  opened inside `.section__header` but its `}` sat after the header
+  div closed — the Angular parser reported the NG5002 cascade
+  ("Unexpected closing tag div/section") at the FILE END while an
+  HTML tag-balance checker said the file was fine (the T06
+  missing-brace family, new instance). Move block control-flow to
+  the section level; `parseTemplate` surfaces `ast.errors` when in
+  doubt.
+- **`settings.t(key, params)` params are `Record<string, string>`**
+  (TS2322 on numbers): the cell's «N scadenze» and «+N altri» labels
+  go through `.length.toString()` / `.toString()` (the `{n}`
+  interpolation family — `String(...)` is not a template global).
+- **The `expectOne`-CONSUMEs family, new instance**: inside
+  `vi.waitFor`, `JSON.parse(post.request.body)` threw (the TestRequest
+  body is the OBJECT, not a string) — the retry then found the
+  already-consumed request ("found none"). Compare the body with
+  `toEqual({...})` directly (the register spec's idiom), never
+  re-parse it inside a retrying callback.
+- **A spec helper's fixture parameter needs the methods it calls**:
+  `switchToCalendar(fixture: { componentInstance: unknown }, …)`
+  calling `fixture.detectChanges()` is TS2339 — widen the signature
+  (`{ componentInstance: unknown; detectChanges(): void }`).
+- **The e2e month walk is shape-based**: the default anchor is the
+  CURRENT month and the fixture seeds no December rows — the calendar
+  e2e walks forward (≤ 6 clicks) until a cell carries a chip before
+  opening the day panel (the real source has rows every month; the
+  fixture needs one step). Never pin the month with entries.
+- Baselines after #33: vitest **707** (43 files — calendar.spec new
+  20, schedule spec +12, transaction-dialog spec +2) · e2e **91** ·
+  smoke **129** · cargo workspace **287** / desktop **6** / commands
+  **105** / schema **15** unchanged (frontend-only) · initial bundle
+  **765.93 kB** (warn-only vs 600 kB — the 26×2 new i18n keys; the
+  1 MB error budget holds) · `schedule.component.scss` **7.43 kB**
+  compiled (warn-only vs 4 kB, under the 8 kB error line — the
+  portfolio 7.63 / reports 7.93 precedent accepts; the NEXT scss
+  addition moves to `styles.scss`).

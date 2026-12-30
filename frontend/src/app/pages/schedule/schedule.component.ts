@@ -29,14 +29,34 @@ import {
   isHorizonKey,
 } from '../../core/agenda';
 import { ApiService } from '../../core/api.service';
+import {
+  adjacentIso,
+  CalendarCell,
+  currentAnchor,
+  dayOverflow,
+  formatDayTitle,
+  groupByDay,
+  isViewMode,
+  monthGrid,
+  monthLabel,
+  MonthAnchor,
+  rovingIso,
+  shiftMonth,
+  VIEW_MODES,
+  ViewMode,
+  weekdayLabels,
+} from '../../core/calendar';
 import { TranslationKey } from '../../core/i18n';
 import {
   CashFlowProjection,
   OwnedAccount,
   OwnedCategory,
+  OwnedClassification,
+  OwnedClassificationItem,
   OwnedOccurrence,
   OwnedPayee,
   OwnedRecurrence,
+  OwnedTransaction,
   RecurrenceFrequency,
 } from '../../core/models';
 import { SettingsService } from '../../core/settings.service';
@@ -46,6 +66,11 @@ import { BadgeComponent } from '../../ui/badge.component';
 import { EmptyStateComponent } from '../../ui/empty-state.component';
 import { AmountComponent } from '../../ui/amount.component';
 import { XMoneyIconComponent } from '../../ui/xmoney-icon.component';
+import {
+  TransactionDialogComponent,
+  TransactionDialogData,
+  TransactionDialogResult,
+} from '../transactions/transaction-dialog.component';
 import {
   RecurrenceDialogComponent,
   RecurrenceDialogData,
@@ -142,6 +167,23 @@ export class ScheduleComponent {
    *  a constructor read-once seed, the prefill family. */
   private readonly horizonParam = this.route.snapshot.queryParamMap.get('horizon');
 
+  /** View mode (issue #33): persisted with a membership validator —
+   *  a storage written by an older build falls back to the list. */
+  protected readonly viewMode = inject(UiPreferencesService).persistedSignal<ViewMode>(
+    'schedule.viewMode',
+    'list',
+    { validate: isViewMode },
+  );
+
+  /** The month the calendar shows, and the open day panel's date. */
+  protected readonly calendarAnchor = signal<MonthAnchor>(currentAnchor(todayIso()));
+  protected readonly selectedDay = signal<string | null>(null);
+
+  /** Vocabulary for the reused transaction dialog (issue #33): the
+   *  day panel creates a payment/deposit with the chosen date. */
+  protected readonly classifications = signal<OwnedClassification[]>([]);
+  protected readonly classificationItems = signal<OwnedClassificationItem[]>([]);
+
   /** Projection inputs (BIL-002): account + inclusive window. */
   protected readonly projectionAccount = signal<number | null>(null);
   protected readonly projectionFrom = signal(todayIso());
@@ -164,6 +206,61 @@ export class ScheduleComponent {
   protected readonly agendaGroups = computed(() =>
     buildAgenda(this.visibleOccurrences(), { horizon: this.horizon() }),
   );
+
+  // -- Calendar view (issue #33) -------------------------------------------
+  // The calendar shares the SAME rows, account filter and actions as
+  // the list: one `load()` covers the whole materialised grid (the
+  // acceptance's «do not restrict the calendar to the rolling agenda
+  // horizon» — no per-month request exists at all). Status is a
+  // column of the day panel, so the list's show-recorded toggle does
+  // not apply here; ALL statuses render.
+
+  protected readonly calendarCells = computed(() =>
+    monthGrid(this.calendarAnchor(), this.settings.language(), todayIso()),
+  );
+
+  protected readonly weekdayHeaders = computed(() =>
+    weekdayLabels(this.settings.language()),
+  );
+
+  protected readonly monthTitle = computed(() =>
+    monthLabel(this.calendarAnchor(), this.settings.language()),
+  );
+
+  /** The roving tabindex lands on today, else the first month day. */
+  protected readonly rovingCellIso = computed(() => rovingIso(this.calendarCells()));
+
+  /** The grid as whole `<tr>` rows of seven cells. */
+  protected readonly calendarWeeks = computed(() => {
+    const cells = this.calendarCells();
+    const weeks: CalendarCell[][] = [];
+    for (let i = 0; i < cells.length; i += 7) {
+      weeks.push(cells.slice(i, i + 7));
+    }
+    return weeks;
+  });
+
+  /** Calendar entries: the account filter applies, all statuses show. */
+  protected readonly calendarOccurrences = computed(() => {
+    const account = this.accountFilter();
+    return this.occurrences().filter(
+      (occurrence) => account === null || occurrence.account_id === account,
+    );
+  });
+
+  protected readonly dayGroups = computed(() => groupByDay(this.calendarOccurrences()));
+
+  protected readonly selectedDayEntries = computed(() => {
+    const iso = this.selectedDay();
+    return iso === null ? [] : (this.dayGroups().get(iso) ?? []);
+  });
+
+  protected readonly dayTitle = computed(() => {
+    const iso = this.selectedDay();
+    return iso === null
+      ? ''
+      : this.settings.t('schedule.day.title', { date: formatDayTitle(iso, this.settings.language()) });
+  });
 
   /** The selected agenda item's id; the item itself is re-resolved
    *  from `occurrences()` so its status refreshes after every load. */
@@ -203,15 +300,29 @@ export class ScheduleComponent {
       accounts: this.api.ownedAccounts(),
       categories: this.api.ownedCategories(),
       payees: this.api.ownedPayees(),
+      // Issue #33: the reused transaction dialog needs the full
+      // classification vocabulary (the register's forkJoin shape).
+      classifications: this.api.ownedClassifications(),
+      classificationItems: this.api.ownedClassificationItems(),
     })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: ({ recurrences, occurrences, accounts, categories, payees }) => {
+        next: ({
+          recurrences,
+          occurrences,
+          accounts,
+          categories,
+          payees,
+          classifications,
+          classificationItems,
+        }) => {
           this.recurrences.set(recurrences);
           this.occurrences.set(occurrences);
           this.accounts.set(accounts);
           this.categories.set(categories);
           this.payees.set(payees);
+          this.classifications.set(classifications);
+          this.classificationItems.set(classificationItems);
           if (this.projectionAccount() === null && accounts.length > 0) {
             this.projectionAccount.set(accounts[0].id);
           }
@@ -460,6 +571,163 @@ export class ScheduleComponent {
           this.load();
         },
         error: () => this.notify(this.settings.t('schedule.actionFailed')),
+      });
+  }
+
+  // -- Calendar navigation & day panel (issue #33) ----------------------------
+
+  protected readonly viewModes = VIEW_MODES;
+
+  protected setViewMode(mode: ViewMode): void {
+    this.viewMode.set(mode);
+    // The day panel belongs to the calendar view.
+    this.selectedDay.set(null);
+  }
+
+  protected prevMonth(): void {
+    this.calendarAnchor.update((anchor) => shiftMonth(anchor, -1));
+  }
+
+  protected nextMonth(): void {
+    this.calendarAnchor.update((anchor) => shiftMonth(anchor, 1));
+  }
+
+  protected goToday(): void {
+    this.calendarAnchor.set(currentAnchor(todayIso()));
+  }
+
+  protected dayEntries(iso: string): OwnedOccurrence[] {
+    return this.dayGroups().get(iso) ?? [];
+  }
+
+  /** A day cell's chip collapse: at most `MAX_DAY_CHIPS` chips plus
+   *  the «+N others» badge — the day panel lists every entry. */
+  protected daySummary(iso: string): { visible: OwnedOccurrence[]; overflow: number } {
+    return dayOverflow(this.dayEntries(iso));
+  }
+
+  protected dayCellLabel(iso: string): string {
+    return this.settings.t('schedule.calendar.cellLabel', {
+      n: this.dayEntries(iso).length.toString(),
+    });
+  }
+
+  protected dayOverflowLabel(iso: string): string {
+    return this.settings.t('schedule.calendar.overflow', {
+      n: this.dayOverflowCount(iso).toString(),
+    });
+  }
+
+  protected dayOverflowCount(iso: string): number {
+    return dayOverflow(this.dayEntries(iso)).overflow;
+  }
+
+  /** The estimated marker: pending items are estimates until
+   *  recorded (#34 owns the explicit estimated/actual overrides). */
+  protected isEstimated(occurrence: OwnedOccurrence): boolean {
+    return occurrence.status === 'pending';
+  }
+
+  protected openDay(iso: string): void {
+    this.selectedDay.set(iso);
+  }
+
+  /** Close the panel and restore focus: the day cells are always in
+   *  the DOM, so the refocus is synchronous (no retry chain). */
+  protected closeDay(): void {
+    const iso = this.selectedDay();
+    this.selectedDay.set(null);
+    if (iso !== null) {
+      document
+        .querySelector<HTMLButtonElement>(
+          `[data-testid="calendar-day"][data-iso="${iso}"]`,
+        )
+        ?.focus();
+    }
+  }
+
+  /** Roving-tabindex navigation: arrows step ±1/±7 days; a target
+   *  outside the rendered grid keeps the focus (the grid clamps). */
+  protected dayKeydown(event: KeyboardEvent, iso: string): void {
+    const steps: Readonly<Record<string, number>> = {
+      ArrowLeft: -1,
+      ArrowRight: 1,
+      ArrowUp: -7,
+      ArrowDown: 7,
+    };
+    const delta = steps[event.key];
+    if (delta === undefined) return;
+    event.preventDefault();
+    document
+      .querySelector<HTMLButtonElement>(
+        `[data-testid="calendar-day"][data-iso="${adjacentIso(iso, delta)}"]`,
+      )
+      ?.focus();
+  }
+
+  /** «Nuovo pagamento o incasso»: the reused register dialog, seeded
+   *  with the chosen day. The dialog POSTs itself and resolves; the
+   *  reload refreshes list, calendar, forecast and reminders at once
+   *  (the shared `load()` — the ADR-017 imperative-refresh family). */
+  protected openDayTransaction(): void {
+    const iso = this.selectedDay();
+    if (iso === null) return;
+    this.openTransactionDialog(null, iso);
+  }
+
+  /** «Modifica» on a recorded entry: the ledger window
+   *  `{account, from: due, to: due}` finds the transaction (the #32
+   *  ledger deep link's proven window), then the SAME dialog edits it. */
+  protected editDayEntry(occurrence: OwnedOccurrence): void {
+    if (occurrence.transaction_id === null) return;
+    this.api
+      .ownedTransactions({
+        account: occurrence.account_id,
+        from: occurrence.due_date,
+        to: occurrence.due_date,
+        limit: 50,
+      })
+      .subscribe({
+        next: (page) => {
+          const transaction = page.transactions.find(
+            (candidate) => candidate.id === occurrence.transaction_id,
+          );
+          if (transaction === undefined) {
+            this.notify(this.settings.t('schedule.actionFailed'));
+            return;
+          }
+          this.openTransactionDialog(transaction, null);
+        },
+        error: () => this.notify(this.settings.t('schedule.actionFailed')),
+      });
+  }
+
+  private openTransactionDialog(
+    transaction: OwnedTransaction | null,
+    prefillDate: string | null,
+  ): void {
+    const ref = this.dialog.open(TransactionDialogComponent, {
+      width: 'min(480px, 92vw)',
+      data: {
+        transaction,
+        accounts: this.accounts(),
+        categories: this.categories(),
+        payees: this.payees(),
+        classifications: this.classifications(),
+        classificationItems: this.classificationItems(),
+        ...(prefillDate !== null ? { prefillDate } : {}),
+      } satisfies TransactionDialogData,
+    });
+    ref
+      .afterClosed()
+      .subscribe((result: TransactionDialogResult | undefined) => {
+        if (!result?.saved) return;
+        this.notify(
+          transaction === null
+            ? this.settings.t('transactions.dialog.created')
+            : this.settings.t('transactions.dialog.updated'),
+        );
+        this.load();
       });
   }
 

@@ -3452,3 +3452,116 @@ read-only; synthetic data only (the vitest fixtures); verified Web +
 installed Windows by construction (same bundle, no transport split)
 and IT/EN + both themes (typed i18n, tokens). #33 (calendar) and
 #34 (one-off + occurrence edits) build on the same module.
+
+## ADR-053 — The schedule calendar: a pure month-grid module, the day panel inline, the list's own actions (issue #33)
+
+**Context.** `/schedule` listed occurrences in one agenda; the
+acceptance asks for a List/Calendar switch over the SAME occurrence
+ids, account filter and actions (as the list and Home #15), a
+localized seven-day month grid (Monday first for Italian) with
+previous/next/today, adjacent days and distinct selection/today
+markers, the full visible range fetched (never bounded by the rolling
+agenda horizon), payees and payment/deposit distinction with exposed
+overflow, a day panel («Operazioni programmate per …») listing every
+distinct entry — date, payee, account, signed amount, currency,
+estimated marker, status — with record/edit-details/skip/restore, a
+new payment/deposit prefilled with the chosen date, creation on an
+empty day, list/calendar/forecast/reminders refreshed after changes
+and month/focus/filters restored on close; leap February, year
+boundaries, crowded days, keyboard navigation and 900×600 verified;
+Web and installed Windows, IT/EN, both themes; shared Rust logic with
+aligned REST/IPC; the Money data read-only.
+
+**Decision — pure module + view wiring, no backend change.**
+
+- **`core/calendar.ts` is a pure module** (the agenda #32 /
+  statement #24–#26 precedent): `currentAnchor`/`shiftMonth` do
+  zero-based month arithmetic with year carry (Dec +1 → Jan next
+  year, pinned for 10-month spans); `daysInMonth` is
+  `Date.UTC(year, month, 0)`; `monthGrid(anchor, lang, todayIso)`
+  pads the lead with `(first.getUTCDay() - weekStart + 7) % 7` and
+  emits `ceil((lead + daysInMonth) / 7)` whole weeks (42 cells for
+  March 2026 it: first `2026-02-23`, last `2026-04-05`; leap February
+  2024 carries 29 in-month cells and `2024-02-29`); `rovingIso`
+  picks today's cell else the first in-month cell; `groupByDay`
+  buckets by due date with the per-bucket id tie-break (the
+  distinct-same-payee clause); `dayOverflow` caps a cell at
+  `MAX_DAY_CHIPS = 3` chips + «+N altri»; `adjacentIso` shifts an ISO
+  date by ±n days (month/year/leap boundaries pinned);
+  `weekdayLabels`/`monthLabel`/`formatDayTitle` format through
+  `Intl.DateTimeFormat` against fixed UTC epoch anchors.
+- **`CAL_LOCALES = { it: 'it-IT', en: 'en-US' }` — en-US (Sunday
+  first) is deliberate**: en-GB (the repo's formatting precedent) is
+  also Monday-first and would kill the acceptance's Italian-vs-English
+  contrast. `weekStartFor('it') = 1`, `weekStartFor('en') = 0`; the
+  labels come out localized («lun»…«dom» / sun…sat) and the module
+  spec pins both orders.
+- **The switch is persisted**:
+  `persistedSignal<ViewMode>('schedule.viewMode', 'list', { validate:
+  isViewMode })` (the ADR-017 family; the storage is hand-editable, so
+  the membership validator is mandatory — an older build's value falls
+  back to the list, never to garbage). Only one view renders at a
+  time, which is what makes the day panel's action testid reuse safe.
+- **The calendar covers the WHOLE materialised grid, not the agenda
+  horizon** (the acceptance's explicit clause): `calendarOccurrences`
+  filters only the SHARED `accountFilter` signal (the same one the
+  list toolbar binds — one filter, two views) and keeps ALL statuses
+  (the `showRecorded` toggle stays list-only). No per-month request
+  ever fires: the single `load()` already fetched the Task 010
+  −60 d/+365 d grid, and month navigation is pure client-side
+  arithmetic over it.
+- **The day panel is INLINE, never a dialog**: its rows are computeds
+  over `groupByDay`, so a record/skip/restore re-render updates the
+  panel live (the #25 imperative-refresh family — a dialog would
+  snapshot the selection and desync under zoneless CD).
+- **Same actions as the list**: the panel's pending rows reuse
+  `schedule-record`/`schedule-skip` and the skipped rows
+  `schedule-restore`, calling the SAME `record/skip/restore` methods
+  (testids are unique per rendered view); a recorded entry's
+  «Modifica» opens the register's OWN `TransactionDialogComponent` —
+  extended with an optional `prefillDate` (the date control seeds from
+  it only when editing null) — after fetching the transaction through
+  the proven ledger window `{account, from: due, to: due, limit: 50}`
+  (#32's ledger deep-link window) and matching `transaction_id`; the
+  snackbars reuse `transactions.dialog.created/updated`. «Nuovo
+  pagamento o incasso» is always rendered (creation on an empty day)
+  and posts itself with the chosen date.
+- **The estimated marker is pending-derived** («Prevista»/
+  «Estimated» on pending rows and chips): #34 owns the explicit
+  estimated/actual overrides; the chip carries `data-estimated`.
+- **Keyboard**: roving tabindex (exactly one tab stop — today's cell
+  else the first in-month cell; the rest −1) plus ArrowLeft/Right ±1
+  day and ArrowUp/Down ±7 days through `adjacentIso` (clamped at the
+  grid edges); today carries `aria-current="date"`; every cell's
+  `aria-label` is «N scadenze»/«N due dates» (the `{n}` interpolation
+  with `.toString()` — the TS2322 family).
+- **The `load()` forkJoin grew 5 → 7** (+`classifications`,
+  +`classificationItems`): the reused transaction dialog needs the
+  full classification vocabulary; empty arrays are a valid (honest)
+  vocabulary (the #30 dimension family).
+- **Refresh and restore after changes**: record/skip/restore and the
+  dialog save all flow through the shared `load()` — list, calendar,
+  forecast and reminders refresh at once (the ADR-017
+  imperative-refresh family; #15's reminders card re-fetches on
+  navigation); `closeDay()` clears the selection and refocuses the
+  selected day's cell synchronously, while the month anchor and the
+  account filter are never mutated by selection (restore by
+  construction).
+
+**Consequences.** Frontend-only: no Rust, no migration (schema
+**15**), desktop commands **105** unchanged, no new endpoints (the
+occurrence query is reused as-is — REST and IPC stay aligned by
+construction). Baselines: vitest 673 → **707** (43 files — new
+`calendar.spec.ts` 20 tests, the schedule spec +12, the
+transaction-dialog spec +2) · e2e 89 → **91** (+2: the calendar flow
+over the real source with the shape-based month walk, and the 900×600
+acceptance) · smoke **129** · initial bundle **765.93 kB** (warn-only
+vs 600 kB — the 26×2 new i18n keys; the 1 MB error budget holds) ·
+`schedule.component.scss` **7.43 kB** compiled (warn-only vs 4 kB,
+under the 8 kB error line — the portfolio 7.63 / reports 7.93
+precedent accepts). Money data read-only; synthetic data only (the
+vitest fixtures); verified Web (e2e on the real source) and installed
+Windows Tauri by construction (frontend-only, zero command/count
+change); IT/EN (26×2 keys — the English grid is Sunday-first by
+design) and both themes (existing tokens). #34 (one-off + occurrence
+edits) builds on the same module and the same dialog.

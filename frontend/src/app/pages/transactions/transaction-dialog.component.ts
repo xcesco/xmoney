@@ -38,6 +38,9 @@ export interface TransactionDialogData {
   classifications: OwnedClassification[];
   /** Every classification item across dimensions. */
   classificationItems: OwnedClassificationItem[];
+  /** Seed for a NEW transaction's date (issue #33: the calendar's
+   *  «new payment/deposit» on the chosen day). Ignored when editing. */
+  prefillDate?: string;
 }
 
 /** What the dialog resolves with when saved. */
@@ -113,7 +116,9 @@ export class TransactionDialogComponent {
     { validators: [Validators.required] },
   );
 
-  protected readonly date = new FormControl<string>(this.data.transaction?.date ?? '');
+  protected readonly date = new FormControl<string>(
+    this.data.transaction?.date ?? this.data.prefillDate ?? '',
+  );
 
   protected readonly amount = new FormControl<string>(
     this.data.transaction === null

@@ -142,6 +142,26 @@ describe('TransactionDialogComponent', () => {
     });
   });
 
+  it('seeds a new transaction date from the prefill (issue #33)', () => {
+    const { root, instance } = setup({
+      accounts: ACCOUNTS,
+      prefillDate: '2026-03-15',
+    });
+    expect(instance.date.value).toBe('2026-03-15');
+    expect(
+      (root.querySelector('[data-testid="dialog-date"]') as HTMLInputElement).value,
+    ).toBe('2026-03-15');
+  });
+
+  it('ignores the prefill when editing an existing transaction', () => {
+    const { instance } = setup({
+      accounts: ACCOUNTS,
+      prefillDate: '2026-03-15',
+      transaction: savedRow({ id: 42, date: '2026-11-01' }),
+    });
+    expect(instance.date.value).toBe('2026-11-01');
+  });
+
   it('records a transaction: the locale-comma amount, the empty date and null optionals', async () => {
     const { root, instance, closeSpy } = setup({
       accounts: ACCOUNTS,

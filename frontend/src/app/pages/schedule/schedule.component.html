@@ -117,6 +117,32 @@
     <section class="section">
       <div class="section__header">
         <h2>{{ settings.t('schedule.occurrences.title') }}</h2>
+        <div
+          class="view-switch"
+          role="group"
+          [attr.aria-label]="settings.t('schedule.occurrences.title')"
+        >
+          <button
+            mat-stroked-button
+            type="button"
+            data-testid="schedule-view-list"
+            [class.is-active]="viewMode() === 'list'"
+            (click)="setViewMode('list')"
+          >
+            {{ settings.t('schedule.view.list') }}
+          </button>
+          <button
+            mat-stroked-button
+            type="button"
+            data-testid="schedule-view-calendar"
+            [class.is-active]="viewMode() === 'calendar'"
+            (click)="setViewMode('calendar')"
+          >
+            {{ settings.t('schedule.view.calendar') }}
+          </button>
+        </div>
+      </div>
+      @if (viewMode() === 'list') {
         <div class="toolbar">
           <mat-form-field class="horizon-filter">
             <mat-label>{{ settings.t('schedule.agenda.horizonLabel') }}</mat-label>
@@ -153,7 +179,6 @@
             {{ settings.t('schedule.occurrences.showRecorded') }}
           </mat-checkbox>
         </div>
-      </div>
       <p class="section__subtitle">{{ settings.t('schedule.agenda.subtitle') }}</p>
       @if (agendaGroups().length === 0) {
         <xm-empty-state
@@ -314,6 +339,231 @@
           </table>
         </div>
       }
+        } @else {
+        <!-- --- Calendar view (issue #33) -------------------------------------- -->
+        <div class="calendar-toolbar">
+          <button
+            mat-icon-button
+            type="button"
+            data-testid="calendar-prev"
+            [attr.aria-label]="settings.t('schedule.calendar.prev')"
+            (click)="prevMonth()"
+          >
+            <span class="material-symbols-outlined" aria-hidden="true">chevron_left</span>
+          </button>
+          <h3 class="calendar-month" data-testid="calendar-month">{{ monthTitle() }}</h3>
+          <button
+            mat-icon-button
+            type="button"
+            data-testid="calendar-next"
+            [attr.aria-label]="settings.t('schedule.calendar.next')"
+            (click)="nextMonth()"
+          >
+            <span class="material-symbols-outlined" aria-hidden="true">chevron_right</span>
+          </button>
+          <button
+            mat-stroked-button
+            type="button"
+            data-testid="calendar-today"
+            (click)="goToday()"
+          >
+            {{ settings.t('schedule.calendar.today') }}
+          </button>
+          <mat-form-field class="account-filter">
+            <mat-label>{{ settings.t('schedule.occurrences.allAccounts') }}</mat-label>
+            <mat-select
+              [value]="accountFilter()"
+              (selectionChange)="accountFilter.set($event.value)"
+              data-testid="calendar-account-filter"
+            >
+              <mat-option [value]="null">
+                {{ settings.t('schedule.occurrences.allAccounts') }}
+              </mat-option>
+              @for (account of accounts(); track account.id) {
+                <mat-option [value]="account.id">{{ account.name }}</mat-option>
+              }
+            </mat-select>
+          </mat-form-field>
+        </div>
+        <div class="table-scroll">
+          <table class="calendar-grid" data-testid="calendar-grid">
+            <tr class="calendar-weekdays">
+              @for (label of weekdayHeaders(); track label) {
+                <th scope="col">{{ label }}</th>
+              }
+            </tr>
+            @for (week of calendarWeeks(); track $index) {
+              <tr>
+                @for (cell of week; track cell.iso) {
+                  <td
+                    class="calendar-cell"
+                    [attr.data-in-month]="cell.inMonth ? 'true' : 'false'"
+                  >
+                    <button
+                      type="button"
+                      class="calendar-day"
+                      data-testid="calendar-day"
+                      [attr.data-iso]="cell.iso"
+                      [attr.data-today]="cell.isToday ? 'true' : null"
+                      [attr.data-selected]="selectedDay() === cell.iso ? 'true' : null"
+                      [attr.tabindex]="rovingCellIso() === cell.iso ? 0 : -1"
+                      [attr.aria-label]="dayCellLabel(cell.iso)"
+                      [attr.aria-current]="cell.isToday ? 'date' : null"
+                      [class.is-outside]="!cell.inMonth"
+                      (click)="openDay(cell.iso)"
+                      (keydown)="dayKeydown($event, cell.iso)"
+                    >
+                      <span class="calendar-day__num">{{ cell.day }}</span>
+                      @for (entry of daySummary(cell.iso).visible; track entry.id) {
+                        <span
+                          class="calendar-chip"
+                          [attr.data-direction]="isIncoming(entry) ? 'in' : 'out'"
+                          [attr.data-estimated]="isEstimated(entry) ? 'true' : null"
+                        >
+                          <span class="material-symbols-outlined" aria-hidden="true">
+                            {{ isIncoming(entry) ? 'arrow_upward' : 'arrow_downward' }}
+                          </span>
+                          {{ entry.payee_name ?? entry.memo ?? entry.account_name }}
+                        </span>
+                      }
+                      @if (daySummary(cell.iso).overflow > 0) {
+                        <span class="calendar-overflow" data-testid="calendar-overflow">
+                          {{ dayOverflowLabel(cell.iso) }}
+                        </span>
+                      }
+                    </button>
+                  </td>
+                }
+              </tr>
+            }
+          </table>
+        </div>
+        @if (selectedDay(); as day) {
+          <aside class="day-panel" data-testid="day-panel">
+            <div class="day-panel__head">
+              <h3 data-testid="day-panel-title">{{ dayTitle() }}</h3>
+              <button
+                mat-icon-button
+                type="button"
+                data-testid="day-panel-close"
+                [attr.aria-label]="settings.t('schedule.day.close')"
+                (click)="closeDay()"
+              >
+                <span class="material-symbols-outlined" aria-hidden="true">close</span>
+              </button>
+            </div>
+            @if (selectedDayEntries().length === 0) {
+              <p class="day-panel__empty" data-testid="day-panel-empty">
+                {{ settings.t('schedule.day.empty') }}
+              </p>
+            } @else {
+              <div class="table-scroll">
+                <table class="row-table day-panel__table">
+                  <tr class="head-row">
+                    <th>{{ settings.t('schedule.occurrences.col.due') }}</th>
+                    <th>{{ settings.t('schedule.rules.col.account') }}</th>
+                    <th>{{ settings.t('schedule.occurrences.col.payee') }}</th>
+                    <th class="num">{{ settings.t('schedule.occurrences.col.amount') }}</th>
+                    <th>{{ settings.t('schedule.occurrences.col.status') }}</th>
+                    <th class="actions-col"></th>
+                  </tr>
+                  @for (entry of selectedDayEntries(); track entry.id) {
+                    <tr
+                      class="day-entry"
+                      data-testid="day-entry"
+                      [attr.data-id]="entry.id"
+                      [attr.data-status]="entry.status"
+                    >
+                      <td>{{ entry.due_date }}</td>
+                      <td>{{ entry.account_name }}</td>
+                      <td>{{ entry.payee_name ?? '—' }}</td>
+                      <td class="num">
+                        <span
+                          class="direction"
+                          [attr.data-direction]="isIncoming(entry) ? 'in' : 'out'"
+                        >
+                          <span class="material-symbols-outlined" aria-hidden="true">
+                            {{ isIncoming(entry) ? 'arrow_upward' : 'arrow_downward' }}
+                          </span>
+                          {{
+                            isIncoming(entry)
+                              ? settings.t('schedule.agenda.incoming')
+                              : settings.t('schedule.agenda.outgoing')
+                          }}
+                        </span>
+                        <xm-amount
+                          [value]="entry.amount"
+                          [currency]="entry.currency_iso"
+                        />
+                        @if (isEstimated(entry)) {
+                          <xm-badge
+                            [label]="settings.t('schedule.day.estimated')"
+                            icon="schedule"
+                            tone="neutral"
+                          />
+                        }
+                      </td>
+                      <td>
+                        <xm-badge
+                          [label]="statusLabel(entry.status)"
+                          [icon]="entry.status === 'pending' ? 'radio_button_unchecked' : entry.status === 'recorded' ? 'check_circle' : 'remove_circle'"
+                          [tone]="entry.status === 'pending' ? 'neutral' : entry.status === 'recorded' ? 'positive' : 'warning'"
+                        />
+                      </td>
+                      <td class="actions-cell">
+                        @if (entry.status === 'pending') {
+                          <button
+                            mat-flat-button
+                            type="button"
+                            data-testid="schedule-record"
+                            (click)="record(entry)"
+                          >
+                            {{ settings.t('schedule.occurrences.record') }}
+                          </button>
+                          <button
+                            mat-stroked-button
+                            type="button"
+                            data-testid="schedule-skip"
+                            (click)="skip(entry)"
+                          >
+                            {{ settings.t('schedule.occurrences.skip') }}
+                          </button>
+                        } @else if (entry.status === 'skipped') {
+                          <button
+                            mat-stroked-button
+                            type="button"
+                            data-testid="schedule-restore"
+                            (click)="restore(entry)"
+                          >
+                            {{ settings.t('schedule.occurrences.restore') }}
+                          </button>
+                        } @else if (entry.transaction_id !== null) {
+                          <button
+                            mat-stroked-button
+                            type="button"
+                            data-testid="day-entry-edit"
+                            (click)="editDayEntry(entry)"
+                          >
+                            {{ settings.t('schedule.rules.edit') }}
+                          </button>
+                        }
+                      </td>
+                    </tr>
+                  }
+                </table>
+              </div>
+            }
+            <button
+              mat-flat-button
+              type="button"
+              data-testid="day-panel-new"
+              (click)="openDayTransaction()"
+            >
+              {{ settings.t('schedule.day.new') }}
+            </button>
+          </aside>
+        }
+        }
     </section>
 
     <!-- --- Cash projection (BIL-002) ------------------------------------------ -->

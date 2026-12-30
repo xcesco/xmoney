@@ -281,3 +281,168 @@
     gap: var(--xmoney-space-2);
   }
 }
+
+// --- Calendar view (issue #33) -----------------------------------------------------
+
+// The list/calendar switch: the active mode takes the primary tint.
+.view-switch {
+  display: inline-flex;
+  gap: var(--xmoney-space-2);
+
+  button.is-active {
+    border-color: var(--xmoney-primary);
+    color: var(--xmoney-primary);
+    background: color-mix(in srgb, var(--xmoney-primary) 12%, var(--xmoney-surface));
+  }
+}
+
+.calendar-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--xmoney-space-2);
+  margin-bottom: var(--xmoney-space-3);
+
+  .calendar-month {
+    margin: 0;
+    min-width: 9em;
+    text-align: center;
+    font-size: var(--xmoney-text-lg-size);
+  }
+
+  .account-filter {
+    width: min(240px, 60vw);
+    margin-inline-start: auto;
+  }
+}
+
+// The month grid: whole weeks, the day cell a full-size button.
+.calendar-grid {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+
+  .calendar-weekdays th {
+    padding: var(--xmoney-space-1) var(--xmoney-space-2);
+    font-size: var(--xmoney-text-xs-size);
+    font-weight: var(--xmoney-weight-semibold);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--xmoney-text-muted);
+    background: var(--xmoney-surface-2);
+    text-align: center;
+  }
+
+  .calendar-cell {
+    padding: 2px;
+    vertical-align: top;
+
+    &[data-in-month='false'] .calendar-day {
+      opacity: 0.45;
+    }
+  }
+
+  .calendar-day {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 2px;
+    width: 100%;
+    min-height: 72px;
+    padding: var(--xmoney-space-1);
+    border: 1px solid var(--xmoney-border);
+    border-radius: var(--xmoney-radius-sm);
+    background: var(--xmoney-surface);
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+
+    &:hover {
+      background: var(--xmoney-surface-2);
+    }
+
+    &:focus-visible {
+      outline: var(--xmoney-focus-ring);
+      outline-offset: -2px;
+    }
+
+    &[data-today='true'] {
+      border-color: var(--xmoney-primary);
+      border-width: 2px;
+    }
+
+    &[data-selected='true'] {
+      outline: var(--xmoney-focus-ring);
+      outline-offset: -2px;
+    }
+  }
+
+  .calendar-day__num {
+    font-size: var(--xmoney-text-sm-size);
+    font-weight: var(--xmoney-weight-semibold);
+  }
+
+  .calendar-chip {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: var(--xmoney-text-xs-size);
+    color: var(--xmoney-text-muted);
+
+    .material-symbols-outlined {
+      font-size: var(--xmoney-text-xs-size);
+    }
+
+    &[data-direction='in'] {
+      color: var(--xmoney-positive);
+    }
+
+    &[data-direction='out'] {
+      color: var(--xmoney-negative);
+    }
+
+    &[data-estimated='true'] {
+      font-style: italic;
+    }
+  }
+
+  .calendar-overflow {
+    align-self: flex-end;
+    font-size: var(--xmoney-text-xs-size);
+    color: var(--xmoney-text-muted);
+  }
+}
+
+// The day panel: every entry of the chosen day, actions as the list.
+.day-panel {
+  margin-top: var(--xmoney-space-3);
+  padding: var(--xmoney-space-3);
+  border: 1px solid var(--xmoney-border);
+  border-radius: var(--xmoney-radius-md);
+  background: var(--xmoney-surface);
+
+  &__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--xmoney-space-2);
+
+    h3 {
+      margin: 0;
+      font-size: var(--xmoney-text-lg-size);
+    }
+  }
+
+  &__empty {
+    margin: var(--xmoney-space-3) 0;
+    color: var(--xmoney-text-muted);
+  }
+
+  & > button {
+    margin-top: var(--xmoney-space-3);
+  }
+}
