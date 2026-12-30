@@ -1411,6 +1411,21 @@ machine/session specifics learned while building Tasks 001–003.
   cost three attempts: the grep argument ends `\"key\":\"` + a
   bare `"` + `'` (od -c a working line; `bash -n` still passes
   when a stray quote dangles — it swallows following lines).
+- **A count poll after a control-triggered reload must wait for the
+  RE-RENDERED table** (`poll(async () => { const n = await count;
+  return n > 0 && n < rowsBefore; })`): the spinner branch REPLACES
+  the table while the request is in flight, so a bare
+  `.toBeLessThan(rowsBefore)` / `.toBeLessThanOrEqual(12)` passes at
+  **0 rows** and the next cell read gets an empty (or stale) set —
+  the close-out run failed twice exactly there (`cells[1]` empty;
+  the old table's last row read as `lastAsOf` while the re-rendered
+  chart deep-linked the new one).
+- The history deep link's e2e asserts the **seeded-filter contract**
+  (`filter-from`/`filter-to` `toHaveValue('<period>-01'`/`'<as_of>'`
+  read from the row's own cells before the click), never row
+  visibility: the grid starts at the ledger's coverage start (2007-01
+  on the real source) — months before the first picked account's
+  first transaction — so its register window is legitimately empty.
 - Baselines after #21: cargo workspace **283** (plain AND
   JRE-augmented) · desktop **6** · vitest **447** (33 files) · e2e
   **72** · smoke **128** · commands **105** · schema version **15**
