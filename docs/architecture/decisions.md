@@ -2860,3 +2860,82 @@ in MiB and %) is measured in issue #12.
   component fixtures; the e2e keeps the real-source baseline
   with shape assertions and the REAL_SOURCE period gating, the
   #21/#22 pattern).
+
+## ADR-046 — Favorite accounts: one persisted root service, the star as a display preference and computed-only staleness (issue #14)
+
+- **Status**: accepted (2026-12-30, issue #14, wave 4 — EPIC
+  Home #17)
+- **Context**: #14 (**Conti preferiti**, Home T02) adds a
+  dashboard card with one row per selected account, its name and
+  its formatted balance in the account currency. The selection is
+  marked/unmarked from Accounts, persists by stable account ID
+  across restarts without touching the imported source, opens the
+  account register from its row, links to all accounts and offers
+  a clear way to choose when none are selected. The balance uses
+  the same definition as Accounts; zero and negative amounts must
+  render; the list refreshes after transactions; removed accounts
+  and ledger replacement must leave no stale favourites; the
+  favorites control the displayed list only, never the overall
+  financial totals.
+- **Decision**:
+  - **Frontend-only**: no endpoint, no migration, no schema bump,
+    no desktop command (commands stay **105**, schema **15**).
+    The balance is `OwnedAccount.balance` — the API-computed sum
+    of the account's owned transactions, the same field the
+    Accounts page renders through `xm-amount` with the account's
+    `currency_iso` (a null currency degrades to the plain decimal,
+    the established behaviour).
+  - **One shared root service**
+    (`core/favorite-accounts.service.ts`,
+    `FavoriteAccountsService`): a single
+    `persistedSignal<number[]>('home.favoriteAccounts', [])` with
+    a runtime `isNumberArray` validator (a corrupt or wrong-typed
+    entry falls back to the empty list) and
+    `isFavorite`/`toggle`. Accounts (write) and the dashboard
+    (read) inject the same root service — one signal, one storage
+    key, stable IDs; the ADR-017 write-back stays anchored to the
+    UiPreferencesService injector.
+  - **The Accounts row gets a star** icon button (first action,
+    `aria-pressed`, filled through the Material Symbols **FILL**
+    axis — the global rule pins `FILL 0`, the component
+    overrides it on `.is-favorite`) plus the mirrored row-menu
+    item («Aggiungi/Rimuovi dai preferiti»). **No confirmation
+    dialog and no snackbar**: favouriting is a display preference
+    (the `hideClosed` family), not a data mutation — the D11
+    scope reading that separates it from the tax toggle (#31, a
+    row-level data state action); the filled star is the feedback.
+  - **The dashboard card** (`favorite-accounts-card`) renders one
+    `routerLink ['/transactions'] [queryParams] { account: id }`
+    row per favorite (the Accounts page's own deep link), the
+    name and the `xm-amount` balance, plus a «Tutti i conti»
+    link; the empty branch is the pick prompt («Scegli i conti» →
+    `/accounts`) — the acceptance's clear way to choose.
+  - **Staleness is computed, never pruned**: `favoriteAccounts`
+    filters the loaded accounts by the persisted IDs, so a removed
+    account (or a ledger replacement) simply stops matching — no
+    stale row, and the persisted selection recovers if the
+    account returns. The financial summary card renders
+    independently of the favorites (the acceptance's
+    list-not-totals clause).
+  - **Refresh after transactions** comes free: the dashboard is a
+    lazy route — every navigation remounts the component and
+    re-runs its `forkJoin`, so the balances are always the
+    ledger's current ones.
+- **Consequences**: vitest 597 → **604** (39 files — accounts
+  spec 25 → **27**: the star mark/unmark with its storage
+  assertions and the restored selection; overview spec 7 →
+  **12**: the favorites rows with the register href, the pick
+  prompt with the independent totals, the stale-id drop, the
+  corrupt-entry fallback, the zero/negative balances). e2e 80 →
+  **81** (the mark → dashboard row → register deep link →
+  unmark → pick-prompt flow, storage polled through the
+  write-back lag). Smoke **128**, cargo workspace **283**,
+  desktop **6**, commands **105**, schema **15**, version 0.1.0
+  unchanged. Initial bundle 758.15 → **758.69 kB** (warn-only
+  against the 600 kB line — the 6×2 new i18n keys and the card
+  code; the 1 MB error budget holds);
+  `accounts.component.scss` and `overview.component.scss` stay
+  under the 4 kB warn line. Synthetic data only per the
+  acceptance (the component fixtures; the e2e acts on the first
+  accumulated row and reads its name from the same row, shape
+  assertions only).

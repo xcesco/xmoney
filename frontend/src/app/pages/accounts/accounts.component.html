@@ -174,6 +174,27 @@
                     }
                   </td>
                   <td class="actions">
+                    <!-- Issue #14: the favorite star (a display
+                         preference — no confirmation, the fill is the
+                         feedback). -->
+                    <button
+                      mat-icon-button
+                      type="button"
+                      class="favorite-btn"
+                      [class.is-favorite]="isFavorite(account.id)"
+                      [attr.aria-pressed]="isFavorite(account.id)"
+                      [matTooltip]="
+                        isFavorite(account.id)
+                          ? settings.t('accounts.unfavorite')
+                          : settings.t('accounts.favorite')
+                      "
+                      (click)="toggleFavorite(account)"
+                      data-testid="account-favorite"
+                    >
+                      <span class="material-symbols-outlined" aria-hidden="true">
+                        star
+                      </span>
+                    </button>
                     <button
                       mat-icon-button
                       type="button"
@@ -211,6 +232,25 @@
                     </button>
                     <xm-row-context-anchor #ctxAnchor [menu]="rowMenu" />
                     <mat-menu #rowMenu="matMenu">
+                      <button
+                        mat-menu-item
+                        type="button"
+                        (click)="toggleFavorite(account)"
+                        [attr.data-testid]="
+                          isFavorite(account.id)
+                            ? 'account-ctx-unfavorite'
+                            : 'account-ctx-favorite'
+                        "
+                      >
+                        <span class="material-symbols-outlined" aria-hidden="true">
+                          star
+                        </span>
+                        {{
+                          isFavorite(account.id)
+                            ? settings.t('accounts.unfavorite')
+                            : settings.t('accounts.favorite')
+                        }}
+                      </button>
                       <button
                         mat-menu-item
                         type="button"

@@ -2236,3 +2236,50 @@ stay deferred).
   error budget holds) · `reports.component.scss` **7.93 kB**
   frozen (the new rules went to `styles.scss`) ·
   `budget-variance-table.component.scss` under the 4 kB line.
+
+## Frontend pitfalls (issue #14 — favorite accounts, ADR-046)
+
+- **The filled star is a `font-variation-settings` override**: the
+  global `.material-symbols-outlined` rule in `styles.scss` pins
+  `'FILL' 0` for every glyph — `.favorite-btn.is-favorite
+  .material-symbols-outlined` must re-set the full axis triplet
+  (`FILL 1, wght 400, GRAD 0, opsz 24`), and the selector must be
+  tag/class-aware (the `.xm-icon.xm-icon--chip` family: a bare class
+  loses to the global rule's specificity or matches nothing).
+- **One signal for two pages = ONE root service**:
+  `FavoriteAccountsService` owns the single
+  `persistedSignal<number[]>('home.favoriteAccounts', [],
+  { validate: isNumberArray })`; the write-back effect is anchored to
+  the UiPreferencesService injector (the ADR-017 pattern — a bare
+  component `effect()` never flushes in the browser). A runtime
+  validator is mandatory because the storage JSON is hand-editable
+  (the corrupt-entry vitest test pins it).
+- **Staleness is computed, never pruned**: the dashboard's
+  `favoriteAccounts` is a `computed` filtering the LOADED accounts by
+  the persisted ids — a removed account id simply stops matching and
+  the selection recovers if the account returns. Never prune inside
+  the service (it would race the accounts request and lose the id).
+- **The overview spec now needs `localStorage.clear()` in
+  beforeEach**: the favorites card reads persisted storage on mount,
+  so a previous test's seed would leak into the next one (the
+  accounts-spec convention, extended to the overview).
+- **D11 scope reading**: the star is a **display preference** (the
+  `hideClosed` family) — no confirmation dialog, no snackbar; the
+  filled star IS the feedback. Contrast the #31 tax toggle (a direct
+  row-level state action → confirm). Documented in ADR-046.
+- **E2e account rows carry no `data-id`**: the favorites test reads
+  the name from the row's `.account-name__text` and polls the storage
+  shape (`JSON.parse(raw).length === 1`) — never build the poll value
+  from a row attribute that does not exist. Rows are looked up
+  `.first()` anyway (the accumulated-volume family).
+- **The Dashboard describe runs FIRST on a wiped volume**: the owned
+  database has zero accounts until the ETL runs (every other
+  describe seeds it in its own `beforeEach`) — the favorites test
+  POSTs `/owned/etl` through `page.request` itself, or
+  `account-row` never appears (the first full run's failure).
+- **The #25 pie-stacking probe is now POLLED**: `xm-pie-chart`
+  re-renders its svg on a viewport resize, so a one-shot
+  `boundingBox()` right after `setViewportSize` can measure the two
+  figures mid-re-layout (the second failure of the run: curr read on
+  prev's row). `expect.poll` on the geometry keeps the contract and
+  absorbs the transient.

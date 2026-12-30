@@ -1108,3 +1108,52 @@ schema version 15 · version 0.1.0 · initial bundle 758.15 kB
 
 Wave 3 (EPIC Reports #27) is **complete**. Next: **wave 4 —
 EPIC Home #17: #14 → #13 → #15 → #16**.
+
+### Wave 4 — #14 complete (2026-12-30); Conti preferiti is in (Home T02)
+
+- **Issue #14 — Favorite accounts and current balances (Home
+  T02), frontend-only (ADR-046)**: the dashboard gains the
+  «Conti preferiti» card — one row per selected account with its
+  name and its `OwnedAccount.balance` formatted in the account
+  currency (the Accounts page's own definition and component),
+  the row deep-linking to the register pre-filtered on the
+  account, a «Tutti i conti» link and the pick prompt
+  («Scegli i conti») when nothing is selected. The financial
+  summary card renders independently of the favorites
+  (list-not-totals clause).
+- **One shared root service** (`core/favorite-accounts.service.ts`):
+  a single `persistedSignal<number[]>('home.favoriteAccounts')`
+  with a runtime array validator (corrupt entries fall back),
+  `isFavorite`/`toggle` — the Accounts page writes, the dashboard
+  reads; stable account IDs, the ADR-017 write-back anchored to
+  the UiPreferencesService injector.
+- **The Accounts row gets a star** icon button (first action,
+  `aria-pressed`, the Material Symbols FILL axis for the filled
+  state) plus the mirrored row-menu item. No confirmation and no
+  snackbar: a display preference (the `hideClosed` family), not a
+  data mutation — the D11 scope reading that separates it from
+  the tax toggle (#31).
+- **Staleness is computed, never pruned**: `favoriteAccounts`
+  filters the loaded accounts by the persisted IDs — a removed
+  account or a ledger replacement simply stops matching; the
+  persisted selection recovers if the account returns. Refresh
+  after transactions comes free (the lazy route remounts and
+  re-runs the forkJoin on every navigation).
+
+Tests: vitest 597 → **604** (39 files — accounts spec 25 → 27,
+overview spec 7 → 12) · e2e 80 → **81** (the mark → dashboard
+row → register deep link → unmark → pick-prompt flow, storage
+polled through the write-back lag) · smoke **128** · cargo
+workspace **283** · desktop **6** · commands **105** · schema
+version **15** — unchanged (frontend-only) · version 0.1.0 ·
+initial bundle **758.69 kB** (warn-only — the 6×2 new i18n keys;
+the 1 MB error budget holds) · `accounts.component.scss` and
+`overview.component.scss` under the 4 kB warn line. Synthetic
+data only per the acceptance.
+
+**Post-#14 baseline**: cargo workspace 283 · desktop 6 · vitest
+604 (39 files) · e2e 81 · smoke 128 · desktop commands 105 ·
+schema version 15 · version 0.1.0 · initial bundle 758.69 kB
+(warn-only).
+
+Wave 4 continues: next **#13 — Quick actions on the home page**.

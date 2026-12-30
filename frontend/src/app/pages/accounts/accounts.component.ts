@@ -25,6 +25,7 @@ import { TranslationKey } from '../../core/i18n';
 import { AccountKind, OwnedAccount, OwnedCurrency } from '../../core/models';
 import { SettingsService } from '../../core/settings.service';
 import { UiPreferencesService } from '../../core/ui-preferences.service';
+import { FavoriteAccountsService } from '../../core/favorite-accounts.service';
 import { accountKindIconId } from '../../core/entity-icon-mapping';
 import {
   FinancialInstitution,
@@ -171,6 +172,8 @@ export class AccountsComponent {
     'accounts.hideClosed',
     false,
   );
+  /** Issue #14: the shared favorite selection (the star toggles it). */
+  protected readonly favorites = inject(FavoriteAccountsService);
 
   /** Search (name/institution) + hide-closed filter. */
   protected readonly visible = computed(() => {
@@ -216,6 +219,19 @@ export class AccountsComponent {
           this.errorMessage.set(err instanceof Error ? err.message : String(err));
         },
       });
+  }
+
+  /**
+   * Marks or unmarks the account as a dashboard favorite (issue #14).
+   * A display preference, not a data mutation: no confirmation dialog
+   * (the D11 family) — the filled star is the feedback.
+   */
+  protected toggleFavorite(account: OwnedAccount): void {
+    this.favorites.toggle(account.id);
+  }
+
+  protected isFavorite(id: number): boolean {
+    return this.favorites.isFavorite(id);
   }
 
   /** Opens the transaction register pre-filtered on this account. */

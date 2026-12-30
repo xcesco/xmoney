@@ -97,6 +97,12 @@ export const it = {
     'Nessun dato: esegui la migrazione (ETL) per popolare il registro.',
   'overview.openReports': 'Apri i report',
 
+  'overview.favoritesTitle': 'Conti preferiti',
+  'overview.favoritesEmpty':
+    'Nessun conto preferito: scegli quali conti mostrare nella dashboard.',
+  'overview.favoritesPick': 'Scegli i conti',
+  'overview.allAccounts': 'Tutti i conti',
+
   'overview.sourceAbsent.title': 'Nessun file Money',
   'overview.sourceAbsent.message':
     'XMoney non ha ancora un database Microsoft Money: i conti e i movimenti si inseriscono a mano, e l’import di un file .mny resta disponibile in ogni momento.',
@@ -237,6 +243,8 @@ export const it = {
   'accounts.noResults': 'Nessun conto corrisponde al filtro.',
   'accounts.edit': 'Modifica',
   'accounts.viewTransactions': 'Movimenti del conto',
+  'accounts.favorite': 'Aggiungi ai preferiti',
+  'accounts.unfavorite': 'Rimuovi dai preferiti',
   'accounts.close': 'Chiudi conto',
   'accounts.reopen': 'Riapri conto',
   'accounts.created': 'Conto creato.',
@@ -1380,6 +1388,12 @@ export const en: Record<TranslationKey, string> = {
     'No data yet: run the migration (ETL) to populate the ledger.',
   'overview.openReports': 'Open reports',
 
+  'overview.favoritesTitle': 'Favorite accounts',
+  'overview.favoritesEmpty':
+    'No favorite accounts yet: choose which accounts to show on the dashboard.',
+  'overview.favoritesPick': 'Choose accounts',
+  'overview.allAccounts': 'All accounts',
+
   'overview.sourceAbsent.title': 'No Money file',
   'overview.sourceAbsent.message':
     'XMoney has no Microsoft Money database yet: accounts and transactions are entered by hand, and importing a .mny file stays available at any time.',
@@ -1519,6 +1533,8 @@ export const en: Record<TranslationKey, string> = {
   'accounts.noResults': 'No account matches the filter.',
   'accounts.edit': 'Edit',
   'accounts.viewTransactions': 'Account transactions',
+  'accounts.favorite': 'Add to favorites',
+  'accounts.unfavorite': 'Remove from favorites',
   'accounts.close': 'Close account',
   'accounts.reopen': 'Reopen account',
   'accounts.created': 'Account created.',

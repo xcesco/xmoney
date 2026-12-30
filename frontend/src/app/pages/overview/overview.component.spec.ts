@@ -18,6 +18,8 @@ describe('OverviewComponent', () => {
   let http: HttpTestingController;
 
   beforeEach(() => {
+    // Issue #14: the favorites selection is persisted — start clean.
+    localStorage.clear();
     TestBed.configureTestingModule({
       imports: [OverviewComponent, HttpClientTestingModule],
       // The financial card's "open reports" link needs a router.
@@ -201,5 +203,60 @@ describe('OverviewComponent', () => {
     const root = fixture.nativeElement as HTMLElement;
     expect(root.querySelector('[data-testid="overview-page"]')).toBeTruthy();
     expect(root.textContent).toContain('Errore');
+  });
+
+  // --- Issue #14: Conti preferiti -------------------------------------------
+
+  it('lists favorite accounts with their balances and register links', () => {
+    localStorage.setItem('home.favoriteAccounts', '[3]');
+    const root = render(ANNUAL, ACCOUNTS);
+    const row = root.querySelector('[data-testid="favorite-account-row"]');
+    expect(row).toBeTruthy();
+    expect(row?.textContent).toContain('Titoli');
+    expect(row?.textContent).toContain("5'000,00");
+    // The row deep-links to the register pre-filtered on the account.
+    expect(row?.getAttribute('href')).toContain('account=3');
+    expect(root.querySelector('[data-testid="favorites-all"]')).toBeTruthy();
+    expect(root.querySelector('[data-testid="favorites-empty"]')).toBeNull();
+  });
+
+  it('shows the pick prompt when nothing is favorite, totals unaffected', () => {
+    const root = render(ANNUAL, ACCOUNTS);
+    expect(root.querySelector('[data-testid="favorites-empty"]')).toBeTruthy();
+    expect(root.querySelector('[data-testid="favorites-pick"]')).toBeTruthy();
+    expect(root.querySelector('[data-testid="favorite-account-row"]')).toBeNull();
+    // Favorites drive the displayed list only: the financial summary
+    // (an independent area) renders regardless.
+    expect(root.querySelector('[data-testid="financial-year"]')).toBeTruthy();
+  });
+
+  it('drops favorites whose account no longer exists', () => {
+    // 99 is a stale id (removed account / ledger replacement): it must
+    // not render a row, and the surviving favorite still does.
+    localStorage.setItem('home.favoriteAccounts', '[3, 99]');
+    const root = render(ANNUAL, ACCOUNTS);
+    expect(root.querySelectorAll('[data-testid="favorite-account-row"]').length).toBe(1);
+    expect(root.querySelector('[data-testid="favorite-account-row"]')?.textContent).toContain(
+      'Titoli',
+    );
+  });
+
+  it('ignores a corrupt favorites entry', () => {
+    localStorage.setItem('home.favoriteAccounts', '{"x":1}');
+    const root = render(ANNUAL, ACCOUNTS);
+    expect(root.querySelector('[data-testid="favorites-empty"]')).toBeTruthy();
+  });
+
+  it('renders zero and negative balances verbatim', () => {
+    localStorage.setItem('home.favoriteAccounts', '[7, 8]');
+    const mixed: OwnedAccount[] = [
+      { ...ACCOUNTS[0], id: 7, name: 'Conto zero', balance: 0 },
+      { ...ACCOUNTS[0], id: 8, name: 'Conto negativo', balance: -250.5 },
+    ];
+    const root = render(ANNUAL, mixed);
+    const rows = root.querySelectorAll('[data-testid="favorite-account-row"]');
+    expect(rows.length).toBe(2);
+    expect(rows[0].textContent).toContain('0,00');
+    expect(rows[1].textContent).toContain('250,50');
   });
 });

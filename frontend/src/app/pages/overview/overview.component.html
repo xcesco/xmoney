@@ -70,6 +70,56 @@
         </mat-card-content>
       </mat-card>
 
+      <!-- Issue #14 (Conti preferiti): the favorite balances, one row
+           per selected account. Favorites drive this list only — the
+           financial card above never depends on them. -->
+      <mat-card data-testid="favorite-accounts-card">
+        <mat-card-header>
+          <mat-card-title>{{ settings.t('overview.favoritesTitle') }}</mat-card-title>
+        </mat-card-header>
+        <mat-card-content>
+          @if (favoriteAccounts().length > 0) {
+            <ul class="favorite-accounts">
+              @for (account of favoriteAccounts(); track account.id) {
+                <li>
+                  <a
+                    class="favorite-accounts__row"
+                    [routerLink]="['/transactions']"
+                    [queryParams]="{ account: account.id }"
+                    data-testid="favorite-account-row"
+                  >
+                    <span class="favorite-accounts__name">{{ account.name }}</span>
+                    <xm-amount
+                      class="favorite-accounts__balance"
+                      [value]="account.balance"
+                      [currency]="account.currency_iso"
+                    />
+                  </a>
+                </li>
+              }
+            </ul>
+            <a
+              mat-stroked-button
+              routerLink="/accounts"
+              data-testid="favorites-all"
+            >
+              {{ settings.t('overview.allAccounts') }}
+            </a>
+          } @else {
+            <p class="favorite-accounts__empty" data-testid="favorites-empty">
+              {{ settings.t('overview.favoritesEmpty') }}
+            </p>
+            <a
+              mat-stroked-button
+              routerLink="/accounts"
+              data-testid="favorites-pick"
+            >
+              {{ settings.t('overview.favoritesPick') }}
+            </a>
+          }
+        </mat-card-content>
+      </mat-card>
+
       <mat-card>
         <mat-card-header>
           <mat-card-title>{{ settings.t('overview.backendStatus') }}</mat-card-title>

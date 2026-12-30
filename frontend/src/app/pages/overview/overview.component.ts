@@ -21,6 +21,7 @@ import {
   OwnedAccount,
 } from '../../core/models';
 import { SettingsService } from '../../core/settings.service';
+import { FavoriteAccountsService } from '../../core/favorite-accounts.service';
 import { AmountComponent } from '../../ui/amount.component';
 import { XMoneyIconComponent } from '../../ui/xmoney-icon.component';
 // The pure report helpers live with the reports page (single source of
@@ -66,6 +67,7 @@ export function formatBytes(bytes: number): string {
 export class OverviewComponent {
   protected readonly api = inject(ApiService);
   protected readonly settings = inject(SettingsService);
+  protected readonly favorites = inject(FavoriteAccountsService);
 
   /** Entity-catalogue pictogram per health check result (Task 016). */
   protected checkIcon(ok: boolean): string {
@@ -83,6 +85,17 @@ export class OverviewComponent {
   protected readonly latest = computed(() => latestReport(this.annual()));
   /** Best-effort investment total (Task 009). */
   protected readonly portfolio = computed(() => portfolioValue(this.accounts()));
+
+  /**
+   * Issue #14: the favorite accounts, rendered from the loaded ledger
+   * in account order. A persisted id whose account no longer exists
+   * (removed account, ledger replacement) simply stops matching — no
+   * stale row, and the financial totals above stay independent.
+   */
+  protected readonly favoriteAccounts = computed(() => {
+    const favorites = this.favorites.ids();
+    return this.accounts().filter((account) => favorites.includes(account.id));
+  });
 
   protected readonly formatBytes = formatBytes;
 

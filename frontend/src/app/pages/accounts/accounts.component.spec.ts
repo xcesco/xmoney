@@ -350,6 +350,54 @@ describe('AccountsComponent', () => {
     );
   });
 
+  it('marks and unmarks a favorite from the row star (issue #14)', () => {
+    const fixture = TestBed.createComponent(AccountsComponent);
+    flushAll();
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+
+    // The first bank row is «Conto corrente» (id 3): its star adds the
+    // id to the persisted selection and fills in.
+    const star = root.querySelector<HTMLButtonElement>(
+      '[data-testid="account-favorite"]',
+    )!;
+    star.click();
+    fixture.detectChanges();
+    expect(localStorage.getItem('home.favoriteAccounts')).toBe('[3]');
+    expect(star.classList.contains('is-favorite')).toBe(true);
+    expect(star.getAttribute('aria-pressed')).toBe('true');
+
+    // A second click unmarks: the star empties and the selection is [].
+    star.click();
+    fixture.detectChanges();
+    expect(localStorage.getItem('home.favoriteAccounts')).toBe('[]');
+    expect(star.classList.contains('is-favorite')).toBe(false);
+  });
+
+  it('restores the persisted favorite selection (issue #14)', () => {
+    localStorage.setItem('home.favoriteAccounts', '[3]');
+    const root = render();
+    const row = Array.from(
+      root.querySelectorAll('[data-testid="account-row"]'),
+    ).find((candidate) => candidate.textContent?.includes('Conto corrente'))!;
+    const star = row.querySelector('[data-testid="account-favorite"]')!;
+    expect(star.classList.contains('is-favorite')).toBe(true);
+    expect(star.getAttribute('aria-pressed')).toBe('true');
+
+    // The other rows keep their empty stars.
+    const others = Array.from(
+      root.querySelectorAll('[data-testid="account-row"]'),
+    ).filter((candidate) => candidate !== row);
+    expect(
+      others.every(
+        (candidate) =>
+          !candidate
+            .querySelector('[data-testid="account-favorite"]')!
+            .classList.contains('is-favorite'),
+      ),
+    ).toBe(true);
+  });
+
   it('shows the empty state when the owned database has no accounts', () => {
     const fixture = TestBed.createComponent(AccountsComponent);
     http.expectOne('/api/v1/owned/currencies').flush([]);

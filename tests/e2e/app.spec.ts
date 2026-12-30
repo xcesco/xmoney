@@ -112,6 +112,65 @@ test.describe('Dashboard', () => {
     const size = await page.getByTestId('db-size').textContent();
     expect(size).toMatch(/\d/);
   });
+
+  test('marks favorite accounts and shows them on the dashboard (issue #14)', async ({
+    page,
+  }) => {
+    // The Dashboard describe runs FIRST on a wiped volume: the owned
+    // database has no accounts until the ETL runs (every other
+    // describe seeds it in its own beforeEach).
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+    await page.goto('/accounts');
+    // The e2e volume accumulates every run's accounts: act on the first
+    // row and read its name from the same row.
+    const firstRow = page.locator('[data-testid="account-row"]').first();
+    await expect(firstRow).toBeVisible();
+    const name = (await firstRow.locator('.account-name__text').textContent())!.trim();
+
+    await firstRow.locator('[data-testid="account-favorite"]').click();
+    await expect(firstRow.locator('[data-testid="account-favorite"]')).toHaveClass(
+      /is-favorite/,
+    );
+    // The write-back effect lags a frame: poll the persisted selection
+    // (shape-based — the row carries no id attribute).
+    await expect
+      .poll(async () => {
+        const raw = await page.evaluate(() =>
+          localStorage.getItem('home.favoriteAccounts'),
+        );
+        return raw !== null && JSON.parse(raw).length === 1;
+      })
+      .toBe(true);
+
+    await page.goto('/dashboard');
+    const row = page
+      .getByTestId('favorite-accounts-card')
+      .getByTestId('favorite-account-row');
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText(name);
+    // A formatted balance (digits) in the account currency.
+    await expect(row).toContainText(/\d/);
+    // The row opens the account register.
+    await row.click();
+    await expect(page).toHaveURL(/\/transactions\?account=\d+/);
+
+    // Unmark: the dashboard goes back to the pick prompt.
+    await page.goto('/accounts');
+    await page
+      .locator('[data-testid="account-row"]')
+      .first()
+      .locator('[data-testid="account-favorite"]')
+      .click();
+    await expect
+      .poll(() => page.evaluate(() => localStorage.getItem('home.favoriteAccounts')))
+      .toBe('[]');
+    await page.goto('/dashboard');
+    await expect(page.getByTestId('favorites-empty')).toBeVisible();
+    await expect(
+      page.getByTestId('favorite-accounts-card').getByTestId('favorite-account-row'),
+    ).toHaveCount(0);
+  });
 });
 
 test.describe('Database Explorer', () => {
@@ -2203,13 +2262,22 @@ test.describe('Reports (Task 009, issue #18)', () => {
     await expect(page.getByTestId('statement-breakdown')).toBeVisible();
 
     // Narrow viewport: the two pies STACK (the acceptance's clause —
-    // the grid collapses below 720 px).
+    // the grid collapses below 720 px). The pie charts re-render on
+    // the resize (the svg is sized responsively), so the geometry is
+    // polled, not read once (the ADR-017 polling family — a one-shot
+    // boundingBox mid-re-layout measured the figures on the same row).
     await page.setViewportSize({ width: 360, height: 740 });
-    const prevBox = await page.getByTestId('pie-fig-prev').boundingBox();
-    const currBox = await page.getByTestId('pie-fig-curr').boundingBox();
-    expect(prevBox).not.toBeNull();
-    expect(currBox).not.toBeNull();
-    expect(currBox!.y).toBeGreaterThan(prevBox!.y + prevBox!.height / 2);
+    await expect
+      .poll(
+        async () => {
+          const prevBox = await page.getByTestId('pie-fig-prev').boundingBox();
+          const currBox = await page.getByTestId('pie-fig-curr').boundingBox();
+          if (prevBox === null || currBox === null) return false;
+          return currBox.y > prevBox.y + prevBox.height / 2;
+        },
+        { message: 'the two statement pies stack below 720 px' },
+      )
+      .toBe(true);
 
     // Navigation re-runs the breakdown pair: back on the oldest
     // month the previous pie disappears again (the scope is the

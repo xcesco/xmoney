@@ -77,6 +77,51 @@ h3 {
 mat-card-content > a {
   margin-top: 0.75rem;
 }
+
+// --- Favorite accounts card (issue #14) ----------------------------------------
+
+.favorite-accounts {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+
+  li:not(:last-child) .favorite-accounts__row {
+    border-bottom: 1px solid var(--xmoney-border);
+  }
+
+  &__row {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 1rem;
+    padding: 0.4rem 0.25rem;
+    color: inherit;
+    text-decoration: none;
+
+    &:hover .favorite-accounts__name {
+      text-decoration: underline;
+    }
+  }
+
+  &__name {
+    font-size: 0.9rem;
+    overflow-wrap: anywhere;
+  }
+
+  &__balance {
+    font-size: 0.9rem;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  &__empty {
+    margin: 0 0 0.75rem;
+    font-size: 0.9rem;
+    color: var(--xmoney-text-muted);
+  }
+}
 // --- First-run card (issue #1): the empty-first-run state -------------
 
 .first-run-card {
