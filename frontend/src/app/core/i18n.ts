@@ -944,6 +944,38 @@ export const it = {
     'Almeno una data è incompleta: i valori convertiti sono parziali.',
   'reports.nwh.empty.title': 'Nessun dato di andamento',
 
+  // Issue #21 — account balances, account history and account details.
+  'reports.catalog.accountBalances.title': 'Saldo conti',
+  'reports.catalog.accountBalances.description':
+    'Saldi dei conti alla data selezionata, raggruppati per tipo con subtotali e totali.',
+  'reports.catalog.accountHistory.title': 'Andamento storico del conto',
+  'reports.catalog.accountHistory.description':
+    'Confronta uno o più conti nel tempo: una serie per conto e la tabella equivalente.',
+  'reports.catalog.accountDetails.title': 'Dettagli conto',
+  'reports.catalog.accountDetails.description':
+    'Tabella ordinabile: conto, istituto, riferimento cliente, limite, saldo iniziale e saldo attuale.',
+  'reports.acctbal.group.bankCash': 'Banca e cassa',
+  'reports.acctbal.group.investment': 'Investimenti',
+  'reports.acctbal.group.credit': 'Debiti',
+  'reports.acctbal.group.other': 'Altro',
+  'reports.acctbal.subtotal': 'Subtotale',
+  'reports.acctbal.empty.title': 'Nessun conto',
+  'reports.acchist.select': 'Conti da confrontare',
+  'reports.acchist.allAccounts': 'Tutti i conti',
+  'reports.acchist.openRegister': 'Apri nel registro',
+  'reports.acchist.empty.title': 'Nessun conto nel periodo',
+  'reports.accdetails.institution': 'Istituto',
+  'reports.accdetails.customerRef': 'Riferimento cliente',
+  'reports.accdetails.creditLimit': 'Limite di credito',
+  'reports.accdetails.openingBalance': 'Saldo iniziale',
+  'reports.accdetails.currentBalance': 'Saldo attuale',
+  'reports.accdetails.filterClosed': 'Solo conti chiusi',
+  'reports.accdetails.filterZero': 'Solo saldi a zero',
+  'reports.accdetails.sortAria': 'Ordina per questa colonna',
+  'reports.accdetails.sortAsc': 'crescente',
+  'reports.accdetails.sortDesc': 'decrescente',
+  'reports.accdetails.empty.title': 'Nessun conto',
+
   'transactions.title': 'Movimenti',
   'transactions.subtitle':
     'Registro dei movimenti del database XMoney: filtri, stato di registrazione e ripartizioni.',
@@ -2084,6 +2116,38 @@ export const en: Record<TranslationKey, string> = {
   'reports.nwh.incomplete':
     'At least one date is incomplete: the converted values are partial.',
   'reports.nwh.empty.title': 'No trend data',
+
+  // Issue #21 — account balances, account history and account details.
+  'reports.catalog.accountBalances.title': 'Account balances',
+  'reports.catalog.accountBalances.description':
+    'Balances of the accounts as of the selected date, grouped by type with subtotals and totals.',
+  'reports.catalog.accountHistory.title': 'Account history',
+  'reports.catalog.accountHistory.description':
+    'Compare one or more accounts over time: one series per account and the equivalent dated table.',
+  'reports.catalog.accountDetails.title': 'Account details',
+  'reports.catalog.accountDetails.description':
+    'Sortable table: account, institution, customer reference, limit, opening balance and current balance.',
+  'reports.acctbal.group.bankCash': 'Bank & cash',
+  'reports.acctbal.group.investment': 'Investments',
+  'reports.acctbal.group.credit': 'Credit',
+  'reports.acctbal.group.other': 'Other',
+  'reports.acctbal.subtotal': 'Subtotal',
+  'reports.acctbal.empty.title': 'No accounts',
+  'reports.acchist.select': 'Accounts to compare',
+  'reports.acchist.allAccounts': 'All accounts',
+  'reports.acchist.openRegister': 'Open in register',
+  'reports.acchist.empty.title': 'No accounts in the period',
+  'reports.accdetails.institution': 'Institution',
+  'reports.accdetails.customerRef': 'Customer reference',
+  'reports.accdetails.creditLimit': 'Credit limit',
+  'reports.accdetails.openingBalance': 'Opening balance',
+  'reports.accdetails.currentBalance': 'Current balance',
+  'reports.accdetails.filterClosed': 'Closed accounts only',
+  'reports.accdetails.filterZero': 'Zero balances only',
+  'reports.accdetails.sortAria': 'Sort by this column',
+  'reports.accdetails.sortAsc': 'ascending',
+  'reports.accdetails.sortDesc': 'descending',
+  'reports.accdetails.empty.title': 'No accounts',
 
   'transactions.title': 'Transactions',
   'transactions.subtitle':

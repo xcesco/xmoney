@@ -50,7 +50,13 @@ CREATE TABLE ACCT (
     dtEndRec  TEXT,
     amtEndRec REAL,
     at        INTEGER,
-    hfi       INTEGER
+    hfi       INTEGER,
+    -- Issue #21 columns (the ETL's account select reads them
+    -- unconditionally): `mNum` the customer reference and `amtLimit`
+    -- the account limit — present, with values on two rows so the
+    -- ETL re-sync policy is exercised here too.
+    mNum      TEXT,
+    amtLimit  REAL
 );
 
 CREATE TABLE CAT (
@@ -236,10 +242,10 @@ INSERT INTO FI VALUES (10, 'Banca di Test');
 -- imports (the opening is implicit in the TRN replay: the position
 -- report must show −97000.00, the ledger sum, not −187000.00), 4 TEST
 -- (at 63 → the honest `other` fallback).
-INSERT INTO ACCT VALUES (1, 'Conto EUR', 'CONTO EUR', 43, 0, NULL, NULL, NULL, NULL, 0, 10);
-INSERT INTO ACCT VALUES (2, 'Conto USD', 'CONTO USD', 51, 0, NULL, NULL, NULL, NULL, 0, NULL);
-INSERT INTO ACCT VALUES (3, 'Conto ITL chiuso', 'CONTO ITL', 24, 1, '1999-01-01', -90000.0, NULL, NULL, 0, NULL);
-INSERT INTO ACCT VALUES (4, 'Conto TEST', 'CONTO TEST', 999, 0, NULL, NULL, NULL, NULL, 63, NULL);
+INSERT INTO ACCT VALUES (1, 'Conto EUR', 'CONTO EUR', 43, 0, NULL, NULL, NULL, NULL, 0, 10, 'CLI-R001', NULL);
+INSERT INTO ACCT VALUES (2, 'Conto USD', 'CONTO USD', 51, 0, NULL, NULL, NULL, NULL, 0, NULL, NULL, 2000.0);
+INSERT INTO ACCT VALUES (3, 'Conto ITL chiuso', 'CONTO ITL', 24, 1, '1999-01-01', -90000.0, NULL, NULL, 0, NULL, NULL, NULL);
+INSERT INTO ACCT VALUES (4, 'Conto TEST', 'CONTO TEST', 999, 0, NULL, NULL, NULL, NULL, 63, NULL, NULL, NULL);
 
 -- Categories: the Alimentari subtree (group «Spese», hct 1),
 -- Stipendio (tax = 1, group «Redditi», hct 2) and «Trasf. Interni»

@@ -256,6 +256,14 @@ export class TransactionsComponent {
       if (Number.isFinite(id)) this.accountFilter.set(id);
     }
 
+    // Deep link from the account history report (issue #21: "selecting
+    // a period opens the corresponding register"): `?from=`/`?to=` seed
+    // the date range before the first query, same read-once rule.
+    const fromParam = this.route.snapshot.queryParamMap.get('from');
+    if (fromParam !== null) this.fromFilter.set(fromParam);
+    const toParam = this.route.snapshot.queryParamMap.get('to');
+    if (toParam !== null) this.toFilter.set(toParam);
+
     // Filter dropdowns load once; the register itself loads per query.
     // The dropdowns are best-effort (a failure leaves them empty); the
     // register query reports its own errors through the error card.

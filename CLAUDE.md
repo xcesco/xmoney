@@ -1354,6 +1354,71 @@ machine/session specifics learned while building Tasks 001–003.
   (no migration) · initial bundle **734.37 kB** (warn-only vs 600
   kB — the 1 MB error budget holds).
 
+## Backend/frontend pitfalls (issue #21 — account reports, ADR-040)
+
+- **Saldo conti is ONE snapshot partitioned, not a second engine**:
+  `account_balances` calls `net_worth_at` once and groups its rows
+  through `AccountBalanceGroup::of` (bank+cash merge; the
+  account-less bucket → Other) in the fixed `BALANCE_GROUP_ORDER`;
+  empty groups drop. Rows are verbatim, so the net-worth snapshot
+  and the report reconcile per row and an investment account's
+  cash/securities legs never duplicate. Subtotals: own-currency
+  best-effort sums + `value_base` skipping unconvertible rows (the
+  report goes `complete: false`). History reuses #20's `month_grid`
+  (coverage start, cap at `to`, the 240 clamp) calling
+  `net_worth_at` per month-end; a point IS the row's `value`.
+- **The `accounts` selection is a SINGLE comma-separated query
+  parameter**: serde_urlencoded (axum `Query`) rejects a repeated
+  key at the field level **before** any custom deserializer runs —
+  `deserialize_accounts` (visit_str splits, empty → empty vec) is
+  the workaround. Request order = series order; duplicates collapse
+  keeping the first (query `new`); unknown id → 400. The desktop
+  twin takes `Option<Vec<i64>>` (Tauri deserialises the frontend's
+  number array natively) + `unwrap_or_default()`.
+- Migration `0015_account_details` (schema **15**): three nullable
+  account columns; `*_minor` = ×10000 minor units and the suffix
+  lives on the SQL column only (the core model exposes
+  `Option<Amount>` — the 0007 budgets precedent). **Source-only**:
+  absent from `AccountInput` and the update's column list, so an
+  edit round trip keeps the imported values — the mirror of 0004's
+  user-only icon columns (the two exceptions run opposite ways).
+  ETL re-syncs all three wholesale. Real-export verdict: mNum
+  4/67 rows, amtLimit none, amtOpen all zero → missing ≠ zero is
+  pinned end-to-end (null → «—», zero → `0,00`).
+- **Dettagli conto has no endpoint**: the extended
+  `GET /owned/accounts` feeds a client-side sortable table — the
+  exported pure `sortAccounts` (nulls last in BOTH directions,
+  case-insensitive strings, id tie-breaker) over the typed
+  `DETAIL_COLUMNS`; `aria-sort` on the headers; closed/zero filters
+  are ephemeral plain signals (the #31 family). No index needed —
+  the sort runs over the whole loaded list.
+- **The history chart's hues cycle by index** (`CHART_COLOR_CYCLE`,
+  `index % 4`): the deliberate dataviz deviation — the palette
+  would run out at N selectable accounts, and identity never rests
+  on hue alone (legend, direct end-labels and the dated table twin
+  all name the account).
+- The register deep link per point is
+  `{account, from: <period>-01, to: <as_of>}` — the transactions
+  page seeds its `?from=`/`?to=` filters from query params (the
+  schedule deep-link precedent).
+- Group labels route through the typed const
+  `BALANCE_GROUP_LABELS` (the TS2345 concatenation trap); the three
+  catalog entries sit in the `availability` group and
+  `ReportView` gained `acctbalances`/`acchistory`/`accdetails`.
+- Smoke probes for a **nullable** field must stay value-agnostic:
+  `"customer_ref":` (not `"customer_ref":"` — a string-value
+  pattern misses `"customer_ref":null`). The probe-tail quoting
+  cost three attempts: the grep argument ends `\"key\":\"` + a
+  bare `"` + `'` (od -c a working line; `bash -n` still passes
+  when a stray quote dangles — it swallows following lines).
+- Baselines after #21: cargo workspace **283** (plain AND
+  JRE-augmented) · desktop **6** · vitest **447** (33 files) · e2e
+  **72** · smoke **128** · commands **105** · schema version **15**
+  (five probe sites) · initial bundle **738.22 kB** (warn-only; the
+  1 MB error budget holds) · `reports.component.scss` **7.62 kB**
+  compiled (warn-only vs 4 kB, close to the 8 kB **error** line —
+  further scss moves to `styles.scss`).
+
 ## Git
 
 - Branch `master`; remote `origin` = `git@github.com:xcesco/xmoney.git`

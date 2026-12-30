@@ -481,10 +481,10 @@ test.describe('Owned database (Task 003) + ETL (Task 004)', () => {
     // family (Task 012), the currencies write path (issue #1), the
     // import lineage (issue #1), the market-data listings (issue #7),
     // the securities write path (issue #38), the category groups
-    // (issue #28) and the classifications (issue #30), all migrations
-    // recorded.
-    expect(body.schema_version).toBe(14);
-    expect(body.migrations).toHaveLength(14);
+    // (issue #28), the classifications (issue #30) and the account
+    // details (issue #21), all migrations recorded.
+    expect(body.schema_version).toBe(15);
+    expect(body.migrations).toHaveLength(15);
     expect(body.migrations[0].name).toBe('0001_init');
     expect(body.migrations[1].name).toBe('0002_accounts_write');
     expect(body.migrations[2].name).toBe('0003_transaction_status');
@@ -499,6 +499,7 @@ test.describe('Owned database (Task 003) + ETL (Task 004)', () => {
     expect(body.migrations[11].name).toBe('0012_securities_write');
     expect(body.migrations[12].name).toBe('0013_category_groups');
     expect(body.migrations[13].name).toBe('0014_classifications');
+    expect(body.migrations[14].name).toBe('0015_account_details');
     for (const migration of body.migrations) {
       expect(typeof migration.applied_at).toBe('string');
     }
@@ -1875,11 +1876,17 @@ test.describe('Reports (Task 009, issue #18)', () => {
 
     // The period controls reload the ACTIVE view: a 2026 window is at
     // most twelve month-end points (the partial month caps at `to`).
+    // The spinner branch REPLACES the table while the request is in
+    // flight — the poll must wait for the re-rendered table (count > 0
+    // AND <= 12), not merely for a count drop (0 during loading).
     await page.getByTestId('nwh-from').fill('2026-01-01');
     await page.getByTestId('nwh-to').fill('2026-12-31');
     await expect
-      .poll(() => page.getByTestId('nwhistory-row').count())
-      .toBeLessThanOrEqual(12);
+      .poll(async () => {
+        const n = await page.getByTestId('nwhistory-row').count();
+        return n > 0 && n <= 12;
+      })
+      .toBe(true);
     await expect(page.getByTestId('nwhistory-table')).toContainText('2026-01');
 
     // The bar's deep link: the keyboard selection (End → Enter) opens
@@ -1896,6 +1903,132 @@ test.describe('Reports (Task 009, issue #18)', () => {
     await expect
       .poll(() => page.getByTestId('networth-row').count())
       .toBeGreaterThan(0);
+  });
+
+  // -- The account reports (issue #21) -----------------------------------------
+
+  test('groups the account balances and replays them at an as-of date', async ({ page }) => {
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/reports?report=account-balances');
+    await expect(page.getByTestId('view-title')).toContainText('Saldo conti');
+    await expect(page.locator('[data-entry="account-balances"]')).toHaveClass(
+      /catalog__item--active/,
+    );
+
+    // The groups and their subtotals: one subtotal per group, shape-
+    // based (the e2e volume accumulates).
+    const table = page.getByTestId('acctbal-table');
+    await expect(table).toBeVisible();
+    await expect.poll(() => page.getByTestId('acctbal-group').count()).toBeGreaterThan(0);
+    const groups = await page.getByTestId('acctbal-group').count();
+    expect(groups).toBeGreaterThan(0);
+    await expect(page.getByTestId('acctbal-subtotal')).toHaveCount(groups);
+    await expect(page.getByTestId('acctbal-total')).toContainText(/\d/);
+    await expect.poll(() => page.getByTestId('acctbal-row').count()).toBeGreaterThan(0);
+
+    // The as-of control replays the snapshot (poll — the spinner branch
+    // replaces the table while the request is in flight).
+    await page.getByTestId('acctbal-asof').fill('2026-06-30');
+    await expect
+      .poll(() => page.getByTestId('acctbal-group').count())
+      .toBeGreaterThan(0);
+    await expect(table).toBeVisible();
+  });
+
+  test('charts the account history and deep-links a period to the register', async ({
+    page,
+  }) => {
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/reports?report=account-history');
+    await expect(page.getByTestId('view-title')).toContainText('Andamento storico del conto');
+    await expect(page.locator('[data-entry="account-history"]')).toHaveClass(
+      /catalog__item--active/,
+    );
+
+    // The multi-series chart + the dated table twin (every account by
+    // default: the hint says so, shape-based counts).
+    await expect(page.getByTestId('acchist-chart')).toBeVisible();
+    await expect
+      .poll(() => page.getByTestId('acchist-row').count())
+      .toBeGreaterThan(0);
+    await expect(page.getByTestId('acchist-all-hint')).toBeVisible();
+
+    // Selecting one account re-runs the report for that series only.
+    // The spinner branch REPLACES the table while the request is in
+    // flight — the poll must wait for the re-rendered single-series
+    // table (0 < count < rowsBefore), not merely for a count drop.
+    const rowsBefore = await page.getByTestId('acchist-row').count();
+    await page.getByTestId('acchist-account').first().locator('input').check();
+    await expect(page.getByTestId('acchist-all-hint')).toBeHidden();
+    await expect
+      .poll(async () => {
+        const n = await page.getByTestId('acchist-row').count();
+        return n > 0 && n < rowsBefore;
+      })
+      .toBe(true);
+
+    // The deep link opens the register over the point's own window.
+    // Read the first row's period and as-of cells BEFORE the click and
+    // assert the seeded filters — the window may legitimately hold no
+    // rows (the grid starts at the ledger's coverage start, months
+    // before the account's first transaction).
+    const cells = await page
+      .getByTestId('acchist-row')
+      .first()
+      .locator('td')
+      .allInnerTexts();
+    const period = (cells[1] ?? '').trim();
+    const asOf = (cells[2] ?? '').trim();
+    expect(period).toMatch(/^\d{4}-\d{2}$/);
+    expect(asOf).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    await page.getByTestId('acchist-open').first().click();
+    await expect(page).toHaveURL(/\/transactions\?account=\d+/);
+    await expect(page).toHaveURL(new RegExp(`from=${period}-01`));
+    await expect(page).toHaveURL(new RegExp(`to=${asOf}`));
+    await expect(page.getByTestId('filter-from')).toHaveValue(`${period}-01`);
+    await expect(page.getByTestId('filter-to')).toHaveValue(asOf);
+  });
+
+  test('sorts and filters the account details table', async ({ page }) => {
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/reports?report=account-details');
+    await expect(page.getByTestId('view-title')).toContainText('Dettagli conto');
+    await expect(page.locator('[data-entry="account-details"]')).toHaveClass(
+      /catalog__item--active/,
+    );
+
+    const table = page.getByTestId('accdetails-table');
+    await expect(table).toBeVisible();
+    await expect
+      .poll(() => page.getByTestId('accdetails-row').count())
+      .toBeGreaterThan(0);
+
+    // Sorting: the name header is active ascending by default; a click
+    // flips it to descending (aria-sort is the contract).
+    const nameHeader = table.locator('th').first();
+    await expect(nameHeader).toHaveAttribute('aria-sort', 'ascending');
+    await page.getByTestId('accd-sort').first().click();
+    await expect(nameHeader).toHaveAttribute('aria-sort', 'descending');
+    await page.getByTestId('accd-sort').first().click();
+    await expect(nameHeader).toHaveAttribute('aria-sort', 'ascending');
+
+    // The closed filter narrows the table (every visible row is closed
+    // when any remains — the e2e volume may hold none).
+    const before = await page.getByTestId('accdetails-row').count();
+    await page.getByTestId('accd-closed').locator('input').check();
+    await expect
+      .poll(() => page.getByTestId('accdetails-row').count())
+      .toBeLessThanOrEqual(before);
+    const after = await page.getByTestId('accdetails-row').count();
+    if (after > 0) {
+      await expect(page.getByTestId('accdetails-row').first()).toContainText(/Chiuso|closed/i);
+    }
   });
 
   test('the dashboard financial card summarises the latest year and links to the reports', async ({

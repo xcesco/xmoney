@@ -40,17 +40,19 @@
 //! to X by **dividing** by `r`; the reversed pair converts by
 //! **multiplying**. Future rates are never used (the fixture pins it).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection};
 use xmoney_core::owned::{AccountKind, OwnedAccess, PortfolioQuery};
 use xmoney_core::reports::{
-    ReportAccountBalance, ReportActivity, ReportActivityQuery, ReportActivityRow, ReportBalances,
-    ReportBalancesQuery, ReportCurrencySubtotal, ReportGroupBy, ReportNetWorth,
-    ReportNetWorthHistory, ReportNetWorthHistoryPoint, ReportNetWorthHistoryQuery,
-    ReportNetWorthQuery, ReportNetWorthRow,
+    AccountBalanceGroup, AccountHistoryPoint, AccountHistorySeries, ReportAccountBalance,
+    ReportAccountBalanceGroupRow, ReportAccountBalances, ReportAccountBalancesQuery,
+    ReportAccountHistory, ReportAccountHistoryQuery, ReportActivity, ReportActivityQuery,
+    ReportActivityRow, ReportBalances, ReportBalancesQuery, ReportCurrencySubtotal, ReportGroupBy,
+    ReportNetWorth, ReportNetWorthHistory, ReportNetWorthHistoryPoint,
+    ReportNetWorthHistoryQuery, ReportNetWorthQuery, ReportNetWorthRow,
 };
-use xmoney_core::Result;
+use xmoney_core::{Error, Result};
 
 use crate::map_err;
 use crate::owned::OwnedDatabase;
@@ -921,20 +923,17 @@ fn accumulate_totals(
     }
 }
 
-/// The net-worth history (issue #20): one month-end snapshot per
-/// month over `[from, to]`, the month ends capped at `to` (the
-/// partial month is the capped last bar). Every point replays its own
-/// date — no backfill from current balances.
-pub(crate) fn net_worth_history(
-    db: &OwnedDatabase,
-    q: &ReportNetWorthHistoryQuery,
-) -> Result<ReportNetWorthHistory> {
-    let conn = db.connect()?;
-    // The coverage start when `from` is omitted: the earliest dated
-    // transaction, else the month of `to` (an empty ledger is one
-    // honest bar).
-    let start = match &q.from {
-        Some(from) => from.clone(),
+/// Resolves the month-end grid over `[from, to]`, shared by the two
+/// history folds (issue #20's net-worth history and issue #21's
+/// account history — one walk, never two drifting copies): the
+/// coverage start when `from` is omitted (the earliest dated
+/// transaction, else the month of `to` — an empty ledger is one
+/// honest bar), the [`MAX_NW_POINTS`] clamp (the start moves forward;
+/// the echo says the resolved month, never the request). Returns
+/// `(start_idx, end_idx, from_echo)`.
+fn month_grid(conn: &Connection, from: Option<&str>, to: &str) -> Result<(i64, i64, String)> {
+    let start = match from {
+        Some(from) => from.to_string(),
         None => {
             let earliest: Option<String> = conn
                 .query_row(
@@ -945,41 +944,62 @@ pub(crate) fn net_worth_history(
                 .map_err(map_err)?;
             match earliest {
                 Some(date) => date,
-                None => format!("{}-01", &q.to[..7]),
+                None => format!("{}-01", &to[..7]),
             }
         }
     };
 
-    let end_idx = month_index(&q.to);
+    let end_idx = month_index(to);
     let start_idx = month_index(&start).max(end_idx.saturating_sub(MAX_NW_POINTS - 1));
-    let from_echo = match &q.from {
-        Some(from) => from.clone(),
+    let from_echo = match from {
+        Some(from) => from.to_string(),
         None => {
             let year = start_idx.div_euclid(12);
             let month = start_idx.rem_euclid(12) + 1;
             format!("{year:04}-{month:02}-01")
         }
     };
+    Ok((start_idx, end_idx, from_echo))
+}
+
+/// The month-end date of a grid index, capped at `to` (the partial
+/// month is struck AT `to` — ISO dates compare lexicographically).
+fn grid_as_of(idx: i64, to: &str) -> String {
+    let year = idx.div_euclid(12);
+    let month = idx.rem_euclid(12) + 1;
+    let month_end_date = month_end(year, month);
+    if month_end_date.as_str() < to {
+        month_end_date
+    } else {
+        to.to_string()
+    }
+}
+
+/// The net-worth history (issue #20): one month-end snapshot per
+/// month over `[from, to]`, the month ends capped at `to` (the
+/// partial month is the capped last bar). Every point replays its own
+/// date — no backfill from current balances.
+pub(crate) fn net_worth_history(
+    db: &OwnedDatabase,
+    q: &ReportNetWorthHistoryQuery,
+) -> Result<ReportNetWorthHistory> {
+    let conn = db.connect()?;
+    let (start_idx, end_idx, from_echo) = month_grid(&conn, q.from.as_deref(), &q.to)?;
 
     let mut points = Vec::new();
     let mut complete = true;
     for idx in start_idx..=end_idx {
-        let year = idx.div_euclid(12);
-        let month = idx.rem_euclid(12) + 1;
-        let month_end_date = month_end(year, month);
-        // The cap: a month-end past `to` is struck AT `to` (the
-        // partial month — ISO dates compare lexicographically).
-        let as_of = if month_end_date < q.to {
-            month_end_date
-        } else {
-            q.to.clone()
-        };
+        let as_of = grid_as_of(idx, &q.to);
         let snapshot = net_worth_at(db, &as_of, q.base_currency)?;
         if !snapshot.complete {
             complete = false;
         }
         points.push(ReportNetWorthHistoryPoint {
-            period: format!("{year:04}-{month:02}"),
+            period: format!(
+                "{:04}-{:02}",
+                idx.div_euclid(12),
+                idx.rem_euclid(12) + 1
+            ),
             as_of,
             assets: snapshot.assets,
             liabilities: snapshot.liabilities,
@@ -994,6 +1014,184 @@ pub(crate) fn net_worth_history(
         base_currency_id: q.base_currency,
         complete,
         points,
+    })
+}
+
+// -- The account reports (issue #21 — ADR-040) --------------------------------
+
+/// The fixed group order of the account-balances report: bank/cash →
+/// investment → credit → other (the account-less bucket joins
+/// `other`, last).
+const BALANCE_GROUP_ORDER: [AccountBalanceGroup; 4] = [
+    AccountBalanceGroup::BankCash,
+    AccountBalanceGroup::Investment,
+    AccountBalanceGroup::Credit,
+    AccountBalanceGroup::Other,
+];
+
+/// The account-balances report (issue #21): ONE
+/// [`net_worth_at`] snapshot, partitioned into the ordered groups —
+/// no second valuation engine, and the rows are the snapshot's rows
+/// verbatim (an investment account's cash and securities legs stay
+/// separate inside the row, never duplicated across groups). The
+/// group subtotals sum the rows' own-currency figures (a
+/// mixed-currency group is the best-effort unconverted sum — the
+/// annual report's convention) plus the converted `value_base` sum,
+/// which skips the rows that cannot convert (they are flagged and
+/// the report goes incomplete). Empty groups are dropped. The report
+/// totals are the snapshot's, verbatim.
+pub(crate) fn account_balances(
+    db: &OwnedDatabase,
+    q: &ReportAccountBalancesQuery,
+) -> Result<ReportAccountBalances> {
+    let snapshot = net_worth_at(db, &q.as_of, q.base_currency)?;
+
+    let mut grouped: BTreeMap<AccountBalanceGroup, Vec<ReportNetWorthRow>> = BTreeMap::new();
+    for row in snapshot.rows {
+        grouped
+            .entry(AccountBalanceGroup::of(row.account_kind))
+            .or_default()
+            .push(row);
+    }
+
+    let mut groups = Vec::new();
+    for key in BALANCE_GROUP_ORDER {
+        let Some(rows) = grouped.remove(&key) else {
+            continue; // empty group dropped (the menu's rule)
+        };
+        let mut assets = 0.0f64;
+        let mut liabilities = 0.0f64;
+        let mut value = 0.0f64;
+        let mut value_base = 0.0f64;
+        for row in &rows {
+            assets += row.assets;
+            liabilities += row.liabilities;
+            value += row.value;
+            if let Some(converted) = row.value_base {
+                value_base += converted;
+            }
+        }
+        groups.push(ReportAccountBalanceGroupRow {
+            group: key,
+            rows,
+            assets,
+            liabilities,
+            value,
+            value_base: q.base_currency.map(|_| value_base),
+        });
+    }
+
+    Ok(ReportAccountBalances {
+        as_of: q.as_of.clone(),
+        base_currency_id: q.base_currency,
+        complete: snapshot.complete,
+        groups,
+        assets: snapshot.assets,
+        liabilities: snapshot.liabilities,
+        net_worth: snapshot.net_worth,
+    })
+}
+
+/// The account history (issue #21): the shared [`month_grid`] walk,
+/// one [`net_worth_at`] snapshot per month-end, one series per
+/// selected account — each point is the account's cash+securities
+/// value at that date (a bank account's series IS its ledger
+/// balance; an investment account's includes its positions, valued
+/// at the month-end). The selection keeps the request order
+/// (de-duplicated by the query); an empty selection yields every
+/// account in the snapshot's name order. An unknown account id is a
+/// 400 (the `require_ref` precedent). A position with no valid quote
+/// contributes zero to its month's value — the snapshot's
+/// `price_missing` flag is a snapshot-level honesty marker, the
+/// history points carry the figures only (ADR-040).
+pub(crate) fn account_history(
+    db: &OwnedDatabase,
+    q: &ReportAccountHistoryQuery,
+) -> Result<ReportAccountHistory> {
+    let conn = db.connect()?;
+    for id in &q.accounts {
+        let known: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM accounts WHERE id = ?",
+                params![id],
+                |row| row.get(0),
+            )
+            .map_err(map_err)?;
+        if known == 0 {
+            return Err(Error::InvalidParameter(format!("unknown account {id}")));
+        }
+    }
+    let (start_idx, end_idx, from_echo) = month_grid(&conn, q.from.as_deref(), &q.to)?;
+    let selected: BTreeSet<i64> = q.accounts.iter().copied().collect();
+
+    let mut series: Vec<AccountHistorySeries> = Vec::new();
+    let mut index_of: BTreeMap<i64, usize> = BTreeMap::new();
+    let mut complete = true;
+    for idx in start_idx..=end_idx {
+        let as_of = grid_as_of(idx, &q.to);
+        let snapshot = net_worth_at(db, &as_of, q.base_currency)?;
+        if !snapshot.complete {
+            complete = false;
+        }
+        let period = format!("{:04}-{:02}", idx.div_euclid(12), idx.rem_euclid(12) + 1);
+        for row in &snapshot.rows {
+            // The account-less bucket has no series (it is not an
+            // account); the selection filters the rest.
+            let Some(account_id) = row.account_id else {
+                continue;
+            };
+            if !selected.is_empty() && !selected.contains(&account_id) {
+                continue;
+            }
+            let point = AccountHistoryPoint {
+                period: period.clone(),
+                as_of: as_of.clone(),
+                balance: row.value,
+                balance_base: row.value_base,
+            };
+            match index_of.get(&account_id) {
+                Some(&i) => series[i].points.push(point),
+                None => {
+                    series.push(AccountHistorySeries {
+                        account_id,
+                        // Every cash-leg row carries its account's
+                        // identity (NOT NULL name, the kind from the
+                        // CHECKed column, the closed flag).
+                        account_name: row
+                            .account_name
+                            .clone()
+                            .expect("account rows carry the name"),
+                        account_kind: row
+                            .account_kind
+                            .expect("account rows carry the kind"),
+                        currency_id: row.currency_id,
+                        currency_iso: row.currency_iso.clone(),
+                        closed: row.closed,
+                        points: vec![point],
+                    });
+                    index_of.insert(account_id, series.len() - 1);
+                }
+            }
+        }
+    }
+
+    // The request order (the user's comparison order); an empty
+    // selection keeps the snapshot's name order already.
+    if !selected.is_empty() {
+        series.sort_by_key(|s| {
+            q.accounts
+                .iter()
+                .position(|id| *id == s.account_id)
+                .unwrap_or(usize::MAX)
+        });
+    }
+
+    Ok(ReportAccountHistory {
+        from: from_echo,
+        to: q.to.clone(),
+        base_currency_id: q.base_currency,
+        complete,
+        series,
     })
 }
 
@@ -1667,6 +1865,207 @@ mod tests {
         assert_eq!(r.points[0].period, "2007-01"); // end − 239 months
         assert_eq!(r.points[0].as_of, "2007-01-31");
         assert_eq!(r.points.last().expect("last").period, "2026-12");
+
+        cleanup(&path);
+    }
+
+    fn balances(owned: &OwnedDatabase, as_of: &str, base: Option<i64>) -> ReportAccountBalances {
+        owned
+            .report_account_balances(&ReportAccountBalancesQuery::new(Some(as_of.into()), base).expect("query"))
+            .expect("report_account_balances")
+    }
+
+    fn account_history(
+        owned: &OwnedDatabase,
+        accounts: Vec<i64>,
+        from: Option<&str>,
+        to: &str,
+        base: Option<i64>,
+    ) -> ReportAccountHistory {
+        owned
+            .report_account_history(
+                &ReportAccountHistoryQuery::new(
+                    accounts,
+                    from.map(str::to_string),
+                    Some(to.into()),
+                    base,
+                )
+                .expect("query"),
+            )
+            .expect("report_account_history")
+    }
+
+    /// The account-balances report partitions the snapshot into the
+    /// ordered groups: bank/cash first, the account-less bucket joins
+    /// `other` (kind `None`), empty groups (investment, credit) are
+    /// dropped, the subtotals sum the rows' own-currency figures and
+    /// `value_base` is `None` without a base currency.
+    #[test]
+    fn account_balances_groups_and_subtotals() {
+        let owned = seeded("acct-balances");
+        let path = owned.path().to_path_buf();
+        let r = balances(&owned, "2026-01-31", None);
+
+        assert_eq!(r.as_of, "2026-01-31");
+        assert_eq!(r.base_currency_id, None);
+        assert!(r.complete); // no conversion asked
+
+        // Two groups: the empty investment/credit groups are gone.
+        assert_eq!(r.groups.len(), 2);
+        let bank = &r.groups[0];
+        assert_eq!(bank.group, AccountBalanceGroup::BankCash);
+        // Conto EUR (id 1), Conto ITL chiuso (id 3, closed — the row
+        // stays), Conto USD (id 2): the snapshot's name order.
+        let ids: Vec<Option<i64>> = bank.rows.iter().map(|row| row.account_id).collect();
+        assert_eq!(ids, vec![Some(1), Some(3), Some(2)]);
+        assert!(bank.rows.iter().any(|row| row.closed)); // the ITL one
+        // EUR 2195.00 (cash 1895 + securities 300) + 0 + 0.
+        assert_eq!(bank.assets, 2195.0);
+        assert_eq!(bank.liabilities, 0.0);
+        assert_eq!(bank.value, 2195.0);
+        assert_eq!(bank.value_base, None); // no base asked
+
+        let other = &r.groups[1];
+        assert_eq!(other.group, AccountBalanceGroup::Other);
+        // Conto TEST + the account-less bucket (2 × 100.00 = 200.00
+        // securities): the bucket's `None` kind joins `other`. The
+        // TEST row is zero here — its −10 transaction is dated
+        // 2026-02-20, future for this as-of (the replay's honesty).
+        assert_eq!(other.rows.len(), 2);
+        assert!(other.rows.last().expect("bucket").account_id.is_none());
+        assert_eq!(other.assets, 200.0);
+        assert_eq!(other.liabilities, 0.0);
+        assert_eq!(other.value, 200.0);
+
+        // The report totals are the snapshot's, verbatim.
+        assert_eq!(r.assets, 2395.0);
+        assert_eq!(r.liabilities, 0.0);
+        assert_eq!(r.net_worth, 2395.0);
+
+        cleanup(&path);
+    }
+
+    /// The base-currency run: the group `value_base` sums the
+    /// convertible rows only (TEST and the bucket leave it), the
+    /// report goes incomplete, and `value_base` is `Some` only when a
+    /// base currency was requested.
+    #[test]
+    fn account_balances_base_currency_subtotals() {
+        let owned = seeded("acct-balances-base");
+        let path = owned.path().to_path_buf();
+        let r = balances(&owned, "2026-03-31", Some(1));
+
+        assert!(!r.complete); // TEST + the bucket cannot convert
+        let bank = &r.groups[0];
+        assert_eq!(bank.group, AccountBalanceGroup::BankCash);
+        // 990.10 (EUR) + 0.00 (ITL) + 200.00 (USD at 2.0).
+        assert_eq!(bank.value_base, Some(1190.1));
+        let other = &r.groups[1];
+        assert_eq!(other.group, AccountBalanceGroup::Other);
+        // Both rows unconvertible → the sum skips them (0.0), never
+        // mixed silently; the rows stay flagged.
+        assert_eq!(other.value_base, Some(0.0));
+
+        // Without a base currency both groups publish no base figure.
+        let r = balances(&owned, "2026-03-31", None);
+        assert!(r.groups.iter().all(|g| g.value_base.is_none()));
+
+        cleanup(&path);
+    }
+
+    /// The account history: the shared month grid (coverage start,
+    /// the partial month capped at `to`), one point per account per
+    /// month (the cash+securities value), the bucket without a
+    /// series, and the selection in the request order.
+    #[test]
+    fn account_history_series_grid_and_selection() {
+        let owned = seeded("acct-history");
+        let path = owned.path().to_path_buf();
+
+        // The empty selection = every account, the snapshot's name
+        // order; two months, the last capped at `to`.
+        let r = account_history(&owned, vec![], None, "2026-02-15", None);
+        assert_eq!(r.from, "2026-01-01"); // the resolved coverage start
+        assert_eq!(r.to, "2026-02-15");
+        assert!(r.complete);
+        let names: Vec<&str> = r.series.iter().map(|s| s.account_name.as_str()).collect();
+        assert_eq!(names, vec!["Conto EUR", "Conto ITL chiuso", "Conto TEST", "Conto USD"]);
+        // The account-less bucket has NO series.
+        assert_eq!(r.series[0].points.len(), 2);
+        let jan = &r.series[0].points[0];
+        assert_eq!(jan.period, "2026-01");
+        assert_eq!(jan.as_of, "2026-01-31"); // the month end
+        assert_eq!(jan.balance, 2195.0); // cash 1895 + securities 300
+        assert_eq!(jan.balance_base, None); // no base asked
+        let feb = &r.series[0].points[1];
+        assert_eq!(feb.as_of, "2026-02-15"); // capped at `to`
+        assert_eq!(feb.balance, 2195.0); // no dated EUR row between
+        let usd = r.series.iter().find(|s| s.account_id == 2).expect("USD series");
+        assert_eq!(usd.points[0].balance, 0.0); // the February row is future
+        assert_eq!(usd.points[1].balance, -100.0); // negative = debt
+        let test = r.series.iter().find(|s| s.account_id == 4).expect("TEST series");
+        // The February point is capped at 2026-02-15 and the TEST
+        // row is dated 2026-02-20: the point stays zero (honesty —
+        // the transaction joins from the March point on).
+        assert_eq!(test.points[1].balance, 0.0);
+        let itl = r.series.iter().find(|s| s.account_id == 3).expect("ITL series");
+        assert!(itl.closed);
+        assert_eq!(itl.points[0].balance, 0.0);
+
+        // The selection keeps the REQUEST order (4 before 2 before 1)
+        // and the duplicate collapses; the March quote revalues the
+        // EUR series (the historical-price probe) and the base
+        // figures appear — the unconvertible TEST row keeps None.
+        let r = account_history(&owned, vec![4, 2, 1, 1], Some("2026-01-01"), "2026-03-31", Some(1));
+        let order: Vec<i64> = r.series.iter().map(|s| s.account_id).collect();
+        assert_eq!(order, vec![4, 2, 1]);
+        assert_eq!(r.series[0].points[2].balance, -10.0);
+        assert_eq!(r.series[0].points[2].balance_base, None); // TEST unconvertible
+        assert_eq!(r.series[1].currency_iso.as_deref(), Some("USD"));
+        assert_eq!(r.series[1].points[2].balance, 400.0); // −100 + 500 transfer
+        assert_eq!(r.series[1].points[2].balance_base, Some(200.0));
+        assert_eq!(r.series[2].points[2].balance, 990.1); // cash 390.1 + securities 600
+        assert_eq!(r.series[2].points[2].balance_base, Some(990.1));
+        assert_eq!(r.series[2].account_kind, AccountKind::Bank);
+
+        cleanup(&path);
+    }
+
+    /// The query layer: an unknown account id is a 400 from the fold,
+    /// the dates validate like the net-worth history's.
+    #[test]
+    fn account_history_validation() {
+        let owned = seeded("acct-history-validation");
+        let path = owned.path().to_path_buf();
+
+        // The fold answers Error::InvalidParameter → HTTP 400.
+        let q = ReportAccountHistoryQuery::new(vec![99], None, Some("2026-03-31".into()), None)
+            .expect("query builds");
+        let err = owned.report_account_history(&q).expect_err("unknown account");
+        assert!(
+            matches!(err, xmoney_core::Error::InvalidParameter(_)),
+            "{err:?}"
+        );
+
+        // Duplicates collapse keeping the first occurrence.
+        let q = ReportAccountHistoryQuery::new(vec![2, 1, 2], None, Some("2026-03-31".into()), None)
+            .expect("query");
+        assert_eq!(q.accounts, vec![2, 1]);
+
+        // The date rules (the net-worth history precedent).
+        let err = ReportAccountHistoryQuery::new(vec![], None, None, None).expect_err("no to");
+        assert!(matches!(err, xmoney_core::Error::InvalidParameter(_)), "{err:?}");
+        let err = ReportAccountHistoryQuery::new(
+            vec![],
+            Some("2026-03-01".into()),
+            Some("2026-01-01".into()),
+            None,
+        )
+        .expect_err("reversed");
+        assert!(matches!(err, xmoney_core::Error::InvalidParameter(_)), "{err:?}");
+        // The balances query requires its as-of.
+        let err = ReportAccountBalancesQuery::new(None, None).expect_err("none");
+        assert!(matches!(err, xmoney_core::Error::InvalidParameter(_)), "{err:?}");
 
         cleanup(&path);
     }

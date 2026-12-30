@@ -462,21 +462,36 @@ fn upsert_sic_codes(src: &Connection, tx: &Transaction, offset: i64) -> Result<i
 /// and `institution` from `FI.szFull` via `ACCT.hfi` (a `LEFT JOIN` keeps
 /// accounts whose `hfi` is NULL or dangling).
 ///
+/// Issue #21 adds the three detail fields — `customer_ref` (ACCT.mNum,
+/// verbatim MEMO text), `credit_limit` (ACCT.amtLimit) and
+/// `opening_balance` (ACCT.amtOpen) — all nullable, all re-synced
+/// wholesale like the names (the real DB fills mNum on 4/67 rows,
+/// amtLimit on none, amtOpen on all as zero: NULL stays NULL, zero
+/// stays zero — the UI keeps «missing» distinct from 0).
+///
 /// Conflict policy (ADR-016): source-derived fields re-sync on every run
-/// (name, currency, kind, institution) **except** `closed`, which is
-/// monotonic — `MAX(closed, excluded.closed)` — so a user's reopen is not
-/// undone while the source still says closed, and a later source close
-/// still lands. Accounts created inside XMoney (`source_id` NULL) never
-/// conflict and are never touched.
+/// (name, currency, kind, institution, the three detail fields)
+/// **except** `closed`, which is monotonic — `MAX(closed, excluded.closed)`
+/// — so a user's reopen is not undone while the source still says
+/// closed, and a later source close still lands. Accounts created inside
+/// XMoney (`source_id` NULL) never conflict and are never touched (the
+/// icon columns of 0004 ride the same explicit-column shield from the
+/// other side: the upsert never lists them).
 fn upsert_accounts(src: &Connection, tx: &Transaction, offset: i64) -> Result<i64> {
-    const SELECT: &str = "SELECT a.hacct, a.szFull, a.hcrnc, a.at, a.fClosed, f.szFull \
+    const SELECT: &str = "SELECT a.hacct, a.szFull, a.hcrnc, a.at, a.fClosed, f.szFull, \
+         a.mNum, a.amtLimit, a.amtOpen \
          FROM ACCT a LEFT JOIN FI f ON f.hfi = a.hfi ORDER BY a.hacct";
     const UPSERT: &str = "INSERT INTO accounts \
-           (source_id, name, currency_id, account_kind, institution, closed) \
-         VALUES (?1, ?2, (SELECT id FROM currencies WHERE source_id = ?3), ?4, ?5, ?6) \
+           (source_id, name, currency_id, account_kind, institution, closed, \
+            customer_ref, credit_limit_minor, opening_balance_minor) \
+         VALUES (?1, ?2, (SELECT id FROM currencies WHERE source_id = ?3), ?4, ?5, ?6, \
+                 ?7, ?8, ?9) \
          ON CONFLICT(source_id) DO UPDATE SET \
            name = excluded.name, currency_id = excluded.currency_id, \
            account_kind = excluded.account_kind, institution = excluded.institution, \
+           customer_ref = excluded.customer_ref, \
+           credit_limit_minor = excluded.credit_limit_minor, \
+           opening_balance_minor = excluded.opening_balance_minor, \
            closed = MAX(closed, excluded.closed)";
     let mut stmt = r(src.prepare(SELECT))?;
     let rows = r(stmt.query_map([], |row| {
@@ -489,11 +504,16 @@ fn upsert_accounts(src: &Connection, tx: &Transaction, offset: i64) -> Result<i6
             AccountKind::from_money_at(opt_i64(row, 3)?.unwrap_or(0)),
             opt_i64(row, 4)?.map(|v| v != 0).unwrap_or(false),
             name_opt(row, 5)?,
+            // MEMO semantics: verbatim (control characters kept).
+            text_opt(row, 6)?,
+            amt_opt(row, 7)?,
+            amt_opt(row, 8)?,
         ))
     }))?;
     let mut n = 0;
     for row in rows {
-        let (source_id, name, currency, kind, closed, institution) = r(row)?;
+        let (source_id, name, currency, kind, closed, institution, customer_ref, limit, opening) =
+            r(row)?;
         r(tx.execute(
             UPSERT,
             params![
@@ -502,7 +522,10 @@ fn upsert_accounts(src: &Connection, tx: &Transaction, offset: i64) -> Result<i6
                 currency.map(|c| c + offset),
                 kind.as_str(),
                 institution,
-                closed as i64
+                closed as i64,
+                customer_ref,
+                limit.map(|v| v.minor_units()),
+                opening.map(|v| v.minor_units()),
             ],
         ))?;
         n += 1;

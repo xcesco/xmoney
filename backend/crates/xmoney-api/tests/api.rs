@@ -14,7 +14,8 @@ use xmoney_api::state::SourceSlot;
 use xmoney_core::market_data::MarketDataProvider;
 use xmoney_core::owned::OwnedAccess;
 use xmoney_core::reports::{
-    ReportActivityQuery, ReportBalancesQuery, ReportNetWorthHistoryQuery, ReportNetWorthQuery,
+    ReportAccountBalancesQuery, ReportAccountHistoryQuery, ReportActivityQuery,
+    ReportBalancesQuery, ReportNetWorthHistoryQuery, ReportNetWorthQuery,
 };
 use xmoney_marketdata::fake::FakeProvider;
 use xmoney_persistence::{OwnedDatabase, SqliteDatabase};
@@ -633,9 +634,9 @@ async fn domain_master_data_endpoints() {
 async fn owned_info_endpoint() {
     let (status, body) = get(test_app(), "/api/v1/owned/info").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["schema_version"], 14);
+    assert_eq!(body["schema_version"], 15);
     let migrations = body["migrations"].as_array().unwrap();
-    assert_eq!(migrations.len(), 14);
+    assert_eq!(migrations.len(), 15);
     assert_eq!(migrations[0]["name"], "0001_init");
     assert_eq!(migrations[1]["name"], "0002_accounts_write");
     assert_eq!(migrations[2]["name"], "0003_transaction_status");
@@ -650,6 +651,7 @@ async fn owned_info_endpoint() {
     assert_eq!(migrations[11]["name"], "0012_securities_write");
     assert_eq!(migrations[12]["name"], "0013_category_groups");
     assert_eq!(migrations[13]["name"], "0014_classifications");
+    assert_eq!(migrations[14]["name"], "0015_account_details");
     assert!(body["migrations"][0]["applied_at"].as_str().is_some());
     let tables = body["tables"].as_array().expect("tables array");
     let transactions = tables
@@ -768,6 +770,17 @@ async fn owned_accounts_endpoint() {
     assert_eq!(find(4)["account_kind"], "other", "degenerate at → honest other");
     // Ordered by name (case-insensitive): Test altro < Test corrente < …
     assert_eq!(accounts[0]["name"], "Test altro");
+
+    // The issue #21 detail columns survive the ETL — present values
+    // round-trip, absent ones stay null (missing ≠ zero).
+    assert_eq!(find(1)["customer_ref"], "CLI-0042");
+    assert_eq!(find(1)["credit_limit"], serde_json::Value::Null);
+    assert_eq!(find(2)["credit_limit"], 5000.0);
+    assert_eq!(find(2)["opening_balance"], serde_json::Value::Null);
+    assert_eq!(find(3)["opening_balance"], -90000.0);
+    assert_eq!(find(4)["customer_ref"], serde_json::Value::Null);
+    assert_eq!(find(4)["credit_limit"], serde_json::Value::Null);
+    assert_eq!(find(4)["opening_balance"], serde_json::Value::Null);
 }
 
 #[tokio::test]
@@ -1965,6 +1978,153 @@ async fn owned_report_net_worth_history_endpoint() {
     assert_eq!(points.len(), 3);
     assert_eq!(points[0]["as_of"], "2026-01-31");
     assert_eq!(points[2]["as_of"], "2026-03-31"); // the month end IS `to`
+}
+
+/// Issue #21 over HTTP: the account-balances report mirrors the
+/// direct service call, the fixture's kinds partition into the
+/// ordered groups (the empty credit group is dropped) and the
+/// base-currency run flags the fixture's rate-less TEST currency.
+#[tokio::test]
+async fn owned_report_account_balances_endpoint() {
+    let (app, owned) = reports_app("acct-balances");
+
+    // as_of is required (the net-worth precedent).
+    let (status, _) = get(app.clone(), "/api/v1/owned/reports/account-balances").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Empty owned database → no groups, zero totals (never an error).
+    let (status, body) =
+        get(app.clone(), "/api/v1/owned/reports/account-balances?as_of=2026-06-01").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["groups"].as_array().unwrap().len(), 0);
+    assert_eq!(body["net_worth"], 0.0);
+    assert_eq!(body["complete"], true);
+
+    let (status, _) = post(app.clone(), "/api/v1/owned/etl").await;
+    assert_eq!(status, StatusCode::OK);
+
+    // REST == direct service (no base currency).
+    let (status, http) =
+        get(app.clone(), "/api/v1/owned/reports/account-balances?as_of=2026-06-01").await;
+    assert_eq!(status, StatusCode::OK);
+    let q = ReportAccountBalancesQuery::new(Some("2026-06-01".into()), None).expect("query");
+    let direct =
+        serde_json::to_value(owned.report_account_balances(&q).expect("balances")).expect("json");
+    assert_eq!(http, direct, "the REST body mirrors the service exactly");
+
+    // The fixture's four kinds (bank/cash/investment/other) produce
+    // three groups — the empty credit group is dropped — in the fixed
+    // order, each carrying its rows and subtotals.
+    let groups = http["groups"].as_array().unwrap();
+    let keys: Vec<&str> = groups.iter().map(|g| g["group"].as_str().unwrap()).collect();
+    assert_eq!(keys, vec!["bank_cash", "investment", "other"]);
+    for group in groups {
+        assert!(!group["rows"].as_array().unwrap().is_empty());
+        assert!(group["value_base"].is_null(), "no base asked");
+    }
+    // The group subtotals never contradict the report totals: Σ the
+    // groups' rows is the snapshot's unconverted partition.
+    let row_total: f64 = groups
+        .iter()
+        .flat_map(|g| g["rows"].as_array().unwrap())
+        .map(|row| row["value"].as_f64().unwrap())
+        .sum();
+    assert!((row_total - http["net_worth"].as_f64().unwrap()).abs() < 1e-9);
+
+    // Base currency EUR: the fixture's TEST currency has no rate →
+    // the report flags incomplete (the net-worth precedent).
+    let eur = owned_currency_id(&owned, 43);
+    let uri = format!("/api/v1/owned/reports/account-balances?as_of=2026-06-01&base_currency={eur}");
+    let (status, http) = get(app.clone(), &uri).await;
+    assert_eq!(status, StatusCode::OK);
+    let q = ReportAccountBalancesQuery::new(Some("2026-06-01".into()), Some(eur)).expect("query");
+    let direct =
+        serde_json::to_value(owned.report_account_balances(&q).expect("balances")).expect("json");
+    assert_eq!(http, direct);
+    assert_eq!(http["base_currency_id"], eur);
+    assert_eq!(http["complete"], false, "the TEST currency has no rate");
+}
+
+/// Issue #21 over HTTP: the account-history report mirrors the direct
+/// service call, the repeatable `accounts` selection keeps the request
+/// order, an unknown id is a 400 and the empty database is one honest
+/// bar with no series.
+#[tokio::test]
+async fn owned_report_account_history_endpoint() {
+    let (app, owned) = reports_app("acct-history");
+
+    // `to` is required; a reversed range is a 400 (the query
+    // constructor's validation, surfaced through the error envelope).
+    let (status, _) = get(app.clone(), "/api/v1/owned/reports/account-history").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) =
+        get(app.clone(), "/api/v1/owned/reports/account-history?from=2026-03-01&to=2026-01-01")
+            .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Empty owned database → the coverage start falls back to the
+    // month of `to`: one honest bar, capped AT `to`, no series.
+    let (status, body) =
+        get(app.clone(), "/api/v1/owned/reports/account-history?to=2026-02-15").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["from"], "2026-02-01");
+    assert_eq!(body["series"].as_array().unwrap().len(), 0);
+
+    let (status, _) = post(app.clone(), "/api/v1/owned/etl").await;
+    assert_eq!(status, StatusCode::OK);
+
+    // An unknown account id is a 400 invalid_parameter.
+    let (status, body) =
+        get(app.clone(), "/api/v1/owned/reports/account-history?accounts=99&to=2026-02-15").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_parameter");
+
+    // The owned ids in source order (the ETL assigns autoincrement
+    // ids, like the currencies).
+    let ids: Vec<i64> = {
+        let conn = owned.connect().expect("owned connection");
+        let mut stmt = conn.prepare("SELECT id FROM accounts ORDER BY source_id").expect("stmt");
+        stmt.query_map([], |r| r.get(0))
+            .expect("rows")
+            .map(|r| r.expect("id"))
+            .collect()
+    };
+    assert_eq!(ids.len(), 4);
+
+    // REST == direct service (empty selection = every account).
+    let (status, http) =
+        get(app.clone(), "/api/v1/owned/reports/account-history?from=2026-01-01&to=2026-03-31")
+            .await;
+    assert_eq!(status, StatusCode::OK);
+    let q = ReportAccountHistoryQuery::new(
+        vec![],
+        Some("2026-01-01".into()),
+        Some("2026-03-31".into()),
+        None,
+    )
+    .expect("query");
+    let direct =
+        serde_json::to_value(owned.report_account_history(&q).expect("history")).expect("json");
+    assert_eq!(http, direct);
+    let series = http["series"].as_array().unwrap();
+    assert_eq!(series.len(), 4, "one series per account, none for the bucket");
+    let points = series[0]["points"].as_array().unwrap();
+    assert_eq!(points.len(), 3);
+    assert_eq!(points[0]["as_of"], "2026-01-31");
+    assert_eq!(points[2]["as_of"], "2026-03-31"); // the month end IS `to`
+
+    // The comma-separated selection keeps the REQUEST order (ids[1]
+    // before ids[0]).
+    let uri = format!(
+        "/api/v1/owned/reports/account-history?accounts={},{}&from=2026-01-01&to=2026-03-31",
+        ids[1], ids[0]
+    );
+    let (status, http) = get(app.clone(), &uri).await;
+    assert_eq!(status, StatusCode::OK, "uri: {uri}");
+    let selected = http["series"].as_array().unwrap();
+    assert_eq!(selected.len(), 2);
+    assert_eq!(selected[0]["account_id"], ids[1]);
+    assert_eq!(selected[1]["account_id"], ids[0]);
 }
 
 // ---------------------------------------------------------------------------

@@ -46,7 +46,15 @@ CREATE TABLE ACCT (
     -- `at` is the Money account-type enum (real export: 63x0, 1x2, 3x5),
     -- `hfi` the financial-institution handle (NULL on 7 real rows).
     at        INTEGER,
-    hfi       INTEGER
+    hfi       INTEGER,
+    -- Issue #21 columns (present in the real export): `mNum` the
+    -- customer reference (real DB: 4/67 filled) and `amtLimit` the
+    -- account limit (real DB: 0/67 — all NULL, the honest «—»).
+    -- The .mny fixture keeps both NULL (frozen contract); only the
+    -- sqlite mirror carries values, so the ETL/API tests see the
+    -- present-vs-missing split while the import tests see NULLs.
+    mNum      TEXT,
+    amtLimit  REAL
 );
 
 CREATE TABLE CAT (
@@ -267,14 +275,18 @@ INSERT INTO FI VALUES (10, 'Banca di Test');
 INSERT INTO FI VALUES (11, 'Cassa Test');
 
 -- Account 3 is closed: the closing-reconciliation fields exercise the
--- v_SALDI_CONTO columns the ETL reconciles against.
+-- v_SALDI_CONTO columns the ETL reconciles against (its `amtOpen` is
+-- the fixture's opening-balance case for issue #21).
 -- The `at`/`hfi` tail exercises the Task 006 seeding: 0 → bank (with an
 -- institution), 2 → cash (hfi NULL), 5 → investment (with an
 -- institution), 63 → the honest `other` fallback.
-INSERT INTO ACCT VALUES (1, 'Test corrente', 'TEST CORRENTE', 43, 0, NULL, NULL, NULL, NULL, 0, 10);
-INSERT INTO ACCT VALUES (2, 'Test risparmi', 'TEST RISPARMI', 43, 0, NULL, NULL, NULL, NULL, 2, NULL);
-INSERT INTO ACCT VALUES (3, 'Test lire', 'TEST LIRE', 24, 1, '1999-01-01', -90000.0, '2002-12-31', -97000.0, 5, 11);
-INSERT INTO ACCT VALUES (4, 'Test altro', 'TEST ALTRO', 999, 0, NULL, NULL, NULL, NULL, 63, 99);
+-- The `mNum`/`amtLimit` tail (issue #21) exercises the
+-- present-vs-missing split: account 1 carries a customer reference,
+-- account 2 a credit limit, accounts 3/4 carry neither.
+INSERT INTO ACCT VALUES (1, 'Test corrente', 'TEST CORRENTE', 43, 0, NULL, NULL, NULL, NULL, 0, 10, 'CLI-0042', NULL);
+INSERT INTO ACCT VALUES (2, 'Test risparmi', 'TEST RISPARMI', 43, 0, NULL, NULL, NULL, NULL, 2, NULL, NULL, 5000.0);
+INSERT INTO ACCT VALUES (3, 'Test lire', 'TEST LIRE', 24, 1, '1999-01-01', -90000.0, '2002-12-31', -97000.0, 5, 11, NULL, NULL);
+INSERT INTO ACCT VALUES (4, 'Test altro', 'TEST ALTRO', 999, 0, NULL, NULL, NULL, NULL, 63, 99, NULL, NULL);
 
 -- Issue #28 group shapes (the acceptance's three test cases):
 --   * the Alimentari subtree AND the unrelated Tempo libero subtree

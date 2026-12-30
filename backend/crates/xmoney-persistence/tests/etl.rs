@@ -236,6 +236,32 @@ fn preserves_source_quirks() {
         .unwrap();
     assert_eq!(tax, 1);
 
+    // The issue #21 detail columns migrate from the fixture's ACCT
+    // (customer reference verbatim, limit/opening balance at the
+    // x10000 minor scale) and the columns without a source value
+    // stay NULL — missing, never zero.
+    let details: Vec<(i64, Option<String>, Option<i64>, Option<i64>)> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT source_id, customer_ref, credit_limit_minor, opening_balance_minor \
+                 FROM accounts ORDER BY source_id",
+            )
+            .unwrap();
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap();
+        rows.map(|r| r.unwrap()).collect()
+    };
+    assert_eq!(
+        details,
+        vec![
+            (1, Some("CLI-0042".to_string()), None, None),
+            (2, None, Some(50_000_000), None),
+            (3, None, None, Some(-900_000_000)),
+            (4, None, None, None),
+        ]
+    );
+
     // Closed account (ACCT 3) stays closed; open accounts stay open.
     let closed: Vec<(i64, i64)> = {
         let mut stmt = conn
@@ -919,12 +945,24 @@ fn rerun_policy_for_user_edits() {
     let acct3 = accounts.iter().find(|a| a.source_id == Some(3)).unwrap();
     assert!(acct3.closed);
 
+    // The issue #21 detail columns re-sync wholesale (family policy —
+    // the same overwrite rule as name/institution), while the
+    // XMoney-created row keeps its NULLs (no source values).
+    assert_eq!(acct1.customer_ref.as_deref(), Some("CLI-0042"));
+    assert_eq!(
+        acct3.opening_balance.map(|v| v.to_currency_units()),
+        Some(-90000.0)
+    );
+
     // The XMoney-created row is untouched and still there.
     let still = accounts.iter().find(|a| a.id == created.id).unwrap();
     assert_eq!(still.source_id, None);
     assert_eq!(still.name, "Conto creato a mano");
     assert_eq!(still.account_kind, AccountKind::Cash);
     assert_eq!(still.institution.as_deref(), Some("Fai-da-te"));
+    assert_eq!(still.customer_ref, None);
+    assert_eq!(still.credit_limit, None);
+    assert_eq!(still.opening_balance, None);
     assert_eq!(accounts.len(), 5);
 }
 

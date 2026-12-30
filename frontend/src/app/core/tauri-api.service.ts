@@ -108,6 +108,10 @@ import {
   QuoteHistoryReport,
   QuoteStatusReport,
   RefreshReport,
+  ReportAccountBalances,
+  ReportAccountBalancesParams,
+  ReportAccountHistory,
+  ReportAccountHistoryParams,
   ReportActivity,
   ReportActivityParams,
   ReportBalances,
@@ -497,6 +501,24 @@ export class TauriApiService extends ApiService {
     return this.call<ReportNetWorthHistory>(
       'owned_report_net_worth_history',
       pick(params, ['from', 'to', 'baseCurrency']),
+    );
+  }
+
+  override ownedReportAccountBalances(
+    params: ReportAccountBalancesParams,
+  ): Observable<ReportAccountBalances> {
+    return this.call<ReportAccountBalances>(
+      'owned_report_account_balances',
+      pick(params, ['asOf', 'baseCurrency']),
+    );
+  }
+
+  override ownedReportAccountHistory(
+    params: ReportAccountHistoryParams,
+  ): Observable<ReportAccountHistory> {
+    return this.call<ReportAccountHistory>(
+      'owned_report_account_history',
+      pick(params, ['accounts', 'from', 'to', 'baseCurrency']),
     );
   }
 

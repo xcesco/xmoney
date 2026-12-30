@@ -49,12 +49,13 @@
     height: 3px;
     border-radius: 2px;
 
-    &[data-color='chart-1'] {
-      background: var(--xmoney-chart-1);
-    }
-
-    &[data-color='chart-2'] {
-      background: var(--xmoney-chart-2);
+    // Four validated slots (issue #21 extends the pair — the
+    // account-history view compares N accounts); the tokens swap
+    // with the theme.
+    @each $slot in chart-1, chart-2, chart-3, chart-4 {
+      &[data-color='#{$slot}'] {
+        background: var(--xmoney-#{$slot});
+      }
     }
   }
 
@@ -124,12 +125,10 @@
     stroke-linejoin: round;
     stroke-linecap: round;
 
-    &[data-color='chart-1'] {
-      stroke: var(--xmoney-chart-1);
-    }
-
-    &[data-color='chart-2'] {
-      stroke: var(--xmoney-chart-2);
+    @each $slot in chart-1, chart-2, chart-3, chart-4 {
+      &[data-color='#{$slot}'] {
+        stroke: var(--xmoney-#{$slot});
+      }
     }
   }
 
@@ -138,12 +137,10 @@
     stroke-width: 2;
     stroke-linejoin: round;
 
-    &[data-color='chart-1'] {
-      fill: var(--xmoney-chart-1);
-    }
-
-    &[data-color='chart-2'] {
-      fill: var(--xmoney-chart-2);
+    @each $slot in chart-1, chart-2, chart-3, chart-4 {
+      &[data-color='#{$slot}'] {
+        fill: var(--xmoney-#{$slot});
+      }
     }
   }
 
@@ -158,12 +155,10 @@
     stroke-width: 2;
     stroke-linecap: round;
 
-    &[data-color='chart-1'] {
-      stroke: var(--xmoney-chart-1);
-    }
-
-    &[data-color='chart-2'] {
-      stroke: var(--xmoney-chart-2);
+    @each $slot in chart-1, chart-2, chart-3, chart-4 {
+      &[data-color='#{$slot}'] {
+        stroke: var(--xmoney-#{$slot});
+      }
     }
   }
 

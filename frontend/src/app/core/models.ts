@@ -294,6 +294,15 @@ export interface OwnedAccount {
   currency_owned_id: number | null;
   account_kind: AccountKind;
   institution: string | null;
+  /** `ACCT.mNum` — the customer reference, verbatim; `null` = absent
+   * (never an empty string: missing stays missing, issue #21). */
+  customer_ref: string | null;
+  /** `ACCT.amtLimit` — the account limit, currency units; `null`
+   * when the source carried none (distinct from 0). */
+  credit_limit: number | null;
+  /** `ACCT.amtOpen` — Money's cached opening balance; the report's
+   * balance stays the pure transaction replay (never added here). */
+  opening_balance: number | null;
   /** The account's icon: a bank-registry id (the picker's vocabulary)
    * or a legacy entity-catalogue id; `null` = the kind's pictogram. */
   icon_id: string | null;
@@ -864,6 +873,117 @@ export interface ReportNetWorthHistory {
   /** `false` when **any** point is incomplete. */
   complete: boolean;
   points: ReportNetWorthHistoryPoint[];
+}
+
+// ---------------------------------------------------------------------------
+// Account reports (issue #21 — ADR-040) — `/api/v1/owned/reports/
+// account-balances` & `/account-history`
+//
+// The balances report partitions ONE net-worth snapshot into ordered
+// groups (the rows are the snapshot's rows verbatim — the cash and
+// securities legs stay inside the row, never duplicated); the history
+// walks the same month-end grid as the net-worth history, one point
+// per account per month (the account's cash+securities value).
+// ---------------------------------------------------------------------------
+
+/** The balance groups of the account-balances report (the fixed
+ * display order bank/cash → investment → credit → other; the
+ * account-less positions bucket joins `other`). */
+export type AccountBalanceGroup = 'bank_cash' | 'investment' | 'credit' | 'other';
+
+/** The query parameters of `ownedReportAccountBalances`. */
+export interface ReportAccountBalancesParams {
+  /** The as-of date, ISO `YYYY-MM-DD` (**required**). */
+  asOf: string;
+  /** The base currency (owned `currencies.id`) the figures convert to. */
+  baseCurrency?: number;
+}
+
+/** One group of the account-balances report: its rows (the snapshot's
+ * `ReportNetWorthRow`s verbatim) plus the group subtotal. The
+ * subtotals sum the rows' own-currency figures (a mixed-currency
+ * group is the best-effort unconverted sum); `value_base` skips the
+ * rows that cannot convert. */
+export interface ReportAccountBalanceGroupRow {
+  group: AccountBalanceGroup;
+  /** The snapshot's order (account name; the bucket last). */
+  rows: ReportNetWorthRow[];
+  assets: number;
+  liabilities: number;
+  value: number;
+  /** Σ the rows' converted values; `null` without a base currency. */
+  value_base: number | null;
+}
+
+/** The account-balances report: the grouped snapshot plus the report
+ * totals (passed through from the snapshot). Empty groups are dropped
+ * by the backend. */
+export interface ReportAccountBalances {
+  as_of: string;
+  base_currency_id: number | null;
+  /** `false` when a row needed a conversion and no rate resolved. */
+  complete: boolean;
+  /** The non-empty groups, in the fixed order. */
+  groups: ReportAccountBalanceGroupRow[];
+  assets: number;
+  liabilities: number;
+  /** `assets − liabilities` — the headline figure. */
+  net_worth: number;
+}
+
+/** The query parameters of `ownedReportAccountHistory`. */
+export interface ReportAccountHistoryParams {
+  /** The selected accounts (owned `accounts.id`); empty/omitted =
+   * every account. The backend keeps the request order. */
+  accounts?: number[];
+  /** Inclusive start date, ISO (omitted: the ledger's coverage start). */
+  from?: string;
+  /** Inclusive end date, ISO `YYYY-MM-DD` (**required**) — the
+   * month-end grid is capped at it. */
+  to: string;
+  /** The base currency (owned `currencies.id`) the figures convert to. */
+  baseCurrency?: number;
+}
+
+/** One month-end point of one account's history: the account's
+ * cash+securities value at that date (signed — negative = debt). */
+export interface AccountHistoryPoint {
+  /** The month the point belongs to (`YYYY-MM`). */
+  period: string;
+  /** The date the balance was struck at (the month-end, or `to` when
+   * the month-end lies past it). */
+  as_of: string;
+  /** In the account's own currency. */
+  balance: number;
+  /** Converted; `null` without a base currency or no rate. */
+  balance_base: number | null;
+}
+
+/** One account's history series: its identity plus one point per
+ * month over `[from, to]` — every series shares the same grid. */
+export interface AccountHistorySeries {
+  account_id: number;
+  account_name: string;
+  account_kind: AccountKind;
+  currency_id: number | null;
+  currency_iso: string | null;
+  /** The series keeps accruing until its close date (#19/#20 rule). */
+  closed: boolean;
+  points: AccountHistoryPoint[];
+}
+
+/** The account history: one series per selected account (request
+ * order; every account when the selection was empty) — the multi
+ * -series line chart's payload. */
+export interface ReportAccountHistory {
+  /** Inclusive start of the series (ISO) — the requested `from`, or
+   * the earliest month the ledger covers when the request omitted it. */
+  from: string;
+  to: string;
+  base_currency_id: number | null;
+  /** `false` when **any** point of **any** series is incomplete. */
+  complete: boolean;
+  series: AccountHistorySeries[];
 }
 // ---------------------------------------------------------------------------
 // Scheduled & recurring transactions (Task 010) — `/api/v1/owned/recurrences`

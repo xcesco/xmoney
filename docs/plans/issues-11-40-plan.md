@@ -759,3 +759,74 @@ Next: **#21** (account reports — saldo conti grouped with
 subtotals, per-account andamento storico with the register deep
 link, the owned-model account details extension), then #24 → #25 →
 #26 → #22 → #23.
+
+### Wave 3 — #21 complete (2026-12-30); the account reports are in
+
+**#21 (account reports, ADR-040)** — three reports under
+«Disponibilità», consuming #20's per-account valuation legs:
+
+- **Saldo conti** — ONE `net_worth_at` snapshot partitioned through
+  `AccountBalanceGroup::of` (the single classification rule:
+  bank+cash merge; the account-less bucket joins *other*) in the
+  fixed `BALANCE_GROUP_ORDER`, empty groups dropped; rows verbatim
+  (an investment account's cash and securities legs stay separate
+  inside its row — never duplicated); group subtotals (own-currency
+  best-effort sums + the `value_base` sum skipping unconvertible
+  rows → `complete: false`); the report totals are the snapshot's.
+  `GET /owned/reports/account-balances?as_of=&base_currency=`.
+- **Andamento storico del conto** — the shared `month_grid` walk
+  (coverage-start resolution, month-end cap at `to`, the 240-point
+  clamp) with one snapshot per month-end; one series per selected
+  account, each point the account's cash+securities value (a bank
+  account's series IS its ledger balance); the account-less bucket
+  carries no series. The selection is a single **comma-separated**
+  `accounts` parameter (serde_urlencoded rejects a repeated key at
+  the field level before any custom deserializer runs); request
+  order = series order, duplicates collapse keeping the first,
+  empty = every account in name order, unknown id → 400. Each
+  table row deep-links to the register for its month
+  (`{account, from: <period>-01, to: <as_of>}` — the transactions
+  page seeds its `?from=`/`?to=` filters).
+  `GET /owned/reports/account-history`.
+- **Dettagli conto** — migration `0015_account_details` (schema
+  version **15**): `customer_ref` (ACCT.mNum verbatim),
+  `credit_limit_minor`/`opening_balance_minor` (ACCT.amtLimit /
+  amtOpen, ×10000 — the `*_minor` suffix lives on the SQL column
+  only, the core model exposes `Option<Amount>`). The acceptance's
+  "check which fields survive import" verdict from the real export:
+  mNum fills 4/67 rows, amtLimit none, amtOpen all (zero) — so
+  **missing ≠ zero** travels end to end (`null` renders «—», zero
+  renders `0,00`). ETL: wholesale re-sync; user-created rows never
+  touched. The account dialog does NOT edit them (source-only —
+  the mirror of 0004's user-only icon columns). **No new
+  endpoint**: the extended `GET /owned/accounts` feeds a client-side
+  sortable table — the exported pure `sortAccounts` (nulls last in
+  both directions, case-insensitive strings, id tie-breaker) over
+  the typed `DETAIL_COLUMNS`, the `aria-sort` header contract,
+  closed/zero filters as ephemeral plain signals.
+- Frontend: three catalog entries in the `availability` group
+  (#18's registry; `ReportView` extended with `acctbalances`/
+  `acchistory`/`accdetails`), typed `BALANCE_GROUP_LABELS` const
+  (the TS2345 trap), the incomplete notes reuse #19/#20's keys and
+  a **deliberate dataviz deviation**: the history chart's hues
+  cycle `CHART_COLOR_CYCLE` by index (the palette would run out at
+  N accounts; identity never rests on hue alone — legend, direct
+  end-labels and the dated table twin all name the account).
+
+Tests: cargo workspace 277 → **283** (4 fold unit tests + 2 api
+integration tests; plain AND JRE-augmented runs green) · desktop
+**6** · desktop commands 103 → **105** · vitest 435 → **447** (33
+files — the reports spec 22 → 38, the `sortAccounts` pure suite
+included) · e2e 69 → **72** (+3, shape-based on the real source) ·
+smoke 121 → **128** (+7) · schema version **15** (the five probe
+sites) · version 0.1.0 · initial bundle **738.22 kB** (warn-only —
+the 1 MB error budget holds, the reports chunk stays lazy) ·
+`reports.component.scss` **7.62 kB** (warn-only, close to the 8 kB
+error line — further scss moves to `styles.scss`). Synthetic data
+only per the acceptance.
+
+**Post-#21 baseline**: cargo workspace 283 · desktop 6 · vitest 447
+(33 files) · e2e 72 · smoke 128 · desktop commands 105 · schema
+version 15 · version 0.1.0 · initial bundle 738.22 kB (warn-only).
+
+Next: **#24** → #25 → #26 → #22 → #23.

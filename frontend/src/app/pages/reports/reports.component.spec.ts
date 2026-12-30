@@ -1,7 +1,7 @@
 import { HttpClientTestingModule, HttpTestingController } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { provideZonelessChangeDetection, WritableSignal } from '@angular/core';
-import { ActivatedRoute } from '@angular/router';
+import { ActivatedRoute, provideRouter } from '@angular/router';
 
 import {
   AccountKind,
@@ -10,6 +10,8 @@ import {
   OwnedCategory,
   OwnedCurrency,
   OwnedPayee,
+  ReportAccountBalances,
+  ReportAccountHistory,
   ReportActivity,
   ReportActivityRow,
   ReportBalances,
@@ -20,7 +22,15 @@ import {
 } from '../../core/models';
 import { entryOf, type FavoriteReport, type PeriodPreset } from '../../core/report-catalog';
 import { shiftMonths } from '../../core/period';
-import { latestReport, portfolioValue, ReportsComponent } from './reports.component';
+import { type ChartSeries } from '../../ui/line-chart.component';
+import {
+  type AccountDetailColumn,
+  type AccountDetailSort,
+  latestReport,
+  portfolioValue,
+  ReportsComponent,
+  sortAccounts,
+} from './reports.component';
 
 // --- Fixtures ---------------------------------------------------------------
 
@@ -37,6 +47,9 @@ function account(overrides: Partial<OwnedAccount> & Pick<OwnedAccount, 'id' | 'n
     currency_iso: 'EUR',
     account_kind: 'bank',
     institution: null,
+    customer_ref: null,
+    credit_limit: null,
+    opening_balance: null,
     icon_id: null,
     icon_color: null,
     closed: false,
@@ -379,10 +392,150 @@ const NW_HISTORY_EMPTY: ReportNetWorthHistory = {
   points: [],
 };
 
+// -- Account reports (issue #21) ------------------------------------------------
+
+/** The grouped snapshot: two non-empty groups (the backend drops the
+ * empty ones — the fixture never carries them). */
+const ACCT_BALANCES: ReportAccountBalances = {
+  as_of: '2026-12-30',
+  base_currency_id: null,
+  complete: true,
+  groups: [
+    {
+      group: 'bank_cash',
+      rows: [
+        nwRow({ account_id: 1, account_name: 'Conto test', cash: 1439.75, assets: 1439.75, value: 1439.75 }),
+      ],
+      assets: 1439.75,
+      liabilities: 0,
+      value: 1439.75,
+      value_base: null,
+    },
+    {
+      group: 'investment',
+      rows: [
+        nwRow({
+          account_id: 3,
+          account_name: 'Titoli',
+          account_kind: 'investment' as AccountKind,
+          closed: true,
+          cash: 200,
+          securities: 4800,
+          assets: 5000,
+          value: 5000,
+        }),
+      ],
+      assets: 5000,
+      liabilities: 0,
+      value: 5000,
+      value_base: null,
+    },
+  ],
+  assets: 6439.75,
+  liabilities: 0,
+  net_worth: 6439.75,
+};
+
+const ACCT_BALANCES_EMPTY: ReportAccountBalances = {
+  as_of: '2026-12-30',
+  base_currency_id: null,
+  complete: true,
+  groups: [],
+  assets: 0,
+  liabilities: 0,
+  net_worth: 0,
+};
+
+/** The account history: two series over two month-end points. */
+const ACCT_HISTORY: ReportAccountHistory = {
+  from: '2026-10-01',
+  to: '2026-12-30',
+  base_currency_id: null,
+  complete: true,
+  series: [
+    {
+      account_id: 1,
+      account_name: 'Conto test',
+      account_kind: 'bank' as AccountKind,
+      currency_id: 43,
+      currency_iso: 'EUR',
+      closed: false,
+      points: [
+        { period: '2026-10', as_of: '2026-10-31', balance: 1000, balance_base: null },
+        { period: '2026-11', as_of: '2026-11-30', balance: 1200, balance_base: null },
+      ],
+    },
+    {
+      account_id: 3,
+      account_name: 'Titoli',
+      account_kind: 'investment' as AccountKind,
+      currency_id: 43,
+      currency_iso: 'EUR',
+      closed: true,
+      points: [
+        { period: '2026-10', as_of: '2026-10-31', balance: 4800, balance_base: null },
+        { period: '2026-11', as_of: '2026-11-30', balance: 5000, balance_base: null },
+      ],
+    },
+  ],
+};
+
+const ACCT_HISTORY_ONE: ReportAccountHistory = {
+  ...ACCT_HISTORY,
+  series: [ACCT_HISTORY.series[0]!],
+};
+
+const ACCT_HISTORY_EMPTY: ReportAccountHistory = {
+  from: '2026-12-01',
+  to: '2026-12-30',
+  base_currency_id: null,
+  complete: true,
+  series: [],
+};
+
+/** The details-table accounts: every field combination the acceptance
+ * asks about — missing (null) vs zero, closed, a customer reference,
+ * an institution. Ids 1/3 share the case-insensitive 'cli-r001'
+ * reference (the id tie-breaker probe). */
+const DETAIL_ACCOUNTS: OwnedAccount[] = [
+  account({
+    id: 1,
+    name: 'Conto test',
+    balance: 1439.75,
+    transactions: 4,
+    institution: 'Banca Alpha',
+    customer_ref: 'CLI-R001',
+    credit_limit: null,
+    opening_balance: 0,
+  }),
+  account({
+    id: 2,
+    name: 'Conto zero',
+    balance: 0,
+    transactions: 0,
+    closed: true,
+    credit_limit: 2000,
+    opening_balance: null,
+  }),
+  account({
+    id: 3,
+    name: 'Beta conto',
+    account_kind: 'investment' as AccountKind,
+    balance: -50,
+    transactions: 2,
+    institution: 'Banca Alpha',
+    customer_ref: 'cli-r001',
+    credit_limit: 0,
+    opening_balance: 100,
+  }),
+];
+
 const ACTIVITY_URL = '/api/v1/owned/reports/activity';
 const BALANCES_URL = '/api/v1/owned/reports/balances';
 const NET_WORTH_URL = '/api/v1/owned/reports/net-worth';
 const NW_HISTORY_URL = '/api/v1/owned/reports/net-worth/history';
+const ACCT_BALANCES_URL = '/api/v1/owned/reports/account-balances';
+const ACCT_HISTORY_URL = '/api/v1/owned/reports/account-history';
 
 // --- The route stub (the schedule-spec pattern) -------------------------------
 
@@ -411,6 +564,39 @@ describe('portfolioValue / latestReport', () => {
   });
 });
 
+describe('sortAccounts', () => {
+  // The details table's sort contract (issue #21): missing (null)
+  // fields stay last in BOTH directions — the acceptance's "distinguish
+  // missing fields from zero" — and equal values fall back to the id.
+  const a = account({ id: 1, name: 'Conto test', institution: 'Banca', credit_limit: null, opening_balance: null, balance: 5 });
+  const b = account({ id: 2, name: 'alpha', institution: null, credit_limit: 0, opening_balance: 0, balance: -1 });
+  const c = account({ id: 3, name: 'Beta', institution: 'banca', credit_limit: 10, opening_balance: 2, balance: 0 });
+  const ids = (list: OwnedAccount[]): number[] => list.map((row) => row.id);
+
+  it('sorts names case-insensitively in both directions', () => {
+    expect(ids(sortAccounts([a, b, c], { column: 'name', dir: 'asc' }))).toEqual([2, 3, 1]);
+    expect(ids(sortAccounts([a, b, c], { column: 'name', dir: 'desc' }))).toEqual([1, 3, 2]);
+  });
+
+  it('sorts numbers numerically, never lexicographically', () => {
+    expect(ids(sortAccounts([a, b, c], { column: 'balance', dir: 'asc' }))).toEqual([2, 3, 1]);
+    expect(ids(sortAccounts([a, b, c], { column: 'opening_balance', dir: 'desc' }))).toEqual([3, 2, 1]);
+  });
+
+  it('keeps nulls last in both directions', () => {
+    // credit_limit: b 0, c 10, a null.
+    expect(ids(sortAccounts([a, b, c], { column: 'credit_limit', dir: 'asc' }))).toEqual([2, 3, 1]);
+    expect(ids(sortAccounts([a, b, c], { column: 'credit_limit', dir: 'desc' }))).toEqual([3, 2, 1]);
+  });
+
+  it('breaks ties by id (the case-insensitive collision)', () => {
+    // 'Banca' and 'banca' compare equal: the id order wins, in both
+    // directions, and the null institution stays last.
+    expect(ids(sortAccounts([a, b, c], { column: 'institution', dir: 'asc' }))).toEqual([1, 3, 2]);
+    expect(ids(sortAccounts([a, b, c], { column: 'institution', dir: 'desc' }))).toEqual([1, 3, 2]);
+  });
+});
+
 // --- The page -------------------------------------------------------------------
 
 /**
@@ -431,11 +617,20 @@ type ReportsInternal = ReportsComponent & {
   favorites: WritableSignal<FavoriteReport[]>;
   lastEntry: WritableSignal<string>;
   saveName: WritableSignal<string>;
+  historyAccounts: WritableSignal<number[]>;
+  closedOnly: WritableSignal<boolean>;
+  zeroOnly: WritableSignal<boolean>;
+  detailSort: WritableSignal<AccountDetailSort>;
+  historyChartSeries(): ChartSeries[];
   select(id: string): void;
   applyActivity(): void;
   applyBalances(): void;
   applyNetWorth(): void;
   applyHistory(): void;
+  applyAccountBalances(): void;
+  applyAccountHistory(): void;
+  toggleHistoryAccount(id: number, checked: boolean): void;
+  toggleSort(column: AccountDetailColumn): void;
   setBaseCurrency(id: number | null): void;
   setAsOf(value: string): void;
   setGroupBy(axis: ReportGroupBy): void;
@@ -462,6 +657,8 @@ interface RenderOptions extends BaseOverrides {
   balances?: ReportBalances;
   netWorth?: ReportNetWorth;
   nwhHistory?: ReportNetWorthHistory;
+  acctBalances?: ReportAccountBalances;
+  acctHistory?: ReportAccountHistory;
 }
 
 describe('ReportsComponent', () => {
@@ -474,6 +671,8 @@ describe('ReportsComponent', () => {
       imports: [ReportsComponent, HttpClientTestingModule],
       providers: [
         provideZonelessChangeDetection(),
+        // The account-history deep links are routerLinks (Task 009).
+        provideRouter([]),
         {
           provide: ActivatedRoute,
           useValue: {
@@ -526,7 +725,16 @@ describe('ReportsComponent', () => {
       http
         .expectOne((r) => r.url === NW_HISTORY_URL)
         .flush(options.nwhHistory ?? NW_HISTORY);
+    } else if (entry.view === 'acctbalances') {
+      http
+        .expectOne((r) => r.url === ACCT_BALANCES_URL)
+        .flush(options.acctBalances ?? ACCT_BALANCES);
+    } else if (entry.view === 'acchistory') {
+      http
+        .expectOne((r) => r.url === ACCT_HISTORY_URL)
+        .flush(options.acctHistory ?? ACCT_HISTORY);
     }
+    // 'accdetails' reads the loaded accounts list — no request.
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
     const internal = fixture.componentInstance as unknown as ReportsInternal;
@@ -790,6 +998,194 @@ describe('ReportsComponent', () => {
     expect(asOf?.value).toBe('2026-10-31');
   });
 
+  // -- The account reports (issue #21) -----------------------------------------
+
+  it('groups the account balances with subtotals and the net-worth total', () => {
+    const { root } = render('account-balances');
+    // The backend drops the empty groups: the two fixtures carry two.
+    const groups = root.querySelectorAll('[data-testid="acctbal-group"]');
+    expect(groups.length).toBe(2);
+    expect(groups[0].getAttribute('data-group')).toBe('bank_cash');
+    expect(groups[0].textContent).toContain('Banca e cassa');
+    expect(groups[1].textContent).toContain('Investimenti');
+
+    const rows = root.querySelectorAll('[data-testid="acctbal-row"]');
+    expect(rows.length).toBe(2);
+    // The closed investment account keeps its badge (the #20 rule).
+    const closed = root.querySelector('[data-testid="acctbal-row"][data-id="3"]');
+    expect(closed?.textContent).toContain('Titoli');
+    expect(closed?.textContent).toContain('Chiuso');
+
+    // The group subtotals (unconverted: null currency, plain decimals
+    // with the apostrophe grouping).
+    const subtotals = root.querySelectorAll('[data-testid="acctbal-subtotal"]');
+    expect(subtotals.length).toBe(2);
+    expect(subtotals[0].textContent).toContain("1'439,75");
+    expect(subtotals[1].textContent).toContain("5'000,00");
+
+    // The headline figure on the totals row.
+    const total = root.querySelector('[data-testid="acctbal-total"]');
+    expect(total?.textContent).toContain("6'439,75");
+    expect(root.querySelector('[data-testid="acctbal-incomplete"]')).toBeNull();
+  });
+
+  it('replays the account balances at the as-of date and in the base currency', () => {
+    const { fixture, root, internal } = render('account-balances');
+    internal.setAsOf('2026-01-31');
+    fixture.detectChanges();
+    const replay = http.expectOne(
+      (r) => r.url === ACCT_BALANCES_URL && r.params.get('as_of') === '2026-01-31',
+    );
+    replay.flush({ ...ACCT_BALANCES, as_of: '2026-01-31' });
+    fixture.detectChanges();
+    expect(root.querySelectorAll('[data-testid="acctbal-row"]').length).toBe(2);
+
+    // The base currency grows the converted column (the #20 pattern).
+    internal.setBaseCurrency(51);
+    fixture.detectChanges();
+    const converted = http.expectOne(
+      (r) => r.url === ACCT_BALANCES_URL && r.params.get('base_currency') === '51',
+    );
+    converted.flush({ ...ACCT_BALANCES, base_currency_id: 51, complete: false });
+    fixture.detectChanges();
+    // One converted cell per account row (the subtotals carry none).
+    expect(root.querySelectorAll('[data-testid="acctbal-base"]').length).toBe(2);
+    expect(root.querySelector('[data-testid="acctbal-incomplete"]')).toBeTruthy();
+  });
+
+  it('charts the account history with the table twin and register deep links', () => {
+    const { fixture, root, internal } = render('account-history');
+    const chart = root.querySelector('[data-testid="acchist-chart"]');
+    expect(chart).toBeTruthy();
+    // The legend carries one label per series (identity is never
+    // colour-alone) and the hues cycle the validated slots.
+    expect(chart?.textContent).toContain('Conto test');
+    expect(chart?.textContent).toContain('Titoli');
+    expect(internal.historyChartSeries().map((series) => series.color)).toEqual([
+      'chart-1',
+      'chart-2',
+    ]);
+
+    // The dated table twin: one row per (series, point).
+    const rows = root.querySelectorAll('[data-testid="acchist-row"]');
+    expect(rows.length).toBe(4);
+    expect(rows[0].textContent).toContain('Conto test');
+    expect(rows[0].textContent).toContain('2026-10');
+    // The figure in the account's currency (grouped, apostrophe).
+    expect(rows[0].textContent).toContain("1'000,00");
+    // The closed series keeps its badge.
+    expect(rows[2].textContent).toContain('Chiuso');
+
+    // The empty selection means every account (the backend's rule):
+    // the hint says so.
+    expect(root.querySelector('[data-testid="acchist-all-hint"]')).toBeTruthy();
+
+    // The deep link opens the register over the point's own window.
+    const open = root.querySelector('[data-testid="acchist-open"]') as HTMLAnchorElement;
+    expect(open).toBeTruthy();
+    const href = open.getAttribute('href') ?? '';
+    expect(href).toContain('account=1');
+    expect(href).toContain('from=2026-10-01');
+    expect(href).toContain('to=2026-10-31');
+  });
+
+  it('re-runs the account history for the selected accounts', () => {
+    const { fixture, root, internal } = render('account-history');
+    internal.toggleHistoryAccount(3, true);
+    fixture.detectChanges();
+
+    const request = http.expectOne(
+      (r) => r.url === ACCT_HISTORY_URL && r.params.get('accounts') === '3',
+    );
+    request.flush(ACCT_HISTORY_ONE);
+    fixture.detectChanges();
+
+    // One series → two rows; the hint disappears with the selection.
+    expect(root.querySelectorAll('[data-testid="acchist-row"]').length).toBe(2);
+    expect(root.querySelector('[data-testid="acchist-all-hint"]')).toBeNull();
+  });
+
+  it('drops a stale account id from the history selection', () => {
+    const { fixture, root, internal } = render('account-history');
+    internal.historyAccounts.set([99]);
+    internal.applyAccountHistory();
+    fixture.detectChanges();
+
+    // The unknown id is filtered against the loaded accounts: the
+    // request carries no accounts param (every account).
+    const request = http.expectOne((r) => r.url === ACCT_HISTORY_URL);
+    expect(request.request.params.has('accounts')).toBe(false);
+    request.flush(ACCT_HISTORY);
+    fixture.detectChanges();
+    expect(root.querySelectorAll('[data-testid="acchist-row"]').length).toBe(4);
+  });
+
+  it('sorts the account details table and distinguishes missing from zero', () => {
+    const { fixture, root } = render('account-details', { accounts: DETAIL_ACCOUNTS });
+
+    // The default sort: name ascending, case-insensitive.
+    const rows = root.querySelectorAll('[data-testid="accdetails-row"]');
+    expect(rows.length).toBe(3);
+    expect(rows[0].textContent).toContain('Beta conto');
+    expect(rows[1].textContent).toContain('Conto test');
+    expect(rows[2].textContent).toContain('Conto zero');
+
+    // Missing (null) fields render an em dash; zeros render a figure.
+    const cells = (id: string): string[] =>
+      Array.from(
+        (root.querySelector(`[data-testid="accdetails-row"][data-id="${id}"]`) as HTMLElement)
+          .children,
+      ).map((cell) => (cell.textContent ?? '').trim());
+    // Columns: name, institution, customer_ref, credit_limit,
+    // opening_balance, balance.
+    const r1 = cells('1'); // Conto test: null credit limit, ZERO opening balance.
+    expect(r1[3]).toBe('—');
+    expect(r1[4]).toContain('0,00');
+    const r2 = cells('2'); // Conto zero: null institution/customer_ref/opening.
+    expect(r2[1]).toBe('—');
+    expect(r2[2]).toBe('—');
+    expect(r2[3]).toContain("2'000,00");
+    expect(r2[4]).toBe('—');
+    const r3 = cells('3'); // Beta conto: zero credit limit, stored casing kept.
+    expect(r3[2]).toBe('cli-r001');
+    expect(r3[3]).toContain('0,00');
+    expect(r3[4]).toContain('100,00');
+
+    // A header click sorts that column ascending; a second click flips
+    // the direction (nulls last both ways). Re-query: captured refs go
+    // stale after the re-render (Task 007).
+    const limitButton = (): HTMLElement =>
+      root.querySelectorAll('[data-testid="accd-sort"]')[3] as HTMLElement;
+    limitButton().click();
+    fixture.detectChanges();
+    let sorted = root.querySelectorAll('[data-testid="accdetails-row"]');
+    expect(sorted[0].textContent).toContain('Beta conto'); // limit 0
+    expect(sorted[1].textContent).toContain('Conto zero'); // limit 2000
+    expect(sorted[2].textContent).toContain('Conto test'); // null last
+    limitButton().click();
+    fixture.detectChanges();
+    sorted = root.querySelectorAll('[data-testid="accdetails-row"]');
+    expect(sorted[0].textContent).toContain('Conto zero');
+    expect(sorted[1].textContent).toContain('Beta conto');
+    expect(sorted[2].textContent).toContain('Conto test'); // still null last
+  });
+
+  it('filters the account details table (closed / zero balances)', () => {
+    const { fixture, root, internal } = render('account-details', { accounts: DETAIL_ACCOUNTS });
+    internal.closedOnly.set(true);
+    fixture.detectChanges();
+    let rows = root.querySelectorAll('[data-testid="accdetails-row"]');
+    expect(rows.length).toBe(1);
+    expect(rows[0].textContent).toContain('Conto zero');
+
+    internal.closedOnly.set(false);
+    internal.zeroOnly.set(true);
+    fixture.detectChanges();
+    rows = root.querySelectorAll('[data-testid="accdetails-row"]');
+    expect(rows.length).toBe(1);
+    expect(rows[0].textContent).toContain('Conto zero');
+  });
+
   it('shows the empty states when the ledger has no data', () => {
     const annual = render('annual', { annual: [] });
     expect(annual.root.querySelector('[data-testid="reports-annual-empty"]')).toBeTruthy();
@@ -809,6 +1205,18 @@ describe('ReportsComponent', () => {
 
     const trend = render('net-worth-history', { nwhHistory: NW_HISTORY_EMPTY });
     expect(trend.root.querySelector('[data-testid="nwhistory-empty"]')).toBeTruthy();
+
+    const grouped = render('account-balances', {
+      accounts: [],
+      acctBalances: ACCT_BALANCES_EMPTY,
+    });
+    expect(grouped.root.querySelector('[data-testid="acctbal-empty"]')).toBeTruthy();
+
+    const history = render('account-history', { accounts: [], acctHistory: ACCT_HISTORY_EMPTY });
+    expect(history.root.querySelector('[data-testid="acchist-empty"]')).toBeTruthy();
+
+    const details = render('account-details', { accounts: [] });
+    expect(details.root.querySelector('[data-testid="accdetails-empty"]')).toBeTruthy();
   });
 
   it('shows an error card when the API fails', () => {
@@ -841,9 +1249,13 @@ describe('ReportsComponent', () => {
     expect(root.querySelector('[data-group="availability"]')).toBeTruthy();
     expect(root.querySelector('[data-group="monthly"]')).toBeTruthy();
     expect(root.querySelector('[data-group="favorites"]')).toBeNull();
-    // Seven registry entries, the default one active.
+    // Ten registry entries (the seven of issue #18/#20 plus the three
+    // account reports of issue #21), the default one active.
     const entries = root.querySelectorAll('[data-entry]');
-    expect(entries.length).toBe(7);
+    expect(entries.length).toBe(10);
+    for (const id of ['account-balances', 'account-history', 'account-details']) {
+      expect(root.querySelector(`[data-entry="${id}"]`)).toBeTruthy();
+    }
     const active = root.querySelector('[data-entry="annual"]');
     expect(active?.classList.contains('catalog__item--active')).toBe(true);
     // Every entry carries its concise description.

@@ -47,8 +47,10 @@ use xmoney_core::portfolio::{
     PortfolioHistory, PortfolioHistoryPoint, PortfolioTotals, QTY_EPS, replay_lots,
 };
 use xmoney_core::reports::{
-    ReportActivity, ReportActivityQuery, ReportBalances, ReportBalancesQuery, ReportNetWorth,
-    ReportNetWorthHistory, ReportNetWorthHistoryQuery, ReportNetWorthQuery,
+    ReportAccountBalances, ReportAccountBalancesQuery, ReportAccountHistory,
+    ReportAccountHistoryQuery, ReportActivity, ReportActivityQuery, ReportBalances,
+    ReportBalancesQuery, ReportNetWorth, ReportNetWorthHistory, ReportNetWorthHistoryQuery,
+    ReportNetWorthQuery,
 };
 use xmoney_core::repository::normalise_date;
 use xmoney_core::{Error, Result};
@@ -187,6 +189,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 14,
         name: "0014_classifications",
         sql: include_str!("migrations/0014_classifications.sql"),
+    },
+    Migration {
+        version: 15,
+        name: "0015_account_details",
+        sql: include_str!("migrations/0015_account_details.sql"),
     },
 ];
 
@@ -1306,6 +1313,22 @@ impl OwnedAccess for OwnedDatabase {
         q: &ReportNetWorthHistoryQuery,
     ) -> Result<ReportNetWorthHistory> {
         crate::reports::net_worth_history(self, q)
+    }
+
+    // The account reports (issue #21) live in `reports.rs` too —
+    // same E0119 delegation.
+    fn report_account_balances(
+        &self,
+        q: &ReportAccountBalancesQuery,
+    ) -> Result<ReportAccountBalances> {
+        crate::reports::account_balances(self, q)
+    }
+
+    fn report_account_history(
+        &self,
+        q: &ReportAccountHistoryQuery,
+    ) -> Result<ReportAccountHistory> {
+        crate::reports::account_history(self, q)
     }
 
     fn set_transaction_status(&self, id: i64, status: TransactionStatus) -> Result<OwnedTransaction> {
@@ -3905,13 +3928,15 @@ fn months_spanned(start: &str, end: &str) -> i64 {
 const ACCOUNTS_SELECT: &str = "SELECT a.id, a.source_id, a.name, c.source_id, c.iso_code, \
        a.account_kind, a.institution, a.icon_id, a.icon_color, \
        a.closed, a.closed_on, \
-       COALESCE(SUM(t.amount_minor), 0), COUNT(t.id), c.id \
+       COALESCE(SUM(t.amount_minor), 0), COUNT(t.id), c.id, \
+       a.customer_ref, a.credit_limit_minor, a.opening_balance_minor \
   FROM accounts a \
   LEFT JOIN currencies c ON c.id = a.currency_id \
   LEFT JOIN transactions t ON t.account_id = a.id \
   GROUP BY a.id, a.source_id, a.name, c.source_id, c.iso_code, c.id, \
            a.account_kind, a.institution, a.icon_id, a.icon_color, \
-           a.closed, a.closed_on \
+           a.closed, a.closed_on, a.customer_ref, a.credit_limit_minor, \
+           a.opening_balance_minor \
   ORDER BY a.name COLLATE NOCASE, a.id";
 
 fn account_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OwnedAccount> {
@@ -3940,6 +3965,9 @@ fn account_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OwnedAccount> {
         balance: Amount(row.get(11)?),
         transactions: row.get(12)?,
         currency_owned_id: row.get(13)?,
+        customer_ref: row.get(14)?,
+        credit_limit: row.get::<_, Option<i64>>(15)?.map(Amount),
+        opening_balance: row.get::<_, Option<i64>>(16)?.map(Amount),
     })
 }
 
@@ -4875,8 +4903,8 @@ mod tests {
         assert!(path.exists(), "database file must be created");
         assert_eq!(owned.path(), path);
         let info = owned.info().expect("info");
-        assert_eq!(info.schema_version, 14);
-        assert_eq!(info.migrations.len(), 14);
+        assert_eq!(info.schema_version, 15);
+        assert_eq!(info.migrations.len(), 15);
         assert_eq!(info.migrations[0].name, "0001_init");
         assert_eq!(info.migrations[1].name, "0002_accounts_write");
         assert_eq!(info.migrations[2].name, "0003_transaction_status");
@@ -4891,6 +4919,7 @@ mod tests {
         assert_eq!(info.migrations[11].name, "0012_securities_write");
         assert_eq!(info.migrations[12].name, "0013_category_groups");
         assert_eq!(info.migrations[13].name, "0014_classifications");
+        assert_eq!(info.migrations[14].name, "0015_account_details");
         let names: Vec<&str> = info.tables.iter().map(|t| t.name.as_str()).collect();
         for expected in [
             "accounts",
@@ -4930,8 +4959,8 @@ mod tests {
         drop(first);
         let second = OwnedDatabase::open(&path).expect("second open");
         let info = second.info().expect("info");
-        assert_eq!(info.schema_version, 14);
-        assert_eq!(info.migrations.len(), 14, "migrations must not re-apply");
+        assert_eq!(info.schema_version, 15);
+        assert_eq!(info.migrations.len(), 15, "migrations must not re-apply");
         assert_eq!(info.migrations[0].applied_at, applied);
         cleanup(&path);
     }
@@ -5158,7 +5187,7 @@ mod tests {
         assert_eq!(count("transactions"), 2);
         assert_eq!(count("transfers"), 1);
         assert_eq!(count("transaction_splits"), 0);
-        assert_eq!(count("schema_migrations"), 14);
+        assert_eq!(count("schema_migrations"), 15);
         cleanup(&path);
     }
 
@@ -5606,7 +5635,7 @@ mod tests {
         // fail on the FK, and the row (with its balance) must survive.
         let owned = OwnedDatabase::open(&path).expect("0002 over populated v1");
         let info = owned.info().expect("info");
-        assert_eq!(info.schema_version, 14, "0002…0014 all apply");
+        assert_eq!(info.schema_version, 15, "0002…0015 all apply");
         let accounts = owned.accounts().expect("accounts");
         assert_eq!(accounts.len(), 1);
         assert_eq!(accounts[0].name, "Conto test");
@@ -5661,7 +5690,7 @@ mod tests {
 
         let owned = OwnedDatabase::open(&path).expect("0007 over populated v6");
         let info = owned.info().expect("info");
-        assert_eq!(info.schema_version, 14);
+        assert_eq!(info.schema_version, 15);
         let budgets = owned.budgets().expect("budgets");
         assert_eq!(budgets.len(), 1, "the seeded budget survived");
         assert_eq!(budgets[0].name.as_deref(), Some("Vecchio budget"));
@@ -6667,7 +6696,7 @@ mod tests {
 
         let owned = OwnedDatabase::open(&path).expect("0012 over populated v11");
         let info = owned.info().expect("info");
-        assert_eq!(info.schema_version, 14);
+        assert_eq!(info.schema_version, 15);
         let secs = owned.securities().expect("securities");
         assert_eq!(secs.len(), 1, "the seeded security survived");
         assert_eq!(secs[0].source_id, Some(200));

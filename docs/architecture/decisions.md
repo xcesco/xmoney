@@ -2184,3 +2184,123 @@ in MiB and %) is measured in issue #12.
   accepted — the gallery/portfolio precedent). Home #16 (#17's wave)
   consumes `report_net_worth` for the financial-position card; #21
   (account reports) consumes the same per-account legs.
+
+## ADR-040 — Account reports: one partitioned snapshot, a per-account grid replay, and detail fields that keep missing distinct from zero (issue #21)
+
+- **Status**: accepted (2026-12-30, issue #21, wave 3 — EPIC
+  Reports #27)
+- **Context**: #21's acceptance requires three more reports under the
+  same «Disponibilità» group: **«Saldo conti»** — balances as of the
+  selected date, grouped by bank/cash, investment and applicable
+  liability or other groups, with signed account rows, group
+  subtotals, total assets, debts and net worth, and the investment
+  cash/securities legs separate **without duplication**;
+  **«Andamento storico del conto»** — one series per selected account
+  over time with an equivalent dated table, and a period selection
+  that opens the corresponding register; **«Dettagli conto»** — a
+  sortable table (account, institution, customer reference, account
+  limit, opening balance, current balance) after checking which
+  fields survive the import, **distinguishing missing fields from
+  zero**, with closed and zero-balance filters. The batch plan's
+  coupling: the account reports consume #20's per-account valuation
+  legs (the same axis #16's Home card reuses).
+- **Decision**:
+  - **Saldo conti is ONE snapshot, partitioned** —
+    `account_balances` calls `net_worth_at` once and partitions its
+    rows through `AccountBalanceGroup::of` (the single classification
+    rule: `Bank`+`Cash` → BankCash, `Investment` → Investment,
+    `Credit` → Credit, `Other` **and the account-less bucket** →
+    Other) in the fixed `BALANCE_GROUP_ORDER`; empty groups are
+    dropped (the catalog's "no empty sections" rule). The rows are
+    the snapshot's rows **verbatim**, so the two reports reconcile
+    per row and an investment account's cash and securities legs
+    stay separate inside its row — never duplicated across groups.
+    Group subtotals sum the rows' own-currency figures (a
+    mixed-currency group is the best-effort unconverted sum — the
+    annual report's convention) plus the converted `value_base` sum,
+    which skips the rows that cannot convert (they are flagged and
+    the report goes `complete: false` — never mixed silently). The
+    report totals (assets/liabilities/net worth) are the snapshot's,
+    verbatim. `GET /owned/reports/account-balances` reuses the
+    snapshot's query shape: `as_of` required (empty/missing → 400,
+    the Task 010 family), `base_currency` optional.
+  - **Andamento storico replays the shared grid per account** —
+    `GET /owned/reports/account-history` walks the **same**
+    `month_grid` as #20 (same coverage-start resolution, same
+    month-end cap at `to`, same 240-point clamp) and calls
+    `net_worth_at` once per month-end; each point is the account's
+    `row.value` — the cash+securities figure (a bank account's
+    series **is** its ledger balance; an investment account's
+    includes its positions valued at the month-end). The
+    account-less bucket carries no series (it is not an account).
+    `price_missing` stays a snapshot-level honesty flag: the history
+    points carry figures only. The selection is a **single
+    comma-separated `accounts` parameter** (`accounts=1,2`):
+    serde_urlencoded rejects a repeated key at the field level
+    **before** any custom deserializer runs, so the wire format is
+    the comma list — request order is the series order, duplicates
+    collapse keeping the first occurrence (`ReportAccountHistoryQuery
+    ::new`), an empty selection yields every account in the
+    snapshot's name order, an unknown id is a 400 (the `require_ref`
+    precedent). Each table row deep-links to the register for its
+    month (`{account, from: <period>-01, to: <as_of>}`) — the
+    transactions page seeds its `?from=`/`?to=` filters from query
+    params (the schedule page's deep-link precedent).
+  - **Dettagli conto: three nullable columns, source-only** —
+    migration `0015_account_details` (schema version **15**) adds
+    `customer_ref` (ACCT.mNum, verbatim), `credit_limit_minor` and
+    `opening_balance_minor` (ACCT.amtLimit/amtOpen, ×10000 minor
+    units — the `*_minor` suffix lives on the SQL column only; the
+    core model exposes `Option<Amount>`). The acceptance's
+    "check which fields survive import" verdict, from the real
+    export: mNum fills **4/67** rows, amtLimit **none**, amtOpen
+    **all (zero)** — so missing ≠ zero travels end to end (`null`
+    renders «—», zero renders `0,00`). ETL policy: all three
+    re-sync wholesale (the family policy); user-created rows
+    (`source_id IS NULL`) never conflict. The account dialog does
+    **not** edit them (absent from `AccountInput` and the update's
+    column list — an edit round trip keeps the imported values; the
+    0004 icon columns are user-only, these are source-only — the
+    two exceptions run in opposite directions). **No new endpoint**:
+    the extended `GET /owned/accounts` feeds the table and the sort
+    is an exported pure function (`sortAccounts`: nulls last in
+    **both** directions, case-insensitive strings, id tie-breaker)
+    over the typed `DETAIL_COLUMNS` — the `aria-sort` header
+    contract, the closed/zero filters as ephemeral plain signals
+    (the #31 family) and the «—»/zero distinction are all
+    client-side over the whole loaded list (no index needed).
+  - **The frontend consumes the same contracts**: three catalog
+    entries in the `availability` group (#18's registry; the
+    `ReportView` union extended with
+    `'acctbalances' | 'acchistory' | 'accdetails'`). Group labels
+    route through the typed const `BALANCE_GROUP_LABELS` (the
+    TS2345 concatenation trap), the incomplete notes reuse #19/#20's
+    keys. **Dataviz deviation, deliberate**: the history chart's
+    per-account hues **cycle** `CHART_COLOR_CYCLE` by index instead
+    of the fixed-order-never-cycled rule — with N selectable
+    accounts the palette would run out, and identity never rests on
+    hue alone (the legend, the direct end-labels and the dated
+    table twin all name the account).
+- **Consequences**: cargo workspace 277 → **283** (four fold unit
+  tests — `account_balances_groups_and_subtotals`,
+  `account_balances_base_currency_subtotals`,
+  `account_history_series_grid_and_selection`,
+  `account_history_validation` — plus the two api integration tests
+  pinning REST ≡ service), desktop commands 103 → **105**
+  (`owned_report_account_balances`, `owned_report_account_history` —
+  the same service functions, REST ≡ IPC; the desktop's
+  `accounts` arg is a plain `Option<Vec<i64>>`, Tauri deserialises
+  the frontend's number array), vitest 435 → **447** (33 files:
+  the reports spec 22 → 38, the `sortAccounts` pure suite included),
+  e2e 69 → **72** (+3 shape-based tests on the real source — the
+  volume accumulates), smoke 121 → **128** (+7 probes: the
+  balances' as-of echo, group keys and net worth; the history's
+  window echo and month grid; the owned accounts' `customer_ref`),
+  schema version 14 → **15** at the five probe sites, version
+  0.1.0. Initial bundle 734.37 → **738.22 kB** (warn-only against
+  the 600 kB line — the ~30×2 new i18n keys; the 1 MB error budget
+  holds); `reports.component.scss` 6.38 → **7.62 kB** compiled
+  (warn-only against the 4 kB line, and close to the 8 kB **error**
+  line — further scss must move to `styles.scss`). Home #16 (#17's
+  wave) keeps consuming `report_net_worth`; the account reports and
+  the net-worth snapshot reconcile per row by construction.

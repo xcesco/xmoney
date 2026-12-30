@@ -819,6 +819,435 @@
               }
             </section>
           }
+          @case ('acctbalances') {
+            <!-- --- Account balances: the grouped snapshot (issue #21) ----------- -->
+            <section class="section">
+              <div class="controls-row" data-testid="acctbal-controls">
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('reports.asof') }}</mat-label>
+                  <input
+                    matInput
+                    type="date"
+                    [value]="asOf()"
+                    (change)="setAsOf($any($event.target).value)"
+                    data-testid="acctbal-asof"
+                  />
+                </mat-form-field>
+              </div>
+
+              @if (abLoading()) {
+                <div class="state-block" data-testid="acctbal-loading">
+                  <mat-progress-spinner mode="indeterminate" diameter="36" />
+                </div>
+              } @else if (abError(); as message) {
+                <div class="section-error" data-testid="acctbal-error">
+                  <p class="section-error__detail">{{ message }}</p>
+                  <button mat-stroked-button type="button" (click)="applyAccountBalances()">
+                    {{ settings.t('common.retry') }}
+                  </button>
+                </div>
+              } @else if (acctBalances(); as report) {
+                @if (report.groups.length === 0) {
+                  <xm-empty-state
+                    icon="account_balance_wallet"
+                    [title]="settings.t('reports.acctbal.empty.title')"
+                    data-testid="acctbal-empty"
+                  />
+                } @else {
+                  <div class="table-scroll">
+                    <table class="row-table" data-testid="acctbal-table">
+                      <tr class="head-row">
+                        <th>{{ settings.t('reports.account') }}</th>
+                        <th>{{ settings.t('reports.kind') }}</th>
+                        <th class="num">{{ settings.t('reports.networth.cash') }}</th>
+                        <th class="num">{{ settings.t('reports.networth.securities') }}</th>
+                        <th class="num">{{ settings.t('reports.networth.assets') }}</th>
+                        <th class="num">{{ settings.t('reports.networth.liabilities') }}</th>
+                        <th class="num">{{ settings.t('reports.net') }}</th>
+                        @if (baseCurrency() !== null) {
+                          <th class="num">{{ settings.t('reports.baseCurrency') }}</th>
+                        }
+                      </tr>
+                      @for (group of report.groups; track group.group) {
+                        <tr
+                          class="acctbal-group-row"
+                          data-testid="acctbal-group"
+                          [attr.data-group]="group.group"
+                        >
+                          <th colspan="7" scope="colgroup" class="acctbal-group__name">
+                            {{ balanceGroupLabel(group.group) }}
+                          </th>
+                          @if (baseCurrency() !== null) {
+                            <th></th>
+                          }
+                        </tr>
+                        @for (row of group.rows; track row.account_id ?? 'bucket') {
+                          <tr
+                            class="acctbal-row"
+                            data-testid="acctbal-row"
+                            [attr.data-id]="row.account_id"
+                          >
+                            <td>
+                              {{ row.account_name ?? settings.t('reports.bucket.account') }}
+                              @if (row.closed) {
+                                <xm-badge
+                                  [label]="settings.t('accounts.status.closed')"
+                                  tone="neutral"
+                                />
+                              }
+                              @if (row.price_missing) {
+                                <xm-badge
+                                  [label]="settings.t('reports.networth.priceMissing')"
+                                  tone="warning"
+                                />
+                              }
+                              @if (row.fx_missing) {
+                                <xm-badge
+                                  [label]="settings.t('reports.networth.fxMissing')"
+                                  tone="warning"
+                                />
+                              }
+                            </td>
+                            <td>
+                              {{ row.account_kind === null ? '—' : kindLabel(row.account_kind) }}
+                            </td>
+                            <td class="num">
+                              <xm-amount [value]="row.cash" [currency]="row.currency_iso" />
+                            </td>
+                            <td class="num">
+                              <xm-amount [value]="row.securities" [currency]="row.currency_iso" />
+                            </td>
+                            <td class="num">
+                              <xm-amount [value]="row.assets" [currency]="row.currency_iso" />
+                            </td>
+                            <td class="num">
+                              <xm-amount [value]="row.liabilities" [currency]="row.currency_iso" />
+                            </td>
+                            <td class="num">
+                              <xm-amount [value]="row.value" [currency]="row.currency_iso" />
+                            </td>
+                            @if (baseCurrency() !== null) {
+                              <td class="num" data-testid="acctbal-base">
+                                <xm-amount [value]="row.value_base" [currency]="baseIso()" />
+                              </td>
+                            }
+                          </tr>
+                        }
+                        <tr
+                          class="acctbal-subtotal-row"
+                          data-testid="acctbal-subtotal"
+                          [attr.data-group]="group.group"
+                        >
+                          <td colspan="4">
+                            {{ settings.t('reports.acctbal.subtotal') }}
+                          </td>
+                          <td class="num">
+                            <xm-amount [value]="group.assets" [currency]="null" />
+                          </td>
+                          <td class="num">
+                            <xm-amount [value]="group.liabilities" [currency]="null" />
+                          </td>
+                          <td class="num">
+                            <xm-amount [value]="group.value" [currency]="null" />
+                          </td>
+                          @if (baseCurrency() !== null) {
+                            <td class="num">
+                              <xm-amount [value]="group.value_base" [currency]="baseIso()" />
+                            </td>
+                          }
+                        </tr>
+                      }
+                      <tr class="total-row" data-testid="acctbal-total">
+                        <td colspan="4">{{ settings.t('reports.activity.total') }}</td>
+                        <td class="num">
+                          <xm-amount [value]="report.assets" [currency]="baseIso()" />
+                        </td>
+                        <td class="num">
+                          <xm-amount [value]="report.liabilities" [currency]="baseIso()" />
+                        </td>
+                        <td class="num">
+                          <xm-amount [value]="report.net_worth" [currency]="baseIso()" />
+                        </td>
+                        @if (baseCurrency() !== null) {
+                          <td></td>
+                        }
+                      </tr>
+                    </table>
+                  </div>
+                  @if (!report.complete) {
+                    <p class="report-note" data-testid="acctbal-incomplete">
+                      {{ settings.t('reports.networth.incomplete') }}
+                    </p>
+                  }
+                }
+              } @else {
+                <xm-empty-state
+                  icon="account_balance_wallet"
+                  [title]="settings.t('reports.acctbal.empty.title')"
+                  data-testid="acctbal-empty"
+                />
+              }
+            </section>
+          }
+          @case ('acchistory') {
+            <!-- --- Account history: one series + table per account (issue #21) -- -->
+            <section class="section">
+              <div class="controls-row" data-testid="acchist-controls">
+                <div class="account-picker" data-testid="acchist-accounts">
+                  <p class="account-picker__label">{{ settings.t('reports.acchist.select') }}</p>
+                  <div class="account-picker__list">
+                    @for (account of accounts(); track account.id) {
+                      <label class="account-picker__row">
+                        <mat-checkbox
+                          [checked]="historyAccounts().includes(account.id)"
+                          (change)="toggleHistoryAccount(account.id, $event.checked)"
+                          data-testid="acchist-account"
+                        >
+                          {{ account.name }}
+                        </mat-checkbox>
+                      </label>
+                    }
+                  </div>
+                  @if (historyAccounts().length === 0) {
+                    <p class="account-picker__hint" data-testid="acchist-all-hint">
+                      {{ settings.t('reports.acchist.allAccounts') }}
+                    </p>
+                  }
+                </div>
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('reports.nwh.from') }}</mat-label>
+                  <input
+                    matInput
+                    type="date"
+                    [value]="activityFrom()"
+                    (change)="setCustomFrom($any($event.target).value)"
+                    data-testid="acch-from"
+                  />
+                </mat-form-field>
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('reports.nwh.to') }}</mat-label>
+                  <input
+                    matInput
+                    type="date"
+                    [value]="activityTo()"
+                    (change)="setCustomTo($any($event.target).value)"
+                    data-testid="acch-to"
+                  />
+                </mat-form-field>
+              </div>
+
+              @if (ahLoading()) {
+                <div class="state-block" data-testid="acchist-loading">
+                  <mat-progress-spinner mode="indeterminate" diameter="36" />
+                </div>
+              } @else if (ahError(); as message) {
+                <div class="section-error" data-testid="acchist-error">
+                  <p class="section-error__detail">{{ message }}</p>
+                  <button mat-stroked-button type="button" (click)="applyAccountHistory()">
+                    {{ settings.t('common.retry') }}
+                  </button>
+                </div>
+              } @else if (acctHistory(); as history) {
+                @if (history.series.length === 0) {
+                  <xm-empty-state
+                    icon="show_chart"
+                    [title]="settings.t('reports.acchist.empty.title')"
+                    data-testid="acchist-empty"
+                  />
+                } @else {
+                  <xm-line-chart
+                    [series]="historyChartSeries()"
+                    [currency]="baseIso()"
+                    data-testid="acchist-chart"
+                  />
+                  <div class="table-scroll">
+                    <table class="row-table" data-testid="acchist-table">
+                      <tr class="head-row">
+                        <th>{{ settings.t('reports.account') }}</th>
+                        <th>{{ settings.t('reports.nwh.period') }}</th>
+                        <th>{{ settings.t('reports.asof') }}</th>
+                        <th class="num">{{ settings.t('reports.balance') }}</th>
+                        @if (baseCurrency() !== null) {
+                          <th class="num">{{ settings.t('reports.baseCurrency') }}</th>
+                        }
+                        <th></th>
+                      </tr>
+                      @for (series of history.series; track series.account_id) {
+                        @for (point of series.points; track point.period) {
+                          <tr
+                            class="acchist-row"
+                            data-testid="acchist-row"
+                            [attr.data-id]="series.account_id"
+                          >
+                            <td>
+                              {{ series.account_name }}
+                              @if (series.closed) {
+                                <xm-badge
+                                  [label]="settings.t('accounts.status.closed')"
+                                  tone="neutral"
+                                />
+                              }
+                            </td>
+                            <td>{{ point.period }}</td>
+                            <td>{{ point.as_of }}</td>
+                            <td class="num">
+                              <xm-amount [value]="point.balance" [currency]="series.currency_iso" />
+                            </td>
+                            @if (baseCurrency() !== null) {
+                              <td class="num">
+                                <xm-amount
+                                  [value]="point.balance_base"
+                                  [currency]="baseIso()"
+                                />
+                              </td>
+                            }
+                            <td>
+                              <a
+                                mat-stroked-button
+                                [routerLink]="['/transactions']"
+                                [queryParams]="registerQuery(series, point)"
+                                data-testid="acchist-open"
+                              >
+                                {{ settings.t('reports.acchist.openRegister') }}
+                              </a>
+                            </td>
+                          </tr>
+                        }
+                      }
+                    </table>
+                  </div>
+                  @if (!history.complete) {
+                    <p class="report-note" data-testid="acchist-incomplete">
+                      {{ settings.t('reports.nwh.incomplete') }}
+                    </p>
+                  }
+                }
+              } @else {
+                <xm-empty-state
+                  icon="show_chart"
+                  [title]="settings.t('reports.acchist.empty.title')"
+                  data-testid="acchist-empty"
+                />
+              }
+            </section>
+          }
+          @case ('accdetails') {
+            <!-- --- Account details: the sortable table (issue #21) --------------- -->
+            <section class="section">
+              <div class="controls-row" data-testid="accdetails-controls">
+                <label class="filter-check">
+                  <mat-checkbox
+                    [checked]="closedOnly()"
+                    (change)="closedOnly.set($event.checked)"
+                    data-testid="accd-closed"
+                  >
+                    {{ settings.t('reports.accdetails.filterClosed') }}
+                  </mat-checkbox>
+                </label>
+                <label class="filter-check">
+                  <mat-checkbox
+                    [checked]="zeroOnly()"
+                    (change)="zeroOnly.set($event.checked)"
+                    data-testid="accd-zero"
+                  >
+                    {{ settings.t('reports.accdetails.filterZero') }}
+                  </mat-checkbox>
+                </label>
+              </div>
+
+              @if (accounts().length === 0) {
+                <xm-empty-state
+                  icon="table_chart"
+                  [title]="settings.t('reports.accdetails.empty.title')"
+                  data-testid="accdetails-empty"
+                />
+              } @else if (detailRows().length === 0) {
+                <xm-empty-state
+                  icon="table_chart"
+                  [title]="settings.t('reports.accdetails.empty.title')"
+                  data-testid="accdetails-filtered-empty"
+                />
+              } @else {
+                <div class="table-scroll">
+                  <table class="row-table" data-testid="accdetails-table">
+                    <tr class="head-row">
+                      @for (column of detailColumns; track column.key) {
+                        <th
+                          scope="col"
+                          [class.num]="column.num"
+                          [attr.aria-sort]="
+                            detailSort().column === column.key
+                              ? detailSort().dir === 'asc'
+                                ? 'ascending'
+                                : 'descending'
+                              : 'none'
+                          "
+                        >
+                          <button
+                            type="button"
+                            class="sort-button"
+                            [attr.aria-label]="
+                              settings.t('reports.accdetails.sortAria') +
+                              ' — ' +
+                              (detailSort().column === column.key
+                                ? sortDirectionLabel()
+                                : '')
+                            "
+                            data-testid="accd-sort"
+                            (click)="toggleSort(column.key)"
+                          >
+                            {{ settings.t(column.label) }}
+                            @if (detailSort().column === column.key) {
+                              <span
+                                class="material-symbols-outlined sort-button__icon"
+                                aria-hidden="true"
+                              >
+                                {{ detailSort().dir === 'asc' ? 'arrow_upward' : 'arrow_downward' }}
+                              </span>
+                            }
+                          </button>
+                        </th>
+                      }
+                    </tr>
+                    @for (account of detailRows(); track account.id) {
+                      <tr
+                        class="accdetails-row"
+                        data-testid="accdetails-row"
+                        [attr.data-id]="account.id"
+                      >
+                        <td>
+                          {{ account.name }}
+                          @if (account.closed) {
+                            <xm-badge
+                              [label]="settings.t('accounts.status.closed')"
+                              tone="neutral"
+                            />
+                          }
+                        </td>
+                        <td>{{ account.institution ?? '—' }}</td>
+                        <td>{{ account.customer_ref ?? '—' }}</td>
+                        <td class="num">
+                          <xm-amount
+                            [value]="account.credit_limit"
+                            [currency]="account.currency_iso"
+                          />
+                        </td>
+                        <td class="num">
+                          <xm-amount
+                            [value]="account.opening_balance"
+                            [currency]="account.currency_iso"
+                          />
+                        </td>
+                        <td class="num">
+                          <xm-amount [value]="account.balance" [currency]="account.currency_iso" />
+                        </td>
+                      </tr>
+                    }
+                  </table>
+                </div>
+              }
+            </section>
+          }
         }
       </div>
     </div>

@@ -18,11 +18,16 @@ export interface ChartPoint {
   readonly value: number | null;
 }
 
-/** One series. `color` names the theme token pair (`chart-1`/`chart-2`)
- * so both themes swap the hue with the surface (ADR-032). */
+/** A chart series hue: the theme token name (issue #21 extends the
+ * validated pair to four slots — the account-history view compares N
+ * accounts). Both themes swap the hue with the surface (ADR-032). */
+export type ChartColor = 'chart-1' | 'chart-2' | 'chart-3' | 'chart-4';
+
+/** One series. `color` names the theme token slot so both themes swap
+ * the hue with the surface (ADR-032). */
 export interface ChartSeries {
   readonly label: string;
-  readonly color: 'chart-1' | 'chart-2';
+  readonly color: ChartColor;
   readonly points: ChartPoint[];
 }
 
@@ -360,7 +365,7 @@ export class LineChartComponent {
 
   /** Direct end-labels: one per series that ends on a real value. */
   readonly endLabels = computed(() => {
-    const out: { label: string; color: 'chart-1' | 'chart-2'; x: number; y: number }[] = [];
+    const out: { label: string; color: ChartColor; x: number; y: number }[] = [];
     for (const s of this.series()) {
       let last: ChartPoint | null = null;
       for (const p of s.points) {
@@ -377,15 +382,13 @@ export class LineChartComponent {
     return out;
   });
 
-  readonly baseColor = computed<'chart-1' | 'chart-2'>(
-    () => this.series()[0]?.color ?? 'chart-1',
-  );
+  readonly baseColor = computed<ChartColor>(() => this.series()[0]?.color ?? 'chart-1');
 
   readonly markerMarks = computed(() => {
     const base = this.series()[0];
     if (base === undefined) return [];
     const color = base.color;
-    const out: { d: string; date: string; kind: 'buy' | 'sell'; color: 'chart-1' | 'chart-2' }[] = [];
+    const out: { d: string; date: string; kind: 'buy' | 'sell'; color: ChartColor }[] = [];
     for (const m of this.markers()) {
       // The marker rides the line: the last valid value at or before
       // the marker date on the base series (ISO dates compare

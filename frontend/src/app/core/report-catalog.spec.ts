@@ -299,11 +299,15 @@ describe('buildCatalogGroups', () => {
   it('drops the empty favourites group (the acceptance clause)', () => {
     const groups = buildCatalogGroups(t, [], 'annual');
     expect(groups.map((group) => group.id)).toEqual(['spending', 'availability', 'monthly']);
-    expect(groups.flatMap((group) => group.items)).toHaveLength(7);
-    // The two issue-#20 entries live under the availability heading.
+    expect(groups.flatMap((group) => group.items)).toHaveLength(10);
+    // The issue-#20 entries and the three issue-#21 account reports
+    // live under the availability heading.
     const availability = groups.find((group) => group.id === 'availability');
     expect(availability?.items.map((item) => item.id)).toContain('net-worth');
     expect(availability?.items.map((item) => item.id)).toContain('net-worth-history');
+    expect(availability?.items.map((item) => item.id)).toContain('account-balances');
+    expect(availability?.items.map((item) => item.id)).toContain('account-history');
+    expect(availability?.items.map((item) => item.id)).toContain('account-details');
   });
 
   it('appends favourites under the favourites heading with the entry hint', () => {

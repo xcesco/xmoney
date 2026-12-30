@@ -113,8 +113,8 @@ accounts_json="$(curl -fsS "${BASE}/api/v1/domain/accounts")"
 check "domain accounts carry computed balances" \
   sh -c "echo '$accounts_json' | grep -q '\"balance\":'"
 owned_json="$(curl -fsS "${BASE}/api/v1/owned/info")"
-check "owned database migrated to schema version 14 (classifications)" \
-  sh -c "echo '$owned_json' | grep -q '\"schema_version\":14'"
+check "owned database migrated to schema version 15 (account details)" \
+  sh -c "echo '$owned_json' | grep -q '\"schema_version\":15'"
 check "owned database records the 0002_accounts_write migration" \
   sh -c "echo '$owned_json' | grep -q '\"name\":\"0002_accounts_write\"'"
 check "owned database records the 0003_transaction_status migration" \
@@ -141,6 +141,8 @@ check "owned database records the 0013_category_groups migration" \
   sh -c "echo '$owned_json' | grep -q '\"name\":\"0013_category_groups\"'"
 check "owned database records the 0014_classifications migration" \
   sh -c "echo '$owned_json' | grep -q '\"name\":\"0014_classifications\"'"
+check "owned database records the 0015_account_details migration" \
+  sh -c "echo '$owned_json' | grep -q '\"name\":\"0015_account_details\"'"
 # Market data (issue #7): the listings and the freshness report answer
 # without a provider round-trip — the offline reading the dashboard
 # relies on (`configured` reflects the wired provider).
@@ -239,6 +241,25 @@ check "report net-worth history echoes the window" \
   env DATA="$nwhistory_json" sh -c 'printf "%s" "$DATA" | grep -q "\"to\":\"2026-06-30\""'
 check "report net-worth history carries one period per month" \
   env DATA="$nwhistory_json" sh -c 'printf "%s" "$DATA" | grep -q "\"period\":\"20[0-9][0-9]-[0-9][0-9]\""'
+# Reports (issue #21): the account-balances report groups the snapshot
+# per family (as_of required); the account history replays one series
+# per account over the month-end grid; the details table reads the
+# owned accounts, which carry the issue #21 fields (missing stays
+# null — the probe matches the key, not a value).
+acctbal_json="$(curl -fsS "${BASE}/api/v1/owned/reports/account-balances?as_of=2026-06-30")"
+check "report account-balances echoes the as-of date" \
+  env DATA="$acctbal_json" sh -c 'printf "%s" "$DATA" | grep -q "\"as_of\":\"2026-06-30\""'
+check "report account-balances groups the accounts" \
+  env DATA="$acctbal_json" sh -c 'printf "%s" "$DATA" | grep -q "\"group\":\""'
+check "report account-balances carries the headline figure" \
+  env DATA="$acctbal_json" sh -c 'printf "%s" "$DATA" | grep -q "\"net_worth\":-\?"'
+acchist_json="$(curl -fsS "${BASE}/api/v1/owned/reports/account-history?from=2026-01-01&to=2026-06-30")"
+check "report account-history echoes the window" \
+  env DATA="$acchist_json" sh -c 'printf "%s" "$DATA" | grep -q "\"to\":\"2026-06-30\""'
+check "report account-history carries one balance per period" \
+  env DATA="$acchist_json" sh -c 'printf "%s" "$DATA" | grep -q "\"period\":\"20[0-9][0-9]-[0-9][0-9]\""'
+check "owned accounts carry the issue #21 detail fields" \
+  env DATA="$owned_accounts_json" sh -c 'printf "%s" "$DATA" | grep -q "\"customer_ref\":"'
 # Schedule (Task 010): the recurrence rules carry provenance and the
 # occurrence grid resolves the rule's fields; the projection opens and
 # closes around the scheduled flows.

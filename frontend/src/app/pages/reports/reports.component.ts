@@ -1,4 +1,4 @@
-import { ActivatedRoute } from '@angular/router';
+import { ActivatedRoute, RouterLink } from '@angular/router';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -10,6 +10,7 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { MatButton, MatIconButton } from '@angular/material/button';
 import { MatCard, MatCardContent } from '@angular/material/card';
+import { MatCheckbox } from '@angular/material/checkbox';
 import { MatFormField, MatLabel } from '@angular/material/form-field';
 import { MatInput } from '@angular/material/input';
 import { MatOption, MatSelect } from '@angular/material/select';
@@ -21,6 +22,9 @@ import { forkJoin } from 'rxjs';
 import { ApiService, apiErrorMessage } from '../../core/api.service';
 import { TranslationKey } from '../../core/i18n';
 import {
+  AccountBalanceGroup,
+  AccountHistoryPoint,
+  AccountHistorySeries,
   AccountKind,
   AnnualReport,
   OwnedAccount,
@@ -30,6 +34,10 @@ import {
   ReportActivity,
   ReportActivityParams,
   ReportActivityRow,
+  ReportAccountBalances,
+  ReportAccountBalancesParams,
+  ReportAccountHistory,
+  ReportAccountHistoryParams,
   ReportBalances,
   ReportBalancesParams,
   ReportGroupBy,
@@ -59,7 +67,7 @@ import { BadgeComponent } from '../../ui/badge.component';
 import { BarChartComponent, BarPoint } from '../../ui/bar-chart.component';
 import { ConfirmService } from '../../ui/confirm.service';
 import { EmptyStateComponent } from '../../ui/empty-state.component';
-import { ChartSeries, LineChartComponent } from '../../ui/line-chart.component';
+import { ChartColor, ChartSeries, LineChartComponent } from '../../ui/line-chart.component';
 
 /**
  * Best-effort portfolio value (Task 009): the sum of the investment-kind
@@ -104,6 +112,94 @@ const PRESET_OPTIONS: ReadonlyArray<{ key: PeriodPreset; label: TranslationKey }
   { key: 'custom', label: 'reports.presets.custom' },
 ];
 
+/** The account-balances report's group labels (issue #21) — the same
+ * typed-const pattern; the backend fixes the group order. */
+const BALANCE_GROUP_LABELS: ReadonlyArray<{ key: AccountBalanceGroup; label: TranslationKey }> = [
+  { key: 'bank_cash', label: 'reports.acctbal.group.bankCash' },
+  { key: 'investment', label: 'reports.acctbal.group.investment' },
+  { key: 'credit', label: 'reports.acctbal.group.credit' },
+  { key: 'other', label: 'reports.acctbal.group.other' },
+];
+
+/** The four validated chart hues in fixed order. The account-history
+ * view cycles them when more accounts are selected — the dataviz
+ * "fixed order, never cycled" rule deviated on purpose: the legend,
+ * the end-labels and the dated table carry the identity, so the hue
+ * is never the only cue (ADR-040). */
+const CHART_COLOR_CYCLE: readonly ChartColor[] = ['chart-1', 'chart-2', 'chart-3', 'chart-4'];
+
+/** The account-details report's sortable columns (issue #21). */
+export type AccountDetailColumn =
+  | 'name'
+  | 'institution'
+  | 'customer_ref'
+  | 'credit_limit'
+  | 'opening_balance'
+  | 'balance';
+
+/** The details table's sort state (column + direction). */
+export interface AccountDetailSort {
+  readonly column: AccountDetailColumn;
+  readonly dir: 'asc' | 'desc';
+}
+
+/** The details table's columns with their i18n labels and alignment
+ * (the typed-const pattern again). */
+const DETAIL_COLUMNS: ReadonlyArray<{ key: AccountDetailColumn; label: TranslationKey; num: boolean }> = [
+  { key: 'name', label: 'reports.account', num: false },
+  { key: 'institution', label: 'reports.accdetails.institution', num: false },
+  { key: 'customer_ref', label: 'reports.accdetails.customerRef', num: false },
+  { key: 'credit_limit', label: 'reports.accdetails.creditLimit', num: true },
+  { key: 'opening_balance', label: 'reports.accdetails.openingBalance', num: true },
+  { key: 'balance', label: 'reports.accdetails.currentBalance', num: true },
+];
+
+/**
+ * Sorts the details table's rows. **Missing always sorts last** (both
+ * directions) — a null limit/opening balance must not outrank a zero
+ * one ("distinguish missing fields from zero", issue #21). Strings
+ * compare case-insensitively; the sort is stable through the
+ * account id as the final tie-breaker. Pure, so it is unit-tested
+ * directly.
+ */
+export function sortAccounts(
+  accounts: readonly OwnedAccount[],
+  sort: AccountDetailSort,
+): OwnedAccount[] {
+  const value = (account: OwnedAccount): string | number | null => {
+    switch (sort.column) {
+      case 'name':
+        return account.name;
+      case 'institution':
+        return account.institution;
+      case 'customer_ref':
+        return account.customer_ref;
+      case 'credit_limit':
+        return account.credit_limit;
+      case 'opening_balance':
+        return account.opening_balance;
+      case 'balance':
+        return account.balance;
+    }
+  };
+  return [...accounts].sort((left, right) => {
+    const leftValue = value(left);
+    const rightValue = value(right);
+    if (leftValue === null && rightValue === null) return left.id - right.id;
+    if (leftValue === null) return 1;
+    if (rightValue === null) return -1;
+    let comparison: number;
+    if (typeof leftValue === 'string' && typeof rightValue === 'string') {
+      comparison = leftValue.toLowerCase().localeCompare(rightValue.toLowerCase());
+      if (comparison !== 0) return sort.dir === 'asc' ? comparison : -comparison;
+    } else {
+      comparison = (leftValue as number) - (rightValue as number);
+      if (comparison !== 0) return sort.dir === 'asc' ? comparison : -comparison;
+    }
+    return left.id - right.id;
+  });
+}
+
 /** One rendered active-filter chip (the acceptance's "show reporting
  * currency and active filters"). */
 interface FilterChip {
@@ -130,6 +226,14 @@ const todayIso = (): string => new Date().toISOString().slice(0, 10);
  * controls, persisted through the ADR-017 port; relative presets roll
  * forward on reopen). The server still folds the ledger (issue #19):
  * no full-ledger download, dated rates, incomplete-total flags.
+ *
+ * Issue #21 adds the three account reports under Disponibilità:
+ * **Saldo conti** (`acctbalances`, the net-worth snapshot partitioned
+ * by group with subtotals and totals), **Andamento storico del conto**
+ * (`acchistory`, one line-chart series + a dated table per selected
+ * account, rows deep-linking to the register) and **Dettagli conto**
+ * (`accdetails`, a client-side sortable table over the loaded
+ * accounts — no endpoint of its own).
  */
 @Component({
   selector: 'app-reports',
@@ -143,6 +247,7 @@ const todayIso = (): string => new Date().toISOString().slice(0, 10);
     MatButton,
     MatCard,
     MatCardContent,
+    MatCheckbox,
     MatFormField,
     MatIconButton,
     MatInput,
@@ -151,6 +256,7 @@ const todayIso = (): string => new Date().toISOString().slice(0, 10);
     MatProgressSpinner,
     MatSelect,
     MatTooltip,
+    RouterLink,
   ],
   templateUrl: './reports.component.html',
   styleUrl: './reports.component.scss',
@@ -250,6 +356,24 @@ export class ReportsComponent {
   protected readonly nwError = signal<string | null>(null);
   protected readonly nwhLoading = signal(false);
   protected readonly nwhError = signal<string | null>(null);
+  protected readonly acctBalances = signal<ReportAccountBalances | null>(null);
+  protected readonly acctHistory = signal<ReportAccountHistory | null>(null);
+  protected readonly abLoading = signal(false);
+  protected readonly abError = signal<string | null>(null);
+  protected readonly ahLoading = signal(false);
+  protected readonly ahError = signal<string | null>(null);
+
+  // -- Issue #21's ephemeral controls (the #31 family: a reload resets
+  // them — only the selection itself persists through `lastEntry`).
+
+  /** The account-history checkbox selection (empty = every account —
+   * the backend's own rule). */
+  protected readonly historyAccounts = signal<number[]>([]);
+  /** The details table's closed/zero-balance filters. */
+  protected readonly closedOnly = signal(false);
+  protected readonly zeroOnly = signal(false);
+  /** The details table's sort state (default: account name, asc). */
+  protected readonly detailSort = signal<AccountDetailSort>({ column: 'name', dir: 'asc' });
 
   protected readonly portfolio = computed(() => portfolioValue(this.accounts()));
 
@@ -263,6 +387,7 @@ export class ReportsComponent {
   /** Exposed for the template's `@for` (typed labels, no concatenation). */
   protected readonly groupByOptions = GROUP_BY_OPTIONS;
   protected readonly presetOptions = PRESET_OPTIONS;
+  protected readonly detailColumns = DETAIL_COLUMNS;
 
   /**
    * The month-axis chart series (issue #18's chart/table switching:
@@ -327,6 +452,37 @@ export class ReportsComponent {
         value: report.net_worth,
       },
     ];
+  });
+
+  /**
+   * The account-history chart series (issue #21): one line per selected
+   * account over the shared month-end grid. The hue cycles the four
+   * validated slots (the deliberate deviation documented on
+   * `CHART_COLOR_CYCLE` — identity lives in the legend/end-labels and
+   * the table view). The chart carries ONE currency input, so the
+   * converted figures ride `baseIso()` (null = plain decimals, the
+   * annual/portfolio precedent).
+   */
+  protected readonly historyChartSeries = computed<ChartSeries[]>(() => {
+    const history = this.acctHistory();
+    if (!history) return [];
+    return history.series.map((series, index) => ({
+      label: series.account_name,
+      color: CHART_COLOR_CYCLE[index % CHART_COLOR_CYCLE.length]!,
+      points: series.points.map((point) => ({ date: point.as_of, value: point.balance })),
+    }));
+  });
+
+  /**
+   * The details table's rows (issue #21): the loaded accounts through
+   * the two ephemeral filters, then the sort. Missing fields stay
+   * missing — `xm-amount` renders `null` as an em dash, never zero.
+   */
+  protected readonly detailRows = computed<OwnedAccount[]>(() => {
+    let list = this.accounts();
+    if (this.closedOnly()) list = list.filter((account) => account.closed);
+    if (this.zeroOnly()) list = list.filter((account) => account.balance === 0);
+    return sortAccounts(list, this.detailSort());
   });
 
   /** The active-filter chips (period, the three entity filters, the
@@ -493,6 +649,9 @@ export class ReportsComponent {
     else if (view === 'position') this.applyBalances();
     else if (view === 'networth') this.applyNetWorth();
     else if (view === 'nwhistory') this.applyHistory();
+    else if (view === 'acctbalances') this.applyAccountBalances();
+    else if (view === 'acchistory') this.applyAccountHistory();
+    // `accdetails` reads the loaded accounts list — nothing to re-run.
   }
 
   /** Applies a resolved view state (a selection, a favorite reopen or
@@ -790,6 +949,131 @@ export class ReportsComponent {
   protected setBaseCurrency(id: number | null): void {
     this.baseCurrency.set(id);
     this.refreshActive();
+  }
+
+  // -- The account reports (issue #21) ------------------------------------------
+
+  /** The account-balances report's group label (the typed-const
+   * pattern — a template concatenation would be the TS2345 trap). */
+  protected balanceGroupLabel(group: AccountBalanceGroup): string {
+    const option = BALANCE_GROUP_LABELS.find((candidate) => candidate.key === group);
+    return option ? this.settings.t(option.label) : group;
+  }
+
+  /** Re-runs the account-balances report with the current controls
+   * (the same as-of guard as the position report: a cleared date has
+   * no meaning for a snapshot — the endpoint 400s on an empty one). */
+  protected applyAccountBalances(): void {
+    const asOf = this.asOf().trim();
+    if (!asOf) {
+      this.acctBalances.set(null);
+      this.abError.set(null);
+      return;
+    }
+    const params: ReportAccountBalancesParams = { asOf };
+    const base = this.baseCurrency();
+    if (base !== null) params.baseCurrency = base;
+    this.runAccountBalances(params);
+  }
+
+  private runAccountBalances(params: ReportAccountBalancesParams): void {
+    this.abLoading.set(true);
+    this.abError.set(null);
+    this.api
+      .ownedReportAccountBalances(params)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (report) => {
+          this.acctBalances.set(report);
+          this.abLoading.set(false);
+        },
+        error: (err: unknown) => {
+          this.abError.set(
+            apiErrorMessage(err) ?? (err instanceof Error ? err.message : String(err)),
+          );
+          this.abLoading.set(false);
+        },
+      });
+  }
+
+  /** Toggles one account in the history selection and re-runs the
+   * report (empty selection = every account, the backend's rule). */
+  protected toggleHistoryAccount(id: number, checked: boolean): void {
+    this.historyAccounts.update((list) =>
+      checked ? [...list, id] : list.filter((candidate) => candidate !== id),
+    );
+    this.applyAccountHistory();
+  }
+
+  /** Re-runs the account-history report. It shares the page's period
+   * inputs: an empty `to` falls back to today (the endpoint requires
+   * it), an empty `from` omits the param (the backend resolves the
+   * ledger's coverage start). The selection is filtered against the
+   * loaded accounts (a stale id would 400 — the ledger-switch clause). */
+  protected applyAccountHistory(): void {
+    const to = this.activityTo().trim() || todayIso();
+    const params: ReportAccountHistoryParams = { to };
+    const from = this.activityFrom().trim();
+    if (from) params.from = from;
+    const known = new Set(this.accounts().map((account) => account.id));
+    const selected = this.historyAccounts().filter((id) => known.has(id));
+    if (selected.length > 0) params.accounts = selected;
+    const base = this.baseCurrency();
+    if (base !== null) params.baseCurrency = base;
+    this.runAccountHistory(params);
+  }
+
+  private runAccountHistory(params: ReportAccountHistoryParams): void {
+    this.ahLoading.set(true);
+    this.ahError.set(null);
+    this.api
+      .ownedReportAccountHistory(params)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (history) => {
+          this.acctHistory.set(history);
+          this.ahLoading.set(false);
+        },
+        error: (err: unknown) => {
+          this.ahError.set(
+            apiErrorMessage(err) ?? (err instanceof Error ? err.message : String(err)),
+          );
+          this.ahLoading.set(false);
+        },
+      });
+  }
+
+  /** The register deep link of a history point (the acceptance's
+   * "selecting a period opens the corresponding register"): the
+   * account filter plus the month's own window (from the 1st to the
+   * point's snapshot date). */
+  protected registerQuery(
+    series: AccountHistorySeries,
+    point: AccountHistoryPoint,
+  ): Record<string, string> {
+    return {
+      account: series.account_id.toString(),
+      from: `${point.period}-01`,
+      to: point.as_of,
+    };
+  }
+
+  /** The details table's header sort toggle: a different column starts
+   * ascending, the active one flips direction. */
+  protected toggleSort(column: AccountDetailColumn): void {
+    this.detailSort.update((current) =>
+      current.column === column
+        ? { column, dir: current.dir === 'asc' ? 'desc' : 'asc' }
+        : { column, dir: 'asc' },
+    );
+  }
+
+  /** The active column's direction word (the sort button's aria-label
+   * suffix — the typed keys, never a concatenation in the template). */
+  protected sortDirectionLabel(): string {
+    return this.detailSort().dir === 'asc'
+      ? this.settings.t('reports.accdetails.sortAsc')
+      : this.settings.t('reports.accdetails.sortDesc');
   }
 
   // -- The favorites (issue #18) ------------------------------------------------

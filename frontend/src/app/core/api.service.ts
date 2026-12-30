@@ -79,6 +79,10 @@ import {
   ImportConfirmOutput,
   ImportJobView,
   ImportLineage,
+  ReportAccountBalances,
+  ReportAccountBalancesParams,
+  ReportAccountHistory,
+  ReportAccountHistoryParams,
   ReportActivity,
   ReportActivityParams,
   ReportBalances,
@@ -504,6 +508,38 @@ export class ApiService {
     if (params.baseCurrency !== undefined)
       httpParams = httpParams.set('base_currency', params.baseCurrency);
     return this.http.get<ReportNetWorthHistory>(`${API_BASE}/owned/reports/net-worth/history`, {
+      params: httpParams,
+    });
+  }
+
+  /** The account balances report (issue #21): the net-worth snapshot
+   * partitioned per account into the bank/cash, investment, credit and
+   * other groups, with per-group subtotals and the report totals. */
+  ownedReportAccountBalances(
+    params: ReportAccountBalancesParams,
+  ): Observable<ReportAccountBalances> {
+    let httpParams = new HttpParams().set('as_of', params.asOf);
+    if (params.baseCurrency !== undefined)
+      httpParams = httpParams.set('base_currency', params.baseCurrency);
+    return this.http.get<ReportAccountBalances>(`${API_BASE}/owned/reports/account-balances`, {
+      params: httpParams,
+    });
+  }
+
+  /** The account history report (issue #21): one month-end balance per
+   * month over `[from, to]` for the selected accounts (comma-separated
+   * `accounts` param — the request order is the series order; omitted =
+   * every account). Each point replays its own date. */
+  ownedReportAccountHistory(
+    params: ReportAccountHistoryParams,
+  ): Observable<ReportAccountHistory> {
+    let httpParams = new HttpParams().set('to', params.to);
+    if (params.accounts !== undefined && params.accounts.length > 0)
+      httpParams = httpParams.set('accounts', params.accounts.join(','));
+    if (params.from !== undefined) httpParams = httpParams.set('from', params.from);
+    if (params.baseCurrency !== undefined)
+      httpParams = httpParams.set('base_currency', params.baseCurrency);
+    return this.http.get<ReportAccountHistory>(`${API_BASE}/owned/reports/account-history`, {
       params: httpParams,
     });
   }

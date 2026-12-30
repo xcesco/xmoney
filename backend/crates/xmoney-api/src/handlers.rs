@@ -30,8 +30,10 @@ use xmoney_core::owned::{
 use xmoney_core::EtlReport;
 use xmoney_core::portfolio::{HoldingLot, HoldingsReport, PortfolioHistory};
 use xmoney_core::reports::{
-    ReportActivity, ReportActivityQuery, ReportBalances, ReportBalancesQuery, ReportNetWorth,
-    ReportNetWorthHistory, ReportNetWorthHistoryQuery, ReportNetWorthQuery,
+    ReportAccountBalances, ReportAccountBalancesQuery, ReportAccountHistory,
+    ReportAccountHistoryQuery, ReportActivity, ReportActivityQuery, ReportBalances,
+    ReportBalancesQuery, ReportNetWorth, ReportNetWorthHistory, ReportNetWorthHistoryQuery,
+    ReportNetWorthQuery,
 };
 use xmoney_core::models::{
     DatabaseInfo, HealthCheck, HealthResponse, RecordPage, Relationship, SchemaDump, TableSchema,
@@ -1615,6 +1617,151 @@ pub async fn owned_report_net_worth_history(
         blocking(move || {
             ReportNetWorthHistoryQuery::new(params.from, params.to, params.base_currency)
                 .and_then(|query| owned.report_net_worth_history(&query))
+        })
+        .await
+        .map_err(api_error)?,
+    ))
+}
+
+/// Query parameters of `GET /owned/reports/account-balances`.
+#[derive(Deserialize, IntoParams)]
+pub struct ReportAccountBalancesParams {
+    /// The as-of date, ISO `YYYY-MM-DD` (**required**).
+    pub as_of: Option<String>,
+    /// The base currency (owned `currencies.id`): every converted
+    /// figure uses the newest rate effective on the as-of date.
+    /// Omitted = the unconverted totals (the annual view).
+    pub base_currency: Option<i64>,
+}
+
+/// `GET /api/v1/owned/reports/account-balances` — the account
+/// balances report (issue #21): the net-worth snapshot's rows
+/// partitioned into the bank/cash → investment → credit → other
+/// groups, each with its subtotal, plus the snapshot's totals. An
+/// investment account's cash and securities legs stay separate inside
+/// its row (never duplicated across groups).
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/reports/account-balances",
+    tag = "owned",
+    params(ReportAccountBalancesParams),
+    responses(
+        (status = 200, description = "The grouped account balances at the as-of date", body = ReportAccountBalances),
+        (status = 400, description = "Invalid input (missing/malformed as_of)", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_report_account_balances(
+    State(state): State<AppState>,
+    Query(params): Query<ReportAccountBalancesParams>,
+) -> Result<Json<ReportAccountBalances>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(
+        blocking(move || {
+            ReportAccountBalancesQuery::new(params.as_of, params.base_currency)
+                .and_then(|query| owned.report_account_balances(&query))
+        })
+        .await
+        .map_err(api_error)?,
+    ))
+}
+
+/// Deserialises the comma-separated `accounts` query parameter.
+///
+/// Axum's `Query` (serde_urlencoded) presents every query value as a
+/// bare string, and serde's derived struct code rejects a **repeated**
+/// key (`accounts=1&accounts=2`) at the field level before any custom
+/// deserializer runs — so the wire format is a single comma-separated
+/// parameter (`accounts=1,2`). The order is the series order; the
+/// dedup (first occurrence wins) happens in `ReportAccountHistoryQuery::new`.
+fn deserialize_accounts<'de, D>(deserializer: D) -> Result<Vec<i64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::{Error, Visitor};
+
+    struct AccountsVisitor;
+    impl<'de> Visitor<'de> for AccountsVisitor {
+        type Value = Vec<i64>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a comma-separated list of account ids")
+        }
+        fn visit_i64<E: Error>(self, v: i64) -> Result<Vec<i64>, E> {
+            Ok(vec![v])
+        }
+        fn visit_str<E: Error>(self, v: &str) -> Result<Vec<i64>, E> {
+            if v.trim().is_empty() {
+                return Ok(Vec::new());
+            }
+            v.split(',')
+                .map(|part| {
+                    part.trim()
+                        .parse::<i64>()
+                        .map_err(|_| E::custom(format!("invalid account id '{part}'")))
+                })
+                .collect()
+        }
+        fn visit_none<E: Error>(self) -> Result<Vec<i64>, E> {
+            Ok(Vec::new())
+        }
+        fn visit_unit<E: Error>(self) -> Result<Vec<i64>, E> {
+            Ok(Vec::new())
+        }
+    }
+
+    deserializer.deserialize_any(AccountsVisitor)
+}
+
+/// Query parameters of `GET /owned/reports/account-history`.
+#[derive(Deserialize, IntoParams)]
+pub struct ReportAccountHistoryParams {
+    /// The selected accounts (owned `accounts.id`), **comma-separated**
+    /// (`accounts=1,2` — the request order is the series order);
+    /// omitted = every account. An unknown id is a 400.
+    #[serde(default, deserialize_with = "deserialize_accounts")]
+    pub accounts: Vec<i64>,
+    /// Inclusive start date, ISO `YYYY-MM-DD` (omitted: the earliest
+    /// month the ledger covers — resolved by the persistence layer).
+    pub from: Option<String>,
+    /// Inclusive end date, ISO `YYYY-MM-DD` (**required**): the
+    /// month-end grid is capped at it (the partial month is struck
+    /// at `to`).
+    pub to: Option<String>,
+    /// The base currency (owned `currencies.id`), as the snapshot.
+    pub base_currency: Option<i64>,
+}
+
+/// `GET /api/v1/owned/reports/account-history` — the account history
+/// (issue #21): one month-end snapshot per month over `[from, to]`,
+/// one series per selected account (the request order preserved;
+/// every account when the selection is empty). Each point is the
+/// account's cash+securities value at that date — a bank account's
+/// series IS its ledger balance.
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/reports/account-history",
+    tag = "owned",
+    params(ReportAccountHistoryParams),
+    responses(
+        (status = 200, description = "The per-account month-end series", body = ReportAccountHistory),
+        (status = 400, description = "Invalid input (missing/malformed to, reversed range, unknown account)", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_report_account_history(
+    State(state): State<AppState>,
+    Query(params): Query<ReportAccountHistoryParams>,
+) -> Result<Json<ReportAccountHistory>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(
+        blocking(move || {
+            ReportAccountHistoryQuery::new(
+                params.accounts,
+                params.from,
+                params.to,
+                params.base_currency,
+            )
+            .and_then(|query| owned.report_account_history(&query))
         })
         .await
         .map_err(api_error)?,

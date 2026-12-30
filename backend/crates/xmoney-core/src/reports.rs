@@ -1,5 +1,5 @@
-//! The reporting calculations contract (EPIC #27 / issues #19–#20 —
-//! ADR-037, ADR-039).
+//! The reporting calculations contract (EPIC #27 / issues #19–#21 —
+//! ADR-037, ADR-039, ADR-040).
 //!
 //! Two axes stay separate, as the issue requires:
 //!
@@ -22,6 +22,17 @@
 //! T02 holdings valuation at the same date (converted into the
 //! account's currency). No backfill: every past date replays its own
 //! transactions and quotes.
+//!
+//! Issue #21 adds the **account** reports (ADR-040) on the same
+//! cores: the grouped balances
+//! ([`ReportAccountBalancesQuery`] → [`ReportAccountBalances`])
+//! partition the snapshot's rows into the bank/cash → investment →
+//! credit → other groups with subtotals, and the per-account
+//! history ([`ReportAccountHistoryQuery`] → [`ReportAccountHistory`])
+//! folds one month-end snapshot per month over the selection — no
+//! third engine, and the account detail fields (`customer_ref`,
+//! `credit_limit`, `opening_balance`) ride the owned accounts read
+//! model, not a report.
 //!
 //! The securities side of the position axis reuses the portfolio
 //! history/valuation core (`crate::owned::PortfolioHistoryQuery` and
@@ -537,4 +548,224 @@ pub struct ReportNetWorthHistory {
     pub complete: bool,
     /// One point per month, oldest first.
     pub points: Vec<ReportNetWorthHistoryPoint>,
+}
+
+// -- The account reports (EPIC #27 / issue #21 — ADR-040) ---------------------
+
+/// The balance groups of the account-balances report (issue #21):
+/// bank and cash share one group (the «disponibilità» axis of the
+/// menu), investments, credit (liabilities) and the honest `other`
+/// fallback last — the account-less positions bucket joins `other`
+/// (its kind is `None`).
+// Ord/Hash: the fold groups through a BTreeMap keyed by the group
+// (BALANCE_GROUP_ORDER fixes the published order, not the derive's).
+#[derive(
+    Serialize, Deserialize, ToSchema, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountBalanceGroup {
+    /// [`AccountKind::Bank`] and [`AccountKind::Cash`] together.
+    BankCash,
+    /// [`AccountKind::Investment`].
+    Investment,
+    /// [`AccountKind::Credit`] — the liabilities group.
+    Credit,
+    /// [`AccountKind::Other`] plus the account-less bucket.
+    Other,
+}
+
+impl AccountBalanceGroup {
+    /// Maps an account kind (or the bucket's `None`) to its group —
+    /// the single classification rule, pinned by the fold's tests.
+    pub fn of(kind: Option<AccountKind>) -> Self {
+        match kind {
+            Some(AccountKind::Bank) | Some(AccountKind::Cash) => Self::BankCash,
+            Some(AccountKind::Investment) => Self::Investment,
+            Some(AccountKind::Credit) => Self::Credit,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// Normalised, validated parameters of the account-balances report
+/// (issue #21): the same shape as the net-worth snapshot — the as-of
+/// date is required, the base currency optional.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportAccountBalancesQuery {
+    /// The as-of date (ISO `YYYY-MM-DD`), **required**.
+    pub as_of: String,
+    /// The base currency (owned `currencies.id`), as the snapshot.
+    pub base_currency: Option<i64>,
+}
+
+impl ReportAccountBalancesQuery {
+    /// Builds a query from raw client parameters, validating the date
+    /// (the [`ReportNetWorthQuery::new`] precedent).
+    pub fn new(as_of: Option<String>, base_currency: Option<i64>) -> Result<Self> {
+        let as_of = normalise_date(as_of, "as_of")?
+            .ok_or_else(|| Error::InvalidParameter("'as_of' is required".into()))?;
+        Ok(Self { as_of, base_currency })
+    }
+}
+
+/// One group of the account-balances report (issue #21): its rows
+/// (the [`ReportNetWorthRow`]s verbatim — the same cash+securities
+/// figures the net-worth snapshot publishes, so the two reports
+/// reconcile per row) plus the group subtotal. Empty groups are
+/// dropped by the fold (the menu's "no empty sections" rule).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct ReportAccountBalanceGroupRow {
+    /// The group key (the UI labels it).
+    pub group: AccountBalanceGroup,
+    /// The group's rows, in the snapshot's order (account name, the
+    /// account-less bucket last).
+    pub rows: Vec<ReportNetWorthRow>,
+    /// Σ the rows' assets (the rows' own-currency figures — a
+    /// mixed-currency group is the best-effort unconverted sum, the
+    /// annual report's convention).
+    pub assets: f64,
+    /// Σ the rows' liabilities (same convention).
+    pub liabilities: f64,
+    /// Σ the rows' `value` (same convention).
+    pub value: f64,
+    /// Σ the rows' converted values; `None` without a base currency.
+    /// A row that cannot convert stays out (the row is flagged and
+    /// the report goes incomplete — never mixed silently).
+    pub value_base: Option<f64>,
+}
+
+/// The account-balances report (issue #21): the net-worth snapshot
+/// rows partitioned into the ordered groups with their subtotals and
+/// the report totals passed through from the snapshot.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct ReportAccountBalances {
+    /// The as-of date (echoed).
+    pub as_of: String,
+    /// The base currency the figures are converted to (echoed).
+    pub base_currency_id: Option<i64>,
+    /// `false` when a row needed a conversion and no rate resolved
+    /// on `as_of` (the snapshot's flag, verbatim).
+    pub complete: bool,
+    /// The non-empty groups, in the fixed order bank/cash →
+    /// investment → credit → other.
+    pub groups: Vec<ReportAccountBalanceGroupRow>,
+    /// Σ assets (base currency when selected, otherwise unconverted)
+    /// — the snapshot's total, verbatim.
+    pub assets: f64,
+    /// Σ liabilities (same convention).
+    pub liabilities: f64,
+    /// `assets − liabilities` (same convention) — the headline
+    /// figure, the snapshot's net worth.
+    pub net_worth: f64,
+}
+
+/// Normalised, validated parameters of the account-history report
+/// (issue #21): the same month-end grid as the net-worth history —
+/// `to` is required, `from` optional (`None` = the earliest covered
+/// date) — plus the account selection (empty = every account, the
+/// request order preserved and de-duplicated).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportAccountHistoryQuery {
+    /// The selected accounts (owned `accounts.id`); empty = all.
+    pub accounts: Vec<i64>,
+    /// Inclusive start date (ISO); `None` = the earliest covered date.
+    pub from: Option<String>,
+    /// Inclusive end date (ISO); the month-end grid is capped at it.
+    pub to: String,
+    /// The base currency (owned `currencies.id`), as the snapshot.
+    pub base_currency: Option<i64>,
+}
+
+impl ReportAccountHistoryQuery {
+    /// Builds a query from raw client parameters, validating dates
+    /// and the range direction (the [`ReportNetWorthHistoryQuery::new`]
+    /// precedent). Duplicate account ids collapse keeping the first.
+    pub fn new(
+        accounts: Vec<i64>,
+        from: Option<String>,
+        to: Option<String>,
+        base_currency: Option<i64>,
+    ) -> Result<Self> {
+        let from = normalise_date(from, "from")?;
+        let to = normalise_date(to, "to")?
+            .ok_or_else(|| Error::InvalidParameter("'to' is required".into()))?;
+        if let Some(from) = &from {
+            if from > &to {
+                return Err(Error::InvalidParameter(format!(
+                    "'from' ({from}) must be <= 'to' ({to})"
+                )));
+            }
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let accounts = accounts
+            .into_iter()
+            .filter(|id| seen.insert(*id))
+            .collect();
+        Ok(Self { accounts, from, to, base_currency })
+    }
+}
+
+/// One month-end point of one account's history (issue #21): the
+/// account's net-worth **value** at that date — the cash leg replayed
+/// plus the T02 holdings valuation, the snapshot's per-account figure
+/// (a bank account has no securities leg, so its value IS the ledger
+/// balance; an investment account's series includes its positions).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct AccountHistoryPoint {
+    /// The month the point belongs to (`YYYY-MM`).
+    pub period: String,
+    /// The date the balance was struck at: the month-end, or `to`
+    /// when the month-end lies past it (the partial month).
+    pub as_of: String,
+    /// The account's value in its own currency (signed: negative =
+    /// debt — Money's sign convention).
+    pub balance: f64,
+    /// The converted value; `None` without a base currency or when
+    /// no rate resolves (the point is then incomplete).
+    pub balance_base: Option<f64>,
+}
+
+/// One account's series (issue #21): the account's identity plus one
+/// point per month over `[from, to]` — every series shares the same
+/// grid (the months come from one walk, never per account).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct AccountHistorySeries {
+    /// Owned `accounts.id`.
+    pub account_id: i64,
+    /// The account name (from the snapshot's row — never invented).
+    pub account_name: String,
+    /// The account kind.
+    pub account_kind: AccountKind,
+    /// Owned `currencies.id` of the account's currency, when set.
+    pub currency_id: Option<i64>,
+    /// ISO code, when known.
+    pub currency_iso: Option<String>,
+    /// Whether the account is closed (the series keeps accruing
+    /// until its close date — the #19/#20 rule).
+    pub closed: bool,
+    /// One point per month, oldest first.
+    pub points: Vec<AccountHistoryPoint>,
+}
+
+/// The account history (issue #21): one series per selected account
+/// over the shared month-end grid — the chart's payload. The series
+/// keep the request order (the user's comparison order); an account
+/// with no rows at `as_of`… cannot happen (every account appears in
+/// the cash leg), an unknown selection is a 400 at the query layer.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct ReportAccountHistory {
+    /// Inclusive start of the series (ISO) — the requested `from`,
+    /// or the earliest month the ledger covers when the request
+    /// omitted it (echoed, resolved — the net-worth history's rule).
+    pub from: String,
+    /// Inclusive end of the requested range (ISO), echoed.
+    pub to: String,
+    /// The base currency the figures are converted to (echoed).
+    pub base_currency_id: Option<i64>,
+    /// `false` when **any** point of **any** series is incomplete
+    /// (the partial-coverage label).
+    pub complete: bool,
+    /// One series per selected account (request order; every account
+    /// when the selection was empty), each with the same grid.
+    pub series: Vec<AccountHistorySeries>,
 }

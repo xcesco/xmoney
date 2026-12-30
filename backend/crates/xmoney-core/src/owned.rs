@@ -18,8 +18,10 @@ use crate::domain::Amount;
 use crate::market_data::HistoryPoint;
 use crate::portfolio::{HoldingLot, HoldingsReport, PortfolioHistory};
 use crate::reports::{
-    ReportActivity, ReportActivityQuery, ReportBalances, ReportBalancesQuery, ReportNetWorth,
-    ReportNetWorthHistory, ReportNetWorthHistoryQuery, ReportNetWorthQuery,
+    ReportAccountBalances, ReportAccountBalancesQuery, ReportAccountHistory,
+    ReportAccountHistoryQuery, ReportActivity, ReportActivityQuery, ReportBalances,
+    ReportBalancesQuery, ReportNetWorth, ReportNetWorthHistory, ReportNetWorthHistoryQuery,
+    ReportNetWorthQuery,
 };
 use crate::repository::{normalise_date, PageQuery};
 use crate::{Error, Result};
@@ -192,6 +194,18 @@ pub struct OwnedAccount {
     pub account_kind: AccountKind,
     /// Financial institution name, when set.
     pub institution: Option<String>,
+    /// Customer reference (`ACCT.mNum`, issue #21); `None` = the
+    /// source never carried one (the real DB: 4/67 rows) — distinct
+    /// from an empty string, never invented.
+    pub customer_ref: Option<String>,
+    /// Account limit (`ACCT.amtLimit`, issue #21); `None` = missing
+    /// (the real DB: every row) — the UI renders «—», never zero.
+    pub credit_limit: Option<Amount>,
+    /// Opening balance (`ACCT.amtOpen`, issue #21); `None` = missing.
+    /// Money caches it separately from the ledger replay
+    /// (`v_SALDI_CONTO`): the balance stays the pure transaction sum
+    /// and the opening entry is reported, never added.
+    pub opening_balance: Option<Amount>,
     /// The account's icon id (bank-registry or entity-catalogue);
     /// `None` = fall back to the kind's pictogram.
     pub icon_id: Option<String>,
@@ -2184,6 +2198,23 @@ pub trait OwnedAccess: Send + Sync {
         &self,
         query: &ReportNetWorthHistoryQuery,
     ) -> Result<ReportNetWorthHistory>;
+
+    /// The account-balances report (issue #21): the net-worth
+    /// snapshot's rows partitioned into the bank/cash → investment →
+    /// credit → other groups, each with its subtotal, plus the
+    /// snapshot's totals (an investment account's cash and securities
+    /// legs stay separate inside the row — no duplication).
+    fn report_account_balances(
+        &self,
+        query: &ReportAccountBalancesQuery,
+    ) -> Result<ReportAccountBalances>;
+
+    /// The account history (issue #21): one month-end snapshot per
+    /// month over `[from, to]` (the net-worth history's grid), one
+    /// series per selected account — each point is the account's
+    /// cash+securities value at that date.
+    fn report_account_history(&self, query: &ReportAccountHistoryQuery)
+        -> Result<ReportAccountHistory>;
 
     /// Sets the clearing status of a transaction (Task 007).
     fn set_transaction_status(&self, id: i64, status: TransactionStatus) -> Result<OwnedTransaction>;

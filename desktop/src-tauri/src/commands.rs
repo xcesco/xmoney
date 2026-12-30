@@ -1,6 +1,6 @@
 //! The typed IPC command surface (issue #2, item 3).
 //!
-//! One `#[tauri::command]` per frontend API method — the same 103
+//! One `#[tauri::command]` per frontend API method — the same 105
 //! operations the REST handlers serve, calling the **same** core
 //! services and the **same** transport-neutral [`ApiError`] codes, so
 //! the frontend's error branches (`isSourceMissing`, the 409/404/422
@@ -58,8 +58,10 @@ use xmoney_core::owned::{
 };
 use xmoney_core::portfolio::{HoldingLot, HoldingsReport, PortfolioHistory};
 use xmoney_core::reports::{
-    ReportActivity, ReportActivityQuery, ReportBalances, ReportBalancesQuery, ReportNetWorth,
-    ReportNetWorthHistory, ReportNetWorthHistoryQuery, ReportNetWorthQuery,
+    ReportAccountBalances, ReportAccountBalancesQuery, ReportAccountHistory,
+    ReportAccountHistoryQuery, ReportActivity, ReportActivityQuery, ReportBalances,
+    ReportBalancesQuery, ReportNetWorth, ReportNetWorthHistory, ReportNetWorthHistoryQuery,
+    ReportNetWorthQuery,
 };
 
 /// A command's result: the same payload-or-`ApiError` pair the HTTP
@@ -643,6 +645,38 @@ pub async fn owned_report_net_worth_history(
     run(move || {
         ReportNetWorthHistoryQuery::new(from, to, base_currency)
             .and_then(|query| owned.report_net_worth_history(&query))
+    })
+    .await
+}
+
+// -- Account reports (issue #21) ----------------------------------------------
+
+#[tauri::command]
+pub async fn owned_report_account_balances(
+    state: State<'_, AppState>,
+    as_of: Option<String>,
+    base_currency: Option<i64>,
+) -> CmdResult<ReportAccountBalances> {
+    let owned = state.owned.clone();
+    run(move || {
+        ReportAccountBalancesQuery::new(as_of, base_currency)
+            .and_then(|query| owned.report_account_balances(&query))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn owned_report_account_history(
+    state: State<'_, AppState>,
+    accounts: Option<Vec<i64>>,
+    from: Option<String>,
+    to: Option<String>,
+    base_currency: Option<i64>,
+) -> CmdResult<ReportAccountHistory> {
+    let owned = state.owned.clone();
+    run(move || {
+        ReportAccountHistoryQuery::new(accounts.unwrap_or_default(), from, to, base_currency)
+            .and_then(|query| owned.report_account_history(&query))
     })
     .await
 }

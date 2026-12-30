@@ -19,9 +19,19 @@ import { periodRange } from './period';
 export type ReportGroupId = 'spending' | 'availability' | 'monthly' | 'favorites';
 
 /** The view an entry opens: the annual table, the flow report, the
- * position/balances pair (issue #19's two report families) or the
- * net-worth snapshot + month-end history (issue #20). */
-export type ReportView = 'annual' | 'activity' | 'position' | 'networth' | 'nwhistory';
+ * position/balances pair (issue #19's two report families), the
+ * net-worth snapshot + month-end history (issue #20) or the three
+ * account reports (issue #21: grouped balances, per-account history,
+ * the account detail table). */
+export type ReportView =
+  | 'annual'
+  | 'activity'
+  | 'position'
+  | 'networth'
+  | 'nwhistory'
+  | 'acctbalances'
+  | 'acchistory'
+  | 'accdetails';
 
 /** A flow report's period: the manual inclusive range or a relative
  * preset. `custom` keeps whatever the date inputs hold. */
@@ -91,6 +101,30 @@ export const CATALOG: readonly CatalogEntry[] = [
     titleKey: 'reports.catalog.netWorthHistory.title',
     descriptionKey: 'reports.catalog.netWorthHistory.description',
     icon: 'trending_up',
+  },
+  {
+    id: 'account-balances',
+    group: 'availability',
+    view: 'acctbalances',
+    titleKey: 'reports.catalog.accountBalances.title',
+    descriptionKey: 'reports.catalog.accountBalances.description',
+    icon: 'account_balance_wallet',
+  },
+  {
+    id: 'account-history',
+    group: 'availability',
+    view: 'acchistory',
+    titleKey: 'reports.catalog.accountHistory.title',
+    descriptionKey: 'reports.catalog.accountHistory.description',
+    icon: 'show_chart',
+  },
+  {
+    id: 'account-details',
+    group: 'availability',
+    view: 'accdetails',
+    titleKey: 'reports.catalog.accountDetails.title',
+    descriptionKey: 'reports.catalog.accountDetails.description',
+    icon: 'table_chart',
   },
   {
     id: 'monthly',

@@ -48,6 +48,12 @@ $light: (
   // one-step-off-the-surface rule.
   'chart-1': #0d9488,
   'chart-2': #6d28d9,
+  // Slots 3–4 (issue #21 — the account-history view compares N
+  // accounts): the reference palette's orange/blue, the orange the
+  // DEEPER #e76624 (the #f47230 step fails 3:1 on white; #e76624
+  // passes — six checks ALL PASS on #ffffff, adjacent pairlist).
+  'chart-3': #e76624,
+  'chart-4': #257de0,
   'chart-grid': #e7e7e7,
   'chart-baseline': #c2c2c2,
 );
@@ -72,6 +78,11 @@ $dark: (
   // #8b5cf6 (ALL PASS on #182235 — #7c3aed failed the 3:1 contrast).
   'chart-1': #0d9488,
   'chart-2': #8b5cf6,
+  // Slots 3–4 (issue #21): the same hues stepped for the dark
+  // surface (the orange keeps its light value — it clears 3:1 on
+  // #182235 too; six checks ALL PASS, adjacent pairlist).
+  'chart-3': #e76624,
+  'chart-4': #338ced,
   'chart-grid': #303030,
   'chart-baseline': #474747,
 );

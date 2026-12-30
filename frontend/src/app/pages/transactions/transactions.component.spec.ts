@@ -38,6 +38,9 @@ function account(
     currency_iso: 'EUR',
     account_kind: 'bank',
     institution: null,
+    customer_ref: null,
+    credit_limit: null,
+    opening_balance: null,
     icon_id: null,
     icon_color: null,
     closed: false,
@@ -174,14 +177,19 @@ describe('TransactionsComponent', () => {
     transfer: { transaction_id: 1, account_name: 'Test corrente' },
   });
 
-  // The accounts page deep-links here with `?account=<id>`; the fake
-  // route exposes whatever the current test sets before creating the
+  // The accounts page deep-links here with `?account=<id>` and the
+  // account-history report with `?from=`/`?to=`; the fake route
+  // exposes whatever the current test sets before creating the
   // component (null = no query param, the default for every other test).
   let queryAccount: string | null = null;
+  let queryFrom: string | null = null;
+  let queryTo: string | null = null;
 
   beforeEach(() => {
     localStorage.clear();
     queryAccount = null;
+    queryFrom = null;
+    queryTo = null;
     TestBed.configureTestingModule({
       imports: [TransactionsComponent, HttpClientTestingModule],
       providers: [
@@ -190,7 +198,16 @@ describe('TransactionsComponent', () => {
           provide: ActivatedRoute,
           useValue: {
             snapshot: {
-              queryParamMap: { get: (key: string) => (key === 'account' ? queryAccount : null) },
+              queryParamMap: {
+                get: (key: string) =>
+                  key === 'account'
+                    ? queryAccount
+                    : key === 'from'
+                      ? queryFrom
+                      : key === 'to'
+                        ? queryTo
+                        : null,
+              },
             },
           },
         },
@@ -378,6 +395,25 @@ describe('TransactionsComponent', () => {
     expect(request.request.params.get('account')).toBeNull();
     request.flush(pageOf([ROW_A, ROW_B]));
     fixture.detectChanges();
+  });
+
+  it('seeds the date range from the ?from=/?to= params (account history deep link)', () => {
+    queryAccount = '2';
+    queryFrom = '2026-01-01';
+    queryTo = '2026-01-31';
+    const fixture = TestBed.createComponent(TransactionsComponent);
+    flushDropdowns();
+
+    // The first register query must already carry the seeded window.
+    const request = http.expectOne((candidate) => candidate.url === '/api/v1/owned/transactions');
+    expect(request.request.params.get('account')).toBe('2');
+    expect(request.request.params.get('from')).toBe('2026-01-01');
+    expect(request.request.params.get('to')).toBe('2026-01-31');
+    request.flush(pageOf([ROW_B], 1));
+    fixture.detectChanges();
+
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelectorAll('[data-testid="transaction-row"]').length).toBe(1);
   });
 
   it('applies the memo search on Enter', () => {

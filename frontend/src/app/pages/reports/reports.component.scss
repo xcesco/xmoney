@@ -399,3 +399,78 @@
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
+
+// --- The account reports (issue #21) --------------------------------------------------
+
+.acctbal-group-row th {
+  background: var(--xmoney-surface-2);
+  font-size: var(--xmoney-text-xs-size);
+  font-weight: var(--xmoney-weight-medium);
+  color: var(--xmoney-text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.acctbal-subtotal-row td {
+  font-weight: var(--xmoney-weight-semibold);
+}
+
+// The history view's account checkbox list (the real database carries
+// ~50 accounts: scrollable, never a wall of checkboxes).
+.account-picker {
+  flex: 1 1 16rem;
+  max-width: 24rem;
+  padding: var(--xmoney-space-2) var(--xmoney-space-3);
+  border: 1px solid var(--xmoney-border);
+  border-radius: var(--xmoney-radius-md);
+  background: var(--xmoney-surface);
+
+  &__label {
+    margin: 0 0 var(--xmoney-space-1);
+    font-size: var(--xmoney-text-xs-size);
+    font-weight: var(--xmoney-weight-medium);
+    color: var(--xmoney-text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  &__list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 12rem;
+    overflow-y: auto;
+  }
+
+  &__hint {
+    margin: var(--xmoney-space-1) 0 0;
+    font-size: var(--xmoney-text-xs-size);
+    color: var(--xmoney-text-muted);
+  }
+}
+
+.filter-check {
+  display: inline-flex;
+  align-items: center;
+}
+
+.sort-button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--xmoney-space-1);
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+
+  &__icon {
+    font-size: 14px;
+  }
+
+  &:focus-visible {
+    outline: var(--xmoney-focus-ring);
+    outline-offset: 1px;
+  }
+}

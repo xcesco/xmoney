@@ -160,6 +160,17 @@ pub fn build_router(state: AppState) -> Router {
             "/owned/reports/net-worth/history",
             get(handlers::owned_report_net_worth_history),
         )
+        // Reports (issue #21): the grouped account balances and the
+        // per-account month-end history (the net-worth cores, no
+        // second engine).
+        .route(
+            "/owned/reports/account-balances",
+            get(handlers::owned_report_account_balances),
+        )
+        .route(
+            "/owned/reports/account-history",
+            get(handlers::owned_report_account_history),
+        )
         // Recurrences & schedule (Task 010): rules, occurrences
         // (record/skip/move), pause/resume and the cash-flow projection.
         .route("/owned/recurrences", get(handlers::owned_recurrences))
