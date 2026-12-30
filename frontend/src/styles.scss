@@ -287,6 +287,15 @@ body {
   }
 }
 
+// The month-total button under each pie (issue #26): the figure's
+// full width, its own row — the dialog it opens covers the whole
+// month's expense set (reports.component.scss is frozen at the 8 kB
+// error line, so this lives here).
+.statement-pie-total {
+  width: 100%;
+  margin-top: var(--xmoney-space-2);
+}
+
 .statement-refunds {
   h5 {
     margin: 0 0 var(--xmoney-space-1);

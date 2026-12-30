@@ -2126,6 +2126,9 @@ test.describe('Reports (Task 009, issue #18)', () => {
     await expect(page.getByTestId('statement-breakdown')).toBeVisible();
     await expect(page.getByTestId('pie-fig-curr')).toBeVisible();
     await expect(page.getByTestId('pie-fig-prev')).toHaveCount(0);
+    // #26: the month-total button rides INSIDE the pie figure — the
+    // oldest month has no previous fold, so no previous total.
+    await expect(page.getByTestId('pie-total-prev')).toHaveCount(0);
     await expect(page.getByTestId('statement-observations')).toContainText(
       /Storia non disponibile|No history/i,
     );
@@ -2166,6 +2169,36 @@ test.describe('Reports (Task 009, issue #18)', () => {
     await page.getByTestId('statement-detail-close').click();
     await expect
       .poll(async () => (await dialogTitle.count()))
+      .toBe(0);
+    await expect(page.getByTestId('statement-breakdown')).toBeVisible();
+
+    // #26 — the month total opens the detail dialog over the WHOLE
+    // category set (kept slices + Altre members), titled with the
+    // month's own scope; the columns sort and the close restores.
+    await page.getByTestId('pie-total-curr').click();
+    const totalTitle = page.getByTestId('statement-detail-title');
+    await expect(totalTitle).toContainText(/Totale spese|Expense total/);
+    await expect(page.getByTestId('sd-window')).toContainText(
+      /\d{4}-\d{2}-\d{2}/,
+    );
+    await expect
+      .poll(() =>
+        page.locator('[data-testid="sd-table"], [data-testid="sd-empty"]').count(),
+      )
+      .toBe(1);
+
+    // The default sort is date-descending: the header flips to
+    // ascending and back (the pure detailSortToggle contract).
+    const dateHeader = page.getByTestId('sd-th-date');
+    await expect(dateHeader).toHaveAttribute('aria-sort', 'descending');
+    await page.getByTestId('sd-sort-date').click();
+    await expect(dateHeader).toHaveAttribute('aria-sort', 'ascending');
+    await page.getByTestId('sd-sort-date').click();
+    await expect(dateHeader).toHaveAttribute('aria-sort', 'descending');
+
+    await page.getByTestId('statement-detail-close').click();
+    await expect
+      .poll(async () => (await totalTitle.count()))
       .toBe(0);
     await expect(page.getByTestId('statement-breakdown')).toBeVisible();
 

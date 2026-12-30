@@ -1306,25 +1306,59 @@ export class ReportsComponent {
 
   /** The detail dialog: the exact month window, the validated
    * account scope and the clicked category set (#26 generalises it
-   * into the reusable «Elenco operazioni»). */
+   * into the reusable «Elenco operazioni»). The focus/scroll
+   * restoration clause: the overlay steals focus and the dialog's
+   * scroll lives inside it — the invoker's element and the page's
+   * scroll position are captured before opening and restored on
+   * close (the connected guard skips a re-rendered invoker). */
   private openDetail(
     period: string,
     title: string,
     categories: readonly StatementDetailCategory[],
   ): void {
-    const window = statementWindow(period, todayIso());
+    const monthWindow = statementWindow(period, todayIso());
     const scope: StatementDetailScope = {
       title,
       period,
-      from: window.from,
-      to: window.to,
+      from: monthWindow.from,
+      to: monthWindow.to,
       account: this.detailAccount(),
       categories,
     };
-    this.dialog.open(StatementDetailDialogComponent, {
+    const trigger = document.activeElement;
+    const scrollY = window.scrollY;
+    const ref = this.dialog.open(StatementDetailDialogComponent, {
       width: 'min(720px, 92vw)',
       data: scope,
     });
+    ref.afterClosed().subscribe(() => {
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus();
+      window.scrollTo(0, scrollY);
+    });
+  }
+
+  /** The month's expense total opens the dialog over the WHOLE
+   * category set of that month (the slices plus the «Altre»
+   * membership — the breakdown's slices sum to |expenses| exactly,
+   * so the detail's full-result subtotal reconciles with the clicked
+   * measure). The total buttons under each pie are the entry
+   * points. */
+  protected openMonthTotal(period: string): void {
+    const view = this.statementView();
+    const month =
+      view !== null && period === view.period
+        ? this.currBreakdown()
+        : this.prevBreakdown();
+    if (month === null) return;
+    const categories = [...month.slices, ...month.others].map((entry) => ({
+      id: entry.categoryId,
+      label: this.categoryLabel(entry.categoryId, entry.name ?? '—'),
+    }));
+    this.openDetail(
+      period,
+      `${this.monthLabel(period)} · ${this.settings.t('reports.breakdown.expenseTotal')}`,
+      categories,
+    );
   }
 
   /** The validated account filter (a filter whose row vanished from

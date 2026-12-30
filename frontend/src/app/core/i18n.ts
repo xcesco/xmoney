@@ -998,6 +998,7 @@ export const it = {
   'reports.breakdown.otherMembers': 'Componenti di Altre',
   'reports.breakdown.refunds': 'Rimborsi e saldi positivi',
   'reports.breakdown.reconciled': 'Riconciliazione: le voci sommano a {amount}.',
+  'reports.breakdown.expenseTotal': 'Totale spese',
   'reports.breakdown.categoryColumn': 'Categoria',
   'reports.breakdown.obsTitle': 'Osservazioni',
   'reports.breakdown.obs.noHistory':
@@ -1016,9 +1017,15 @@ export const it = {
   'reports.detail.title': 'Dettaglio: {scope}',
   'reports.detail.close': 'Chiudi',
   'reports.detail.empty': 'Nessun movimento per questa selezione.',
-  'reports.detail.subtotal': 'Subtotale delle righe mostrate: {amount}',
+  'reports.detail.subtotal': 'Subtotale del risultato: {amount}',
   'reports.detail.truncated': 'Limite di {limit} righe per categoria: alcune righe non sono mostrate.',
   'reports.detail.signNote': 'Gli importi seguono la convenzione del registro (spese negative).',
+  'reports.detail.col.ref': 'Rif.',
+  'reports.detail.currencyNote':
+    'Importi in valuta di conto, non convertiti: il subtotale somma le righe così come sono.',
+  'reports.detail.splitToggle': 'Mostra le {count} suddivisioni',
+  'reports.detail.splitPortions': 'Porzioni contributive:',
+  'reports.detail.openEntry': 'Apri la voce nel registro',
 
   'transactions.title': 'Movimenti',
   'transactions.subtitle':
@@ -2215,6 +2222,7 @@ export const en: Record<TranslationKey, string> = {
   'reports.breakdown.otherMembers': 'Other members',
   'reports.breakdown.refunds': 'Refunds and positive balances',
   'reports.breakdown.reconciled': 'Reconciliation: the items sum to {amount}.',
+  'reports.breakdown.expenseTotal': 'Expense total',
   'reports.breakdown.categoryColumn': 'Category',
   'reports.breakdown.obsTitle': 'Observations',
   'reports.breakdown.obs.noHistory':
@@ -2233,9 +2241,15 @@ export const en: Record<TranslationKey, string> = {
   'reports.detail.title': 'Detail: {scope}',
   'reports.detail.close': 'Close',
   'reports.detail.empty': 'No transactions for this selection.',
-  'reports.detail.subtotal': 'Subtotal of the shown rows: {amount}',
+  'reports.detail.subtotal': 'Subtotal of the full result: {amount}',
   'reports.detail.truncated': 'Limit of {limit} rows per category: some rows are not shown.',
   'reports.detail.signNote': 'Amounts follow the register convention (expenses negative).',
+  'reports.detail.col.ref': 'Ref.',
+  'reports.detail.currencyNote':
+    'Amounts stay in the account currency (unconverted): the subtotal sums the rows as they are.',
+  'reports.detail.splitToggle': 'Show the {count} splits',
+  'reports.detail.splitPortions': 'Contributing portions:',
+  'reports.detail.openEntry': 'Open the entry in the register',
 
   'transactions.title': 'Transactions',
   'transactions.subtitle':

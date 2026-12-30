@@ -2532,3 +2532,103 @@ in MiB and %) is measured in issue #12.
   `styles.scss`). Synthetic data only per the acceptance (the
   unit/component fixtures; the e2e keeps the real-source baseline
   with shape assertions, the #21 pattern).
+
+## ADR-043 — Elenco operazioni: the statement-detail dialog generalised into T09's reusable detail view (issue #26)
+
+- **Status**: accepted (2026-12-30, issue #26, wave 3 — EPIC
+  Reports #27)
+- **Context**: #26 («Elenco operazioni», T09) makes the #25 seed
+  dialog reusable: from a monthly expense total or a specific
+  category in either comparison chart a user must see how the
+  amount was calculated — reference number, date, account, payee,
+  category and signed amount; **sorting, paging and opening the
+  original register entry**; all filters preserved (the correct
+  comparison month, subcategories and «Altre» membership); splits
+  identified as contributing portions separate from the whole
+  entry; a **full-result subtotal independent of paging** with the
+  sign/currency explanation so it reconciles with the clicked
+  measure; closing restores the report, scroll position and
+  keyboard focus; both months, duplicate payee names, splits and a
+  multi-page result tested; Web + installed Windows, it/en, light/
+  dark; synthetic data only.
+- **Decision**:
+  - **Frontend-only** (the #18/#31 precedent): no new endpoint, no
+    migration, no schema bump — the dialog composes the existing
+    `ownedTransactions` (filters + pagination), `transactionSplits`
+    and the register deep link. Desktop commands stay **105**,
+    schema version **15**, cargo workspace **283** (the Tauri host
+    reuses the same services; verified by the shared bundle).
+  - **The month total is the new consumer**: each pie figure
+    carries a total button (`pie-total-prev`/`pie-total-curr`)
+    opening `openMonthTotal(period)` over the **whole category
+    set** — `[...month.slices, ...month.others]` (kept slices +
+    «Altre» members + the null bucket), titled
+    «<mese> · Totale spese». The slice/observation/row consumers
+    of #25 keep working unchanged; the oldest month has no
+    previous figure, so its total button simply does not render
+    (pinned by an e2e count-0 probe).
+  - **Sorting is pure and exported** (`detailSortToggle`,
+    `sortDetailRows` — 5 unit tests, no TestBed): six sortable
+    keys (ref/date/account/payee/category/amount); a same-key
+    click flips direction, a new key takes its natural first
+    direction (numeric/date descending, name ascending); nulls
+    sort **last in both directions** (the date column's null
+    sentinel early-returns; name columns compare case-insensitively
+    then apply the direction); every column tie-breaks by row id
+    descending. The header's `aria-sort` is the accessible twin
+    (the transactions register's pattern).
+  - **Paging is client-side** over the merged rows
+    (`DETAIL_PAGE_SIZE = 25`, the pager reusing the register's
+    footer idiom: page N of M, prev/next disabled at the ends);
+    the cap is `DETAIL_ROW_LIMIT = 500` per category with the
+    truncation note when a page reports more. The **subtotal
+    covers ALL merged rows — page-independent** (the acceptance's
+    reconcile clause), rendered with the single-currency it-IT
+    formatting when the rows share one `currency_iso` and the
+    plain-decimal fallback otherwise; the sign note (the ledger's
+    convention) and the currency note sit under it.
+  - **Splits identify portions separately**: a split marker on a
+    row with splits (`call_split`, `aria-expanded`, the
+    `{count}` label) expands the row's contributing portions in a
+    colspan sub-row (category or «nessuna categoria», memo,
+    amount) — the whole entry's amount stays visible beside it.
+    The per-page splits load through a `forkJoin` over the
+    **current page's rows only** (never the 500-row merge), with
+    an honest-empty map on error; sort/page changes reset the
+    expansion and reload the splits.
+  - **Opening the register entry** closes the dialog and navigates
+    to `/transactions` with `{account, from: row.date, to:
+    row.date}` (an undated row falls back to the month window) —
+    the #24 deep-link precedent, now the real T09 consumer.
+  - **Close restores the report**: `openDetail` captures
+    `document.activeElement` and `window.scrollY` before opening
+    and restores both in `afterClosed` (focus only while the
+    trigger is still connected); pinned by a vitest test.
+  - **`forkJoin([])` emits ASYNCHRONOUSLY in this rxjs** (the
+    design assumption was disproven by a probe): the zero-category
+    scope is guarded in the constructor (rows/truncated/loading set
+    synchronously) so the honest empty state renders without a
+    tick — the alternative (`vi.waitFor` in the spec) would have
+    hidden a browser-visible loading flash.
+- **Consequences**: dialog spec 9 → **20** (15 component tests —
+  title/window, the ref column, the account param, the null
+  bucket, the merge+sort contract, duplicate payees, truncation,
+  empty state, API error, close, sorting, paging with the
+  unchanged subtotal, splits expand/collapse, the register deep
+  link, the undated fallback — plus 5 pure-helper tests); reports
+  spec 46 → **50** (the month-total consumer, the previous-month
+  window, the empty-month honesty and the focus restoration);
+  vitest 519 → **534** (37 files). e2e stays **74**: the #25 test
+  is extended (the oldest month's missing prev-total button, the
+  month-total dialog open, the date-header sort flip, the close
+  restore) rather than adding a test. Smoke **128**, commands
+  **105**, schema **15**, version 0.1.0 unchanged. Initial bundle
+  749.50 → **750.31 kB** (warn-only against the 600 kB line — the
+  7×2 new i18n keys and the dialog code; the 1 MB error budget
+  holds, the reports chunk stays lazy); the dialog's inline styles
+  stay under the 4 kB component-style warn budget; the one new
+  global rule (`styles.scss .statement-pie-total`) honours the
+  `reports.component.scss` freeze at 7.93 kB. Synthetic data only
+  per the acceptance (the unit/component fixtures; the e2e keeps
+  the real-source baseline with shape assertions, the #21
+  pattern).

@@ -9,37 +9,140 @@
   } @else if (errorMessage(); as message) {
     <p class="sd-error" data-testid="sd-error">{{ message }}</p>
   } @else {
-    @if (!rows().length) {
+    @if (!sortedRows().length) {
       <p class="sd-empty" data-testid="sd-empty">{{ settings.t('reports.detail.empty') }}</p>
     } @else {
       <div class="sd-scroll">
         <table class="sd-table" data-testid="sd-table">
           <thead>
             <tr>
-              <th scope="col">{{ settings.t('transactions.col.date') }}</th>
+              <th scope="col" [attr.aria-sort]="ariaSort('ref')" data-testid="sd-th-ref">
+                <button type="button" class="sd-sort" data-testid="sd-sort-ref" (click)="toggleSort('ref')">
+                  {{ settings.t('reports.detail.col.ref') }}
+                </button>
+              </th>
+              <th scope="col" [attr.aria-sort]="ariaSort('date')" data-testid="sd-th-date">
+                <button type="button" class="sd-sort" data-testid="sd-sort-date" (click)="toggleSort('date')">
+                  {{ settings.t('transactions.col.date') }}
+                </button>
+              </th>
+              <th scope="col" [attr.aria-sort]="ariaSort('account')" data-testid="sd-th-account">
+                <button type="button" class="sd-sort" data-testid="sd-sort-account" (click)="toggleSort('account')">
+                  {{ settings.t('transactions.col.account') }}
+                </button>
+              </th>
+              <th scope="col" [attr.aria-sort]="ariaSort('payee')" data-testid="sd-th-payee">
+                <button type="button" class="sd-sort" data-testid="sd-sort-payee" (click)="toggleSort('payee')">
+                  {{ settings.t('transactions.col.payee') }}
+                </button>
+              </th>
+              <th scope="col" [attr.aria-sort]="ariaSort('category')" data-testid="sd-th-category">
+                <button type="button" class="sd-sort" data-testid="sd-sort-category" (click)="toggleSort('category')">
+                  {{ settings.t('transactions.col.category') }}
+                </button>
+              </th>
               <th scope="col">{{ settings.t('transactions.col.memo') }}</th>
-              <th scope="col">{{ settings.t('transactions.col.account') }}</th>
-              <th scope="col">{{ settings.t('transactions.col.payee') }}</th>
-              <th scope="col">{{ settings.t('transactions.col.category') }}</th>
-              <th scope="col" class="sd-num">{{ settings.t('transactions.col.amount') }}</th>
+              <th scope="col" class="sd-num" [attr.aria-sort]="ariaSort('amount')" data-testid="sd-th-amount">
+                <button type="button" class="sd-sort" data-testid="sd-sort-amount" (click)="toggleSort('amount')">
+                  {{ settings.t('transactions.col.amount') }}
+                </button>
+              </th>
+              <th scope="col" class="sd-actions"></th>
             </tr>
           </thead>
           <tbody>
-            @for (row of rows(); track row.id) {
-              <tr>
+            @for (row of pageRows(); track row.id) {
+              <tr data-testid="sd-row">
+                <td data-testid="sd-ref">{{ row.id }}</td>
                 <td>{{ row.date ?? settings.t('transactions.noDate') }}</td>
-                <td>{{ row.memo ?? '' }}</td>
                 <td>{{ row.account_name }}</td>
                 <td>{{ row.payee_name ?? settings.t('reports.bucket.payee') }}</td>
                 <td>{{ row.category_name ?? settings.t('reports.bucket.category') }}</td>
+                <td>{{ row.memo ?? '' }}</td>
                 <td class="sd-num">
                   <xm-amount [value]="row.amount" [currency]="row.currency_iso" />
                 </td>
+                <td class="sd-actions">
+                  @if (splitsOf(row.id).length) {
+                    <button
+                      mat-icon-button
+                      type="button"
+                      class="sd-marker"
+                      [attr.aria-label]="
+                        settings.t('reports.detail.splitToggle', {
+                          count: splitsOf(row.id).length.toString()
+                        })
+                      "
+                      [attr.aria-expanded]="expandedSplitId() === row.id"
+                      [disabled]="splitsLoading()"
+                      (click)="toggleSplits(row.id)"
+                      data-testid="sd-split-toggle"
+                    >
+                      <span class="material-symbols-outlined" aria-hidden="true">call_split</span>
+                    </button>
+                  }
+                  <button
+                    mat-icon-button
+                    type="button"
+                    [attr.aria-label]="settings.t('reports.detail.openEntry')"
+                    (click)="openRegister(row)"
+                    data-testid="sd-open-entry"
+                  >
+                    <span class="material-symbols-outlined" aria-hidden="true">open_in_new</span>
+                  </button>
+                </td>
               </tr>
+              @if (expandedSplitId() === row.id) {
+                <tr class="sd-split-row">
+                  <td colspan="8" data-testid="sd-split-portions">
+                    <span class="sd-split-caption">{{ settings.t('reports.detail.splitPortions') }}</span>
+                    <ul class="sd-split-list">
+                      @for (split of splitsOf(row.id); track split.id) {
+                        <li data-testid="sd-split-portion">
+                          <span>{{ split.category_name ?? settings.t('transactions.splits.noCategory') }}</span>
+                          @if (split.memo) {
+                            <span class="sd-split-memo">{{ split.memo }}</span>
+                          }
+                          <xm-amount [value]="split.amount" [currency]="row.currency_iso" />
+                        </li>
+                      }
+                    </ul>
+                  </td>
+                </tr>
+              }
             }
           </tbody>
         </table>
       </div>
+
+      <footer class="sd-pager" data-testid="sd-pager">
+        <span class="sd-pager__spacer"></span>
+        <span>
+          {{ settings.t('common.page') }} {{ pageNumberLabel() }}
+          {{ settings.t('common.of') }} {{ pageCountLabel() }}
+        </span>
+        <button
+          mat-stroked-button
+          type="button"
+          (click)="prevPage()"
+          [disabled]="page() === 0"
+          data-testid="sd-page-prev"
+        >
+          <span class="material-symbols-outlined" aria-hidden="true">chevron_left</span>
+          {{ settings.t('common.previous') }}
+        </button>
+        <button
+          mat-stroked-button
+          type="button"
+          (click)="nextPage()"
+          [disabled]="page() >= pageCount() - 1"
+          data-testid="sd-page-next"
+        >
+          {{ settings.t('common.next') }}
+          <span class="material-symbols-outlined" aria-hidden="true">chevron_right</span>
+        </button>
+      </footer>
+
       <p class="sd-subtotal" data-testid="sd-subtotal">
         {{ settings.t('reports.detail.subtotal', { amount: subtotalLabel() }) }}
       </p>
@@ -49,7 +152,12 @@
         {{ settings.t('reports.detail.truncated', { limit: limitLabel }) }}
       </p>
     }
-    <p class="sd-note">{{ settings.t('reports.detail.signNote') }}</p>
+    @if (sortedRows().length) {
+      <p class="sd-note" data-testid="sd-sign-note">{{ settings.t('reports.detail.signNote') }}</p>
+      <p class="sd-note" data-testid="sd-currency-note">
+        {{ settings.t('reports.detail.currencyNote') }}
+      </p>
+    }
   }
 </mat-dialog-content>
 <mat-dialog-actions align="end">

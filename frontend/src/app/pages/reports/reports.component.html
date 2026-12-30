@@ -661,6 +661,16 @@
                             [currency]="baseIso()"
                             (select)="openSlice($event)"
                           />
+                          <button
+                            mat-stroked-button
+                            type="button"
+                            class="statement-pie-total"
+                            data-testid="pie-total-prev"
+                            (click)="openMonthTotal(prev.period)"
+                          >
+                            {{ settings.t('reports.breakdown.expenseTotal') }}
+                            <xm-amount [value]="prev.expensesTotal" [currency]="baseIso()" />
+                          </button>
                         </figure>
                       }
                       <figure class="statement-pie-fig" data-testid="pie-fig-curr">
@@ -682,6 +692,16 @@
                           [currency]="baseIso()"
                           (select)="openSlice($event)"
                         />
+                        <button
+                          mat-stroked-button
+                          type="button"
+                          class="statement-pie-total"
+                          data-testid="pie-total-curr"
+                          (click)="openMonthTotal(view.period)"
+                        >
+                          {{ settings.t('reports.breakdown.expenseTotal') }}
+                          <xm-amount [value]="curr.expensesTotal" [currency]="baseIso()" />
+                        </button>
                       </figure>
                     </div>
 

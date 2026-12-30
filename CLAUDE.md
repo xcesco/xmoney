@@ -2094,3 +2094,48 @@ stay deferred).
   (warn-only vs the 600 kB line — the ~18×2 new i18n keys; the
   1 MB error budget holds) · `reports.component.scss` **7.93 kB**
   (frozen, warn-only vs 4 kB).
+
+## Frontend pitfalls (issue #26 — Elenco operazioni, ADR-043)
+
+- **`forkJoin([])` emits ASYNCHRONOUSLY in this rxjs** (probe:
+  `forkJoin([]).subscribe(() => sync = true)` then read `sync`
+  synchronously → false; a non-empty forkJoin whose sources are
+  flushed synchronously still emits sync). The zero-category
+  detail dialog stayed in its loading branch in the reports spec —
+  the component **guards the empty scope in the constructor**
+  (rows/truncated/loading set synchronously) instead of relying on
+  the scheduler; a `vi.waitFor` in the spec would have hidden the
+  browser-visible flash.
+- **Material 21 has NO `MatStrokedButton` export** (verified in
+  `fesm2022/button.mjs`: `MatButton`'s selector covers
+  `button[mat-stroked-button]`, and `MatDialogModule` exports no
+  button directives — the #25 seed's bare `mat-button` rendered
+  unstyled): import `MatButton` (+ `MatIconButton` for icon
+  buttons), never a stroked-button class.
+- **`http.match()` returns `TestRequest[]` exposing only
+  `.request`**: `req.url` is TS2339 — use `req.request.url`; the
+  matcher PREDICATE receives the `HttpRequest` (which has `.url`).
+- **Sorting/paging helpers are exported pure functions**
+  (`detailSortToggle`, `sortDetailRows`) so the nulls-last-in-
+  BOTH-directions, id-tie-break and undated-sentinel contracts get
+  direct unit tests without TestBed (the `sortAccounts` #21
+  precedent); the component's `ariaSort(key)` is the accessible
+  twin (the register pattern).
+- **Close-restore pattern** (the acceptance clause): `openDetail`
+  captures `document.activeElement` + `window.scrollY` BEFORE
+  `dialog.open` and restores both in `afterClosed` (focus only
+  while `trigger.isConnected`) — pinned by a vitest test that
+  focuses a row, clicks it, closes and asserts activeElement.
+- **Splits load per PAGE, never per merge**: the `forkJoin` runs
+  over `pageRows()` (25 rows) after every load/sort/page change
+  (which resets the expansion); an error answer is an honest-empty
+  map, not a dialog failure.
+- Baselines after #26: vitest **534** (37 files — dialog spec
+  9 → 20, reports spec 46 → 50) · e2e **74** (the #25 test
+  extended, not added) · smoke **128** · cargo workspace **283** ·
+  desktop **6** · commands **105** · schema **15** (frontend-only)
+  · initial bundle **750.31 kB** (warn-only vs 600 kB — the 7×2
+  new i18n keys; the 1 MB error budget holds) · dialog inline
+  styles under the 4 kB component-style warn line ·
+  `reports.component.scss` **7.93 kB** frozen (the one new rule,
+  `.statement-pie-total`, went to `styles.scss`).

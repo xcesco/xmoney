@@ -2026,4 +2026,150 @@ describe('ReportsComponent', () => {
       'Storia non disponibile',
     );
   });
+
+  // -- Issue #26: the month-total detail view ---------------------------------
+
+  it('opens the month total over the WHOLE category set', async () => {
+    const current = statementMonthOf(new Date().toISOString().slice(0, 10));
+    const { fixture, root } = render('monthly', { activity: statementActivity() });
+
+    (root.querySelector('[data-testid="pie-total-curr"]') as HTMLElement).click();
+    fixture.detectChanges();
+
+    const title = document.querySelector('[data-testid="statement-detail-title"]');
+    expect(title?.textContent).toContain('Totale spese');
+    expect(document.querySelector('[data-testid="sd-window"]')?.textContent).toContain(
+      `${current}-01`,
+    );
+
+    // ONE request per category of the month: the two kept slices
+    // (12, 13) plus the «Altre» membership (14, 15) — the slices sum
+    // to |expenses| exactly, so the dialog's full-result subtotal
+    // reconciles with the clicked measure.
+    const requests = http.match((r) => r.url === '/api/v1/owned/transactions');
+    expect(requests).toHaveLength(4);
+    const categories = requests
+      .map((request) => request.request.params.get('category'))
+      .sort();
+    expect(categories).toEqual(['12', '13', '14', '15']);
+    for (const request of requests) {
+      expect(request.request.params.get('from')).toBe(`${current}-01`);
+    }
+    requests.forEach((request) =>
+      request.flush({ transactions: [], total: 0, limit: 500, offset: 0 }),
+    );
+    fixture.detectChanges();
+    expect(document.querySelector('[data-testid="sd-empty"]')).toBeTruthy();
+
+    (
+      document.querySelector('[data-testid="statement-detail-close"]') as HTMLElement
+    ).click();
+    fixture.detectChanges();
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="statement-detail-title"]')).toBeNull();
+    });
+  });
+
+  it('opens the previous month total with its own window', async () => {
+    const current = statementMonthOf(new Date().toISOString().slice(0, 10));
+    const prev = shiftPeriod(current, -1);
+    const { fixture, root } = render('monthly', { activity: statementActivity() });
+
+    (root.querySelector('[data-testid="pie-total-prev"]') as HTMLElement).click();
+    fixture.detectChanges();
+
+    expect(document.querySelector('[data-testid="sd-window"]')?.textContent).toContain(
+      `${prev}-01`,
+    );
+
+    // The previous fold has NO «Altre» members (the module's
+    // promote-back guard): two categories, two requests over the
+    // previous month's own window.
+    const requests = http.match((r) => r.url === '/api/v1/owned/transactions');
+    expect(requests).toHaveLength(2);
+    const categories = requests
+      .map((request) => request.request.params.get('category'))
+      .sort();
+    expect(categories).toEqual(['12', '13']);
+    for (const request of requests) {
+      expect(request.request.params.get('from')).toBe(`${prev}-01`);
+    }
+    requests.forEach((request) =>
+      request.flush({ transactions: [], total: 0, limit: 500, offset: 0 }),
+    );
+    fixture.detectChanges();
+    expect(document.querySelector('[data-testid="sd-empty"]')).toBeTruthy();
+
+    (
+      document.querySelector('[data-testid="statement-detail-close"]') as HTMLElement
+    ).click();
+    fixture.detectChanges();
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="statement-detail-title"]')).toBeNull();
+    });
+  });
+
+  it('reports the empty month total honestly (zero requests)', async () => {
+    const current = statementMonthOf(new Date().toISOString().slice(0, 10));
+    const gap = shiftPeriod(current, -2);
+    const { fixture, root } = render('monthly', { activity: statementActivity() });
+
+    // The zero-activity gap month: the pair re-fires, the selected
+    // fold comes back empty.
+    (
+      root.querySelector(
+        `[data-testid="statement-month"][data-period="${gap}"]`,
+      ) as HTMLElement
+    ).click();
+    fixture.detectChanges();
+    drainBreakdown({ breakdownCurr: BD_EMPTY });
+    fixture.detectChanges();
+
+    (root.querySelector('[data-testid="pie-total-curr"]') as HTMLElement).click();
+    fixture.detectChanges();
+
+    // The empty-category guard renders the empty state synchronously
+    // (forkJoin([]) emits asynchronously in this rxjs — the component
+    // guards it before the forkJoin), and fires zero requests.
+    expect(document.querySelector('[data-testid="sd-empty"]')).toBeTruthy();
+    expect(http.match(() => true)).toHaveLength(0);
+
+    (
+      document.querySelector('[data-testid="statement-detail-close"]') as HTMLElement
+    ).click();
+    fixture.detectChanges();
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="statement-detail-title"]')).toBeNull();
+    });
+  });
+
+  it('restores the keyboard focus on close (the acceptance clause)', async () => {
+    const { fixture, root } = render('monthly', { activity: statementActivity() });
+
+    const row = root.querySelector(
+      '[data-testid="category-comparison-row"]',
+    ) as HTMLElement;
+    row.focus();
+    expect(document.activeElement).toBe(row);
+    row.click();
+    fixture.detectChanges();
+
+    // The dialog's single request (the Alimentari category).
+    const request = http.expectOne(
+      (r) => r.url === '/api/v1/owned/transactions' && r.params.get('category') === '12',
+    );
+    request.flush({ transactions: [], total: 0, limit: 500, offset: 0 });
+    fixture.detectChanges();
+
+    (
+      document.querySelector('[data-testid="statement-detail-close"]') as HTMLElement
+    ).click();
+    fixture.detectChanges();
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="statement-detail-title"]')).toBeNull();
+    });
+    // The invoker's element holds the focus again (the connected
+    // guard skips a re-rendered invoker — this row is still there).
+    expect(document.activeElement).toBe(row);
+  });
 });

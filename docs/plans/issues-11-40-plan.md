@@ -953,3 +953,59 @@ schema version 15 · version 0.1.0 · initial bundle 749.50 kB
 under the 8 kB error line — the freeze held).
 
 Next: **#26** → #22 → #23.
+
+### Wave 3 — #26 complete (2026-12-30); the Elenco operaciones detail view is in (T09)
+
+- **Issue #26 — Elenco operazioni (T09), frontend-only
+  (ADR-043)**: the #25 seed dialog becomes the reusable T09
+  detail view. New consumer: each pie figure carries a **month
+  total button** (`pie-total-prev`/`pie-total-curr`) opening the
+  dialog over the WHOLE category set (kept slices + «Altre»
+  members + the null bucket), titled «<mese> · Totale spese»; the
+  oldest month renders no previous button (e2e count-0 probe).
+  Slice/observation/row consumers unchanged.
+- **The dialog is generalised**: six sortable columns (ref/date/
+  account/payee/category/amount) through the **exported pure
+  helpers** `detailSortToggle`/`sortDetailRows` (same-key flips,
+  new-key natural direction, nulls last in BOTH directions, id
+  tie-break, undated sentinel) with `aria-sort` headers;
+  **client-side paging** (25/page, the register's pager idiom)
+  under a 500-row/category cap with the truncation note; the
+  **full-result subtotal is page-independent** with the single-
+  currency it-IT formatting and the sign/currency notes; **splits**
+  expand per row into contributing portions (per-PAGE forkJoin,
+  honest-empty on error); **«Apri la voce nel registro»** closes
+  and deep-links `/transactions?account&from&to` (undated → the
+  month window); **close restores focus + scroll** (captured
+  before `dialog.open`, restored in `afterClosed`).
+- **`forkJoin([])` emits asynchronously in this rxjs** (probed):
+  the zero-category scope is guarded in the constructor so the
+  honest empty state renders synchronously — a spec-side
+  `vi.waitFor` would have hidden a browser-visible loading flash.
+  Material 21 has **no `MatStrokedButton` export** (`MatButton`'s
+  selector covers `button[mat-stroked-button]`). ~7×2 new i18n
+  keys; the one new global rule (`.statement-pie-total`) honours
+  the `reports.component.scss` freeze.
+
+Tests: dialog spec 9 → **20** (15 component + 5 pure-helper
+tests — sorting, paging with the unchanged subtotal, duplicate
+payees, splits, the register deep link, the undated fallback, the
+focus restoration) · reports spec 46 → **50** (the month-total
+consumer, the previous-month window, the empty-month honesty, the
+focus clause) · vitest 519 → **534** (37 files) · e2e stays
+**74** (the #25 test is EXTENDED: the missing prev-total button,
+the month-total dialog, the date-header sort flip, the close
+restore) · smoke **128** · cargo workspace **283** · desktop
+**6** · commands **105** · schema version **15** — unchanged
+(frontend-only) · version 0.1.0 · initial bundle **750.31 kB**
+(warn-only — the new i18n keys; the 1 MB error budget holds) ·
+`reports.component.scss` **7.93 kB** (frozen). Synthetic data
+only per the acceptance.
+
+**Post-#26 baseline**: cargo workspace 283 · desktop 6 · vitest
+534 (37 files) · e2e 74 · smoke 128 · desktop commands 105 ·
+schema version 15 · version 0.1.0 · initial bundle 750.31 kB
+(warn-only) · `reports.component.scss` 7.93 kB compiled (warn-only,
+under the 8 kB error line — the freeze held).
+
+Next: **#22** → #23.
