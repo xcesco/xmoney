@@ -891,6 +891,12 @@ export const it = {
   'reports.catalog.balances.title': 'Saldi e disponibilità',
   'reports.catalog.balances.description':
     'Saldo dei conti e valore del portafoglio a una data.',
+  'reports.catalog.netWorth.title': 'Patrimonio netto',
+  'reports.catalog.netWorth.description':
+    'Valuta di conti e posizioni a una data.',
+  'reports.catalog.netWorthHistory.title': 'Andamento del patrimonio',
+  'reports.catalog.netWorthHistory.description':
+    'Patrimonio netto a fine mese su un intervallo.',
   'reports.catalog.monthly.title': 'Rendiconto mensile',
   'reports.catalog.monthly.description':
     'Flussi di cassa su intervallo personalizzato, ripiegati per mese.',
@@ -918,6 +924,25 @@ export const it = {
   'reports.favorites.removeMessage': '«{name}» verrà rimosso dal catalogo dei preferiti.',
   'reports.favorites.removeLabel': 'Rimuovi',
   'reports.favorites.entryHint': 'Vista: {title}',
+
+  // -- Reports (issue #20): net-worth snapshot & month-end history ------------
+
+  'reports.networth.cash': 'Liquidità',
+  'reports.networth.securities': 'Titoli',
+  'reports.networth.assets': 'Attività',
+  'reports.networth.liabilities': 'Passività',
+  'reports.networth.incomplete':
+    'Cambio o prezzo non disponibile per almeno una voce: i totali convertiti sono parziali.',
+  'reports.networth.priceMissing': 'Prezzo mancante',
+  'reports.networth.fxMissing': 'Tasso mancante',
+  'reports.networth.empty.title': 'Nessuna voce di patrimonio',
+  'reports.networth.linkBalances': 'Vedi i saldi dei conti',
+  'reports.nwh.from': 'Dal',
+  'reports.nwh.to': 'Al',
+  'reports.nwh.period': 'Mese',
+  'reports.nwh.incomplete':
+    'Almeno una data è incompleta: i valori convertiti sono parziali.',
+  'reports.nwh.empty.title': 'Nessun dato di andamento',
 
   'transactions.title': 'Movimenti',
   'transactions.subtitle':
@@ -1102,6 +1127,7 @@ export const it = {
 
   'charts.date': 'Data',
   'charts.empty': 'Nessun dato da rappresentare.',
+  'charts.value': 'Valore',
   'charts.tableView': 'Tabella',
   'charts.chartView': 'Grafico',
   'charts.markerBuy': 'Acquisto',
@@ -2006,6 +2032,12 @@ export const en: Record<TranslationKey, string> = {
   'reports.catalog.balances.title': 'Balances & availability',
   'reports.catalog.balances.description':
     'Account balances and portfolio value at a date.',
+  'reports.catalog.netWorth.title': 'Net worth',
+  'reports.catalog.netWorth.description':
+    'Value of the accounts and the positions at a date.',
+  'reports.catalog.netWorthHistory.title': 'Net-worth trend',
+  'reports.catalog.netWorthHistory.description':
+    'Month-end net worth over a range.',
   'reports.catalog.monthly.title': 'Monthly statement',
   'reports.catalog.monthly.description':
     'Cash flows over a custom range, folded by month.',
@@ -2033,6 +2065,25 @@ export const en: Record<TranslationKey, string> = {
   'reports.favorites.removeMessage': '«{name}» will be removed from the favorites catalog.',
   'reports.favorites.removeLabel': 'Remove',
   'reports.favorites.entryHint': 'View: {title}',
+
+  // -- Reports (issue #20): net-worth snapshot & month-end history ------------
+
+  'reports.networth.cash': 'Cash',
+  'reports.networth.securities': 'Securities',
+  'reports.networth.assets': 'Assets',
+  'reports.networth.liabilities': 'Liabilities',
+  'reports.networth.incomplete':
+    'No rate or price for at least one entry: the converted totals are partial.',
+  'reports.networth.priceMissing': 'Missing price',
+  'reports.networth.fxMissing': 'Missing rate',
+  'reports.networth.empty.title': 'No net-worth entries',
+  'reports.networth.linkBalances': 'See the account balances',
+  'reports.nwh.from': 'From',
+  'reports.nwh.to': 'To',
+  'reports.nwh.period': 'Month',
+  'reports.nwh.incomplete':
+    'At least one date is incomplete: the converted values are partial.',
+  'reports.nwh.empty.title': 'No trend data',
 
   'transactions.title': 'Transactions',
   'transactions.subtitle':
@@ -2209,6 +2260,7 @@ export const en: Record<TranslationKey, string> = {
 
   'charts.date': 'Date',
   'charts.empty': 'No data to plot.',
+  'charts.value': 'Value',
   'charts.tableView': 'Table',
   'charts.chartView': 'Chart',
   'charts.markerBuy': 'Buy',

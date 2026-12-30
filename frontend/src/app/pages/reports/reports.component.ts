@@ -33,6 +33,10 @@ import {
   ReportBalances,
   ReportBalancesParams,
   ReportGroupBy,
+  ReportNetWorth,
+  ReportNetWorthHistory,
+  ReportNetWorthHistoryParams,
+  ReportNetWorthParams,
 } from '../../core/models';
 import {
   DEFAULT_ENTRY_ID,
@@ -52,6 +56,7 @@ import { SettingsService } from '../../core/settings.service';
 import { UiPreferencesService } from '../../core/ui-preferences.service';
 import { AmountComponent } from '../../ui/amount.component';
 import { BadgeComponent } from '../../ui/badge.component';
+import { BarChartComponent, BarPoint } from '../../ui/bar-chart.component';
 import { ConfirmService } from '../../ui/confirm.service';
 import { EmptyStateComponent } from '../../ui/empty-state.component';
 import { ChartSeries, LineChartComponent } from '../../ui/line-chart.component';
@@ -117,9 +122,10 @@ const todayIso = (): string => new Date().toISOString().slice(0, 10);
  * a **report catalog** — the grouped menu (Spese personali /
  * Disponibilità / Rendiconti mensili / Preferiti) with deep-linkable
  * entries (`?report=<id>`, the Home #13/#16 targets) — opens **one
- * view at a time**: the annual result, the flow report or the position
- * pair. Per-view controls (period presets with roll-forward, grouping
- * axis, account/category/payee filters, as-of, base currency), active
+ * view at a time**: the annual result, the flow report, the position
+ * pair or the net-worth snapshot/history (issue #20). Per-view
+ * controls (period presets with roll-forward, grouping axis,
+ * account/category/payee filters, as-of, base currency), active
  * filter chips, and named **favorite reports** (snapshots of the
  * controls, persisted through the ADR-017 port; relative presets roll
  * forward on reopen). The server still folds the ledger (issue #19):
@@ -131,6 +137,7 @@ const todayIso = (): string => new Date().toISOString().slice(0, 10);
   imports: [
     AmountComponent,
     BadgeComponent,
+    BarChartComponent,
     EmptyStateComponent,
     LineChartComponent,
     MatButton,
@@ -237,6 +244,12 @@ export class ReportsComponent {
   protected readonly activityError = signal<string | null>(null);
   protected readonly balancesLoading = signal(false);
   protected readonly balancesError = signal<string | null>(null);
+  protected readonly netWorth = signal<ReportNetWorth | null>(null);
+  protected readonly netWorthHistory = signal<ReportNetWorthHistory | null>(null);
+  protected readonly nwLoading = signal(false);
+  protected readonly nwError = signal<string | null>(null);
+  protected readonly nwhLoading = signal(false);
+  protected readonly nwhError = signal<string | null>(null);
 
   protected readonly portfolio = computed(() => portfolioValue(this.accounts()));
 
@@ -271,6 +284,47 @@ export class ReportsComponent {
         label: this.settings.t('reports.expenses'),
         color: 'chart-2',
         points: monthChartPoints(report.rows, (row) => row.expenses),
+      },
+    ];
+  });
+
+  /**
+   * The net-worth history's bar series (issue #20): one bar per
+   * month-end snapshot, the bar's height being the net worth at
+   * `as_of`. The snapshot date (not the period) is the bar's identity
+   * — the partial month's capped date is the honest one.
+   */
+  protected readonly historyChartPoints = computed<BarPoint[]>(() => {
+    const history = this.netWorthHistory();
+    if (!history || history.points.length === 0) return [];
+    return history.points.map((point) => ({ date: point.as_of, value: point.net_worth }));
+  });
+
+  /**
+   * The snapshot's headline chart (issue #20's acceptance: the figures
+   * "in a bar chart and table"): three categorical bars over the
+   * report totals — the same figures the table's total row carries.
+   * Without a base currency the totals are unconverted sums, plotted
+   * with a null currency (the annual/portfolio precedent).
+   */
+  protected readonly netWorthChartPoints = computed<BarPoint[]>(() => {
+    const report = this.netWorth();
+    if (!report) return [];
+    return [
+      {
+        date: 'assets',
+        label: this.settings.t('reports.networth.assets'),
+        value: report.assets,
+      },
+      {
+        date: 'liabilities',
+        label: this.settings.t('reports.networth.liabilities'),
+        value: report.liabilities,
+      },
+      {
+        date: 'net-worth',
+        label: this.settings.t('reports.catalog.netWorth.title'),
+        value: report.net_worth,
       },
     ];
   });
@@ -437,6 +491,8 @@ export class ReportsComponent {
     const view = this.activeView();
     if (view === 'activity') this.applyActivity();
     else if (view === 'position') this.applyBalances();
+    else if (view === 'networth') this.applyNetWorth();
+    else if (view === 'nwhistory') this.applyHistory();
   }
 
   /** Applies a resolved view state (a selection, a favorite reopen or
@@ -481,17 +537,19 @@ export class ReportsComponent {
   }
 
   /** A manual date edit flips the preset to `custom` (the window is
-   * now the user's own — a favorite saves absolute dates). */
+   * now the user's own — a favorite saves absolute dates). The date
+   * inputs are shared with the net-worth history view, so the reload
+   * dispatches through the active view. */
   protected setCustomFrom(value: string): void {
     this.activityFrom.set(value);
     this.preset.set('custom');
-    this.applyActivity();
+    this.refreshActive();
   }
 
   protected setCustomTo(value: string): void {
     this.activityTo.set(value);
     this.preset.set('custom');
-    this.applyActivity();
+    this.refreshActive();
   }
 
   protected setGroupBy(axis: ReportGroupBy): void {
@@ -600,9 +658,11 @@ export class ReportsComponent {
 
   // -- The position report's controls -------------------------------------------
 
+  /** The as-of control is shared with the net-worth snapshot view,
+   * so the reload dispatches through the active view. */
   protected setAsOf(value: string): void {
     this.asOf.set(value);
-    this.applyBalances();
+    this.refreshActive();
   }
 
   /** Re-runs the position report with the current controls. */
@@ -638,6 +698,88 @@ export class ReportsComponent {
             apiErrorMessage(err) ?? (err instanceof Error ? err.message : String(err)),
           );
           this.balancesLoading.set(false);
+        },
+      });
+  }
+
+  // -- The net-worth snapshot's controls (issue #20) ---------------------------
+
+  /** Re-runs the net-worth snapshot with the current controls. */
+  protected applyNetWorth(): void {
+    const asOf = this.asOf().trim();
+    if (!asOf) {
+      // Same guard as the position report: a cleared date has no
+      // meaning for a snapshot (the endpoint 400s on an empty one).
+      this.netWorth.set(null);
+      this.nwError.set(null);
+      return;
+    }
+    const params: ReportNetWorthParams = { asOf };
+    const base = this.baseCurrency();
+    if (base !== null) params.baseCurrency = base;
+    this.runNetWorth(params);
+  }
+
+  private runNetWorth(params: ReportNetWorthParams): void {
+    this.nwLoading.set(true);
+    this.nwError.set(null);
+    this.api
+      .ownedReportNetWorth(params)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (report) => {
+          this.netWorth.set(report);
+          this.nwLoading.set(false);
+        },
+        error: (err: unknown) => {
+          this.nwError.set(
+            apiErrorMessage(err) ?? (err instanceof Error ? err.message : String(err)),
+          );
+          this.nwLoading.set(false);
+        },
+      });
+  }
+
+  /** The history bar's deep link (issue #20's acceptance: "open the
+   * snapshot for a selected bar"): the bar's date IS the snapshot's
+   * as-of date — set it, then select the snapshot entry (the
+   * selection persists through `lastEntry` like any menu pick, and
+   * `select`'s keep-values carry the new as-of into the request). */
+  protected openSnapshotAt(date: string): void {
+    this.asOf.set(date);
+    this.select('net-worth');
+  }
+
+  /** Re-runs the net-worth history with the current controls. The
+   * history view shares the page's period inputs: an empty `to` falls
+   * back to today (the endpoint requires it), an empty `from` omits
+   * the param (the backend resolves the ledger's coverage start). */
+  protected applyHistory(): void {
+    const to = this.activityTo().trim() || todayIso();
+    const params: ReportNetWorthHistoryParams = { to };
+    const from = this.activityFrom().trim();
+    if (from) params.from = from;
+    const base = this.baseCurrency();
+    if (base !== null) params.baseCurrency = base;
+    this.runHistory(params);
+  }
+
+  private runHistory(params: ReportNetWorthHistoryParams): void {
+    this.nwhLoading.set(true);
+    this.nwhError.set(null);
+    this.api
+      .ownedReportNetWorthHistory(params)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (history) => {
+          this.netWorthHistory.set(history);
+          this.nwhLoading.set(false);
+        },
+        error: (err: unknown) => {
+          this.nwhError.set(
+            apiErrorMessage(err) ?? (err instanceof Error ? err.message : String(err)),
+          );
+          this.nwhLoading.set(false);
         },
       });
   }

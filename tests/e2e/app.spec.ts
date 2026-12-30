@@ -1809,6 +1809,95 @@ test.describe('Reports (Task 009, issue #18)', () => {
       .toBeGreaterThan(0);
   });
 
+  // -- The net worth (issue #20) ------------------------------------------------
+
+  test('values the accounts and positions in the net-worth snapshot', async ({ page }) => {
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    // The catalog entry deep link: the snapshot view opens on it.
+    await page.goto('/reports?report=net-worth');
+    await expect(page.getByTestId('view-title')).toContainText('Patrimonio netto');
+    await expect(page.locator('[data-entry="net-worth"]')).toHaveClass(
+      /catalog__item--active/,
+    );
+
+    // One row per account (shape-based: the e2e volume accumulates and
+    // the real source's securities quantities are zero).
+    const table = page.getByTestId('networth-table');
+    await expect(table).toBeVisible();
+    await expect
+      .poll(() => page.getByTestId('networth-row').count())
+      .toBeGreaterThan(0);
+    await expect(page.getByTestId('networth-total')).toContainText(/\d/);
+
+    // The headline chart: three categorical bars (assets, liabilities,
+    // net worth) over the same figures the total row carries.
+    const chart = page.getByTestId('networth-chart');
+    await expect(chart).toBeVisible();
+    expect(await chart.locator('.xm-chart__fill').count()).toBe(3);
+
+    // The as-of control replays the snapshot (the request fires on
+    // change; poll the rows back).
+    await page.getByTestId('networth-asof').fill('2026-06-30');
+    await expect
+      .poll(() => page.getByTestId('networth-row').count())
+      .toBeGreaterThan(0);
+    await expect(table).toBeVisible();
+
+    // The balances link opens the position report (the contributing
+    // account balances) — the selection moves like a menu pick.
+    await page.getByTestId('networth-balances-link').click();
+    await expect(page.getByTestId('position-controls')).toBeVisible();
+    await expect(page.locator('[data-entry="balances"]')).toHaveClass(
+      /catalog__item--active/,
+    );
+  });
+
+  test('charts the month-end history and re-runs on the period', async ({ page }) => {
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/reports?report=net-worth-history');
+    await expect(page.getByTestId('view-title')).toContainText('Andamento del patrimonio');
+    await expect(page.locator('[data-entry="net-worth-history"]')).toHaveClass(
+      /catalog__item--active/,
+    );
+
+    // One bar per month of the grid (the default window starts at the
+    // ledger's coverage start — shape-based).
+    const chart = page.getByTestId('nwhistory-chart');
+    await expect(chart).toBeVisible();
+    expect(await chart.locator('.xm-chart__fill').count()).toBeGreaterThan(0);
+    await expect
+      .poll(() => page.getByTestId('nwhistory-row').count())
+      .toBeGreaterThan(0);
+
+    // The period controls reload the ACTIVE view: a 2026 window is at
+    // most twelve month-end points (the partial month caps at `to`).
+    await page.getByTestId('nwh-from').fill('2026-01-01');
+    await page.getByTestId('nwh-to').fill('2026-12-31');
+    await expect
+      .poll(() => page.getByTestId('nwhistory-row').count())
+      .toBeLessThanOrEqual(12);
+    await expect(page.getByTestId('nwhistory-table')).toContainText('2026-01');
+
+    // The bar's deep link: the keyboard selection (End → Enter) opens
+    // the snapshot at that month-end date.
+    const lastAsOf = (
+      await page.getByTestId('nwhistory-row').last().locator('td').nth(1).textContent()
+    )?.trim();
+    expect(lastAsOf).toBeTruthy();
+    const plot = chart.locator('.xm-chart__plot');
+    await plot.press('End');
+    await plot.press('Enter');
+    await expect(page.getByTestId('networth-controls')).toBeVisible();
+    await expect(page.getByTestId('networth-asof')).toHaveValue(lastAsOf ?? '');
+    await expect
+      .poll(() => page.getByTestId('networth-row').count())
+      .toBeGreaterThan(0);
+  });
+
   test('the dashboard financial card summarises the latest year and links to the reports', async ({
     page,
   }) => {

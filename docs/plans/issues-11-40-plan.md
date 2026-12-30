@@ -706,5 +706,56 @@ schema version **14** · version 0.1.0 · initial bundle **731.72 kB**
 (32 files) · e2e 67 · smoke 117 · desktop commands 101 · schema
 version 14 · version 0.1.0 · initial bundle 731.72 kB (warn-only).
 
-Next: **#20** (the spending reports — five entries over #19 + #18's
-registry), then #21 → #24 → #25 → #26 → #22 → #23.
+### Wave 3 — #20 complete (2026-12-30); the net worth is in
+
+**#20 (net worth, ADR-039)** — the as-of snapshot and the month-end
+history, over #19's position core and the T02 holdings valuation
+(the core Home #16 will reuse):
+
+- `GET /api/v1/owned/reports/net-worth?as_of=` — **one merge per
+  account**: the cash leg is #19's `BALANCES_SELECT` replay verbatim
+  (negative balances are liabilities — Money's sign convention), the
+  securities leg is `OwnedAccess::holdings` at the same date folded
+  per account; the account-less positions bucket is a named row,
+  never dropped. Missing quotes contribute zero + `price_missing`,
+  unresolvable FX keeps the raw value + `fx_missing`; base totals
+  exclude unconvertible rows rather than mixing currencies silently.
+- `GET /api/v1/owned/reports/net-worth/history?from=&to=` — one
+  month-end snapshot per month, capped at `to` (the partial month IS
+  the capped last bar), every point replaying **its own date** (no
+  backfill); `from` omitted → the ledger's coverage start; the
+  240-point clamp pulls the start forward and the echo says the
+  resolved month. Calendar arithmetic is a pure fold-side copy (the
+  no-crate-calendar rule).
+- Desktop: `owned_report_net_worth` /
+  `owned_report_net_worth_history` call the **same** service
+  functions (lockstep 101 → 103).
+- `/reports`: two catalog entries (`net-worth` /
+  `net-worth-history`, the `ReportView` union extended) + the new
+  **`xm-bar-chart`** UI-kit component (zero-anchored bars, 4 px
+  rounded data ends, per-mark hover/keyboard tooltip, table-view
+  twin, honest empty note). The snapshot's headline chart is
+  **categorical** (three bars — assets/liabilities/net worth — the
+  same figures as the totals row; `BarPoint.label` replaces the
+  formatted date) and its controls carry the «Vedi i saldi dei
+  conti» link to #19's position report; the history chart's bar
+  selection **opens the snapshot at that month-end** (the bar's date
+  IS the as-of date). it/en (~37 keys × 2 dictionaries), both
+  themes, synthetic data only.
+
+Tests: cargo workspace 269 → **277** (6 fold unit tests + 2 api
+integration tests, plain AND JRE-augmented runs green) · desktop
+**6** · vitest 418 → **435** (33 files: the bar-chart spec 12 + the
+reports spec +5) · e2e 67 → **69** (+2, shape-based on the real
+source) · smoke 117 → **121** (+4) · schema version **14** (no
+migration) · version 0.1.0 · initial bundle **734.37 kB** (warn-only
+— the 1 MB error budget holds, the reports chunk stays lazy).
+
+**Post-#20 baseline**: cargo workspace 277 · desktop 6 · vitest 435
+(33 files) · e2e 69 · smoke 121 · desktop commands 103 · schema
+version 14 · version 0.1.0 · initial bundle 734.37 kB (warn-only).
+
+Next: **#21** (account reports — saldo conti grouped with
+subtotals, per-account andamento storico with the register deep
+link, the owned-model account details extension), then #24 → #25 →
+#26 → #22 → #23.

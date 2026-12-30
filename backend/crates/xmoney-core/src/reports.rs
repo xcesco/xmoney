@@ -1,4 +1,5 @@
-//! The reporting calculations contract (EPIC #27 / issue #19 — ADR-037).
+//! The reporting calculations contract (EPIC #27 / issues #19–#20 —
+//! ADR-037, ADR-039).
 //!
 //! Two axes stay separate, as the issue requires:
 //!
@@ -11,6 +12,16 @@
 //!   ([`ReportBalancesQuery`] → [`ReportBalances`]): the per-account
 //!   balance replayed up to a date, converted at the rate of *that
 //!   date* (a valuation, not a flow).
+//!
+//! Issue #20 adds the **net-worth** position reports (ADR-039): the
+//! as-of snapshot ([`ReportNetWorthQuery`] → [`ReportNetWorth`]) and
+//! the month-end history ([`ReportNetWorthHistoryQuery`] →
+//! [`ReportNetWorthHistory`]). Both merge the two valuation worlds
+//! *once each*: the cash side is the #19 ledger replay per account
+//! (negative balances are liabilities), the securities side is the
+//! T02 holdings valuation at the same date (converted into the
+//! account's currency). No backfill: every past date replays its own
+//! transactions and quotes.
 //!
 //! The securities side of the position axis reuses the portfolio
 //! history/valuation core (`crate::owned::PortfolioHistoryQuery` and
@@ -339,4 +350,191 @@ pub struct ReportBalances {
     /// One row per account (closed accounts included — their ledger
     /// keeps accruing until the close date).
     pub rows: Vec<ReportAccountBalance>,
+}
+// -- The net-worth reports (EPIC #27 / issue #20 — ADR-039) -------------------
+
+/// Normalised, validated parameters of the net-worth snapshot
+/// (issue #20): the as-of date is required, the base currency is
+/// optional (`None` = unconverted totals — the annual report's
+/// convention).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportNetWorthQuery {
+    /// The as-of date (ISO `YYYY-MM-DD`), **required**.
+    pub as_of: String,
+    /// The base currency (owned `currencies.id`): every converted
+    /// figure uses the newest rate effective on `as_of` (the #19
+    /// valuation rule — one dated rate per valuation).
+    pub base_currency: Option<i64>,
+}
+
+impl ReportNetWorthQuery {
+    /// Builds a query from raw client parameters, validating the date
+    /// (the [`ReportBalancesQuery::new`] precedent).
+    pub fn new(as_of: Option<String>, base_currency: Option<i64>) -> Result<Self> {
+        let as_of = normalise_date(as_of, "as_of")?
+            .ok_or_else(|| Error::InvalidParameter("'as_of' is required".into()))?;
+        Ok(Self { as_of, base_currency })
+    }
+}
+
+/// One account's net worth at a date (issue #20).
+///
+/// The account contributes **once** to each side: the cash leg is the
+/// #19 ledger replay (negative cash is a liability — a credit card's
+/// balance), the securities leg is the T02 holdings valuation at the
+/// same date (converted into the account's currency where the rate
+/// resolves). A position without an account lands in the
+/// `account_id = None` bucket (never dropped — "include historical
+/// positions, cash and debt once").
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct ReportNetWorthRow {
+    /// Owned `accounts.id`; `None` = the account-less positions
+    /// bucket (the UI labels it).
+    pub account_id: Option<i64>,
+    /// Account name; `None` on the bucket.
+    pub account_name: Option<String>,
+    /// The account kind; `None` on the bucket.
+    pub account_kind: Option<AccountKind>,
+    /// Owned `currencies.id` of the account (`None` = none / the
+    /// bucket, whose figures keep the securities' own currencies —
+    /// the unconverted-mix policy).
+    pub currency_id: Option<i64>,
+    /// ISO code, when known.
+    pub currency_iso: Option<String>,
+    /// Whether the account is closed (the row and its ledger stay —
+    /// the #19 rule).
+    pub closed: bool,
+    /// The ledger replay balance in the account's own currency
+    /// (signed: negative = debt).
+    pub cash: f64,
+    /// Σ the holdings' market values at `as_of`, in the account's
+    /// currency (converted where the rate resolves, raw otherwise —
+    /// [`ReportNetWorthRow::fx_missing`] says when a raw figure was
+    /// used). `0.0` without positions.
+    pub securities: f64,
+    /// True when a position had no valid quote at `as_of` (its value
+    /// stays out of `securities` — never silently zero, T10).
+    pub price_missing: bool,
+    /// True when a position's value existed but no FX rate dated on
+    /// or before `as_of` resolved (the raw figure stands in).
+    pub fx_missing: bool,
+    /// Σ of the positive legs (cash and securities), own currency.
+    pub assets: f64,
+    /// Σ of the absolute value of the negative legs, own currency.
+    pub liabilities: f64,
+    /// `assets − liabilities`, own currency.
+    pub value: f64,
+    /// The row converted to the base currency at the newest rate
+    /// effective on `as_of`; `None` when no rate resolves (or the row
+    /// has no currency) — [`ReportNetWorth::complete`] is then
+    /// `false`.
+    pub value_base: Option<f64>,
+}
+
+/// The net-worth snapshot (issue #20): the per-account rows at a date
+/// plus the report totals. With a base currency the totals sum the
+/// converted values; without one they are the unconverted sums (the
+/// annual report's convention — every figure keeps its own currency
+/// and the sum is best-effort).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct ReportNetWorth {
+    /// The as-of date (echoed).
+    pub as_of: String,
+    /// The base currency the figures are converted to (echoed).
+    pub base_currency_id: Option<i64>,
+    /// `false` when a row needed a conversion and no rate resolved
+    /// on `as_of`. Trivially `true` without a base currency.
+    pub complete: bool,
+    /// One row per account (closed accounts included) plus, when any
+    /// position is account-less, one `account_id = None` bucket.
+    /// Ordered by account name, the bucket last.
+    pub rows: Vec<ReportNetWorthRow>,
+    /// Σ the rows' assets (base currency when selected, otherwise
+    /// unconverted).
+    pub assets: f64,
+    /// Σ the rows' liabilities (same convention).
+    pub liabilities: f64,
+    /// `assets − liabilities` (same convention) — the headline
+    /// figure.
+    pub net_worth: f64,
+}
+
+/// Normalised, validated parameters of the net-worth history
+/// (issue #20): the inclusive ISO range — `to` is required, `from`
+/// optional (`None` = the earliest covered date, resolved by the
+/// persistence layer). The grid is **one point per month**: each
+/// point is that month's month-end balance **capped at `to`** (a
+/// partial month is the capped last bar, never interpolated).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportNetWorthHistoryQuery {
+    /// Inclusive start date (ISO); `None` = the earliest covered date.
+    pub from: Option<String>,
+    /// Inclusive end date (ISO); the month-end grid is capped at it.
+    pub to: String,
+    /// The base currency (owned `currencies.id`), as the snapshot.
+    pub base_currency: Option<i64>,
+}
+
+impl ReportNetWorthHistoryQuery {
+    /// Builds a query from raw client parameters, validating dates
+    /// and the range direction (the [`crate::owned::PortfolioHistoryQuery`]
+    /// precedent).
+    pub fn new(
+        from: Option<String>,
+        to: Option<String>,
+        base_currency: Option<i64>,
+    ) -> Result<Self> {
+        let from = normalise_date(from, "from")?;
+        let to = normalise_date(to, "to")?
+            .ok_or_else(|| Error::InvalidParameter("'to' is required".into()))?;
+        if let Some(from) = &from {
+            if from > &to {
+                return Err(Error::InvalidParameter(format!(
+                    "'from' ({from}) must be <= 'to' ({to})"
+                )));
+            }
+        }
+        Ok(Self { from, to, base_currency })
+    }
+}
+
+/// One month of the net-worth history (issue #20): the month-end
+/// snapshot totals, capped at the query's `to`.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct ReportNetWorthHistoryPoint {
+    /// The month the bar belongs to (`YYYY-MM`) — the bar's identity.
+    pub period: String,
+    /// The snapshot date the totals were struck at: the month-end,
+    /// or `to` when the month-end lies past it (the partial month).
+    pub as_of: String,
+    /// Σ assets (base currency when selected, otherwise unconverted).
+    pub assets: f64,
+    /// Σ liabilities (same convention).
+    pub liabilities: f64,
+    /// `assets − liabilities` (same convention) — the bar's height.
+    pub net_worth: f64,
+    /// The snapshot's completeness flag at that date (a missing price
+    /// or rate marks the bar).
+    pub complete: bool,
+}
+
+/// The net-worth history (issue #20): one point per month over
+/// `[from, to]`, chronologically ordered — the chart's payload. The
+/// grid is built by the persistence layer from the month ends; every
+/// point replays its own date (no backfill from current balances).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct ReportNetWorthHistory {
+    /// Inclusive start of the series (ISO) — the requested `from`,
+    /// or the earliest month the ledger covers when the request
+    /// omitted it (echoed, resolved).
+    pub from: String,
+    /// Inclusive end of the requested range (ISO), echoed.
+    pub to: String,
+    /// The base currency the figures are converted to (echoed).
+    pub base_currency_id: Option<i64>,
+    /// `false` when **any** point is incomplete (the partial-coverage
+    /// label; every point carries its own flag too).
+    pub complete: bool,
+    /// One point per month, oldest first.
+    pub points: Vec<ReportNetWorthHistoryPoint>,
 }

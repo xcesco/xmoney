@@ -17,7 +17,10 @@ use utoipa::ToSchema;
 use crate::domain::Amount;
 use crate::market_data::HistoryPoint;
 use crate::portfolio::{HoldingLot, HoldingsReport, PortfolioHistory};
-use crate::reports::{ReportActivity, ReportActivityQuery, ReportBalances, ReportBalancesQuery};
+use crate::reports::{
+    ReportActivity, ReportActivityQuery, ReportBalances, ReportBalancesQuery, ReportNetWorth,
+    ReportNetWorthHistory, ReportNetWorthHistoryQuery, ReportNetWorthQuery,
+};
 use crate::repository::{normalise_date, PageQuery};
 use crate::{Error, Result};
 
@@ -2167,6 +2170,20 @@ pub trait OwnedAccess: Send + Sync {
     /// replayed up to the as-of date, converted with the newest rate
     /// effective on that date.
     fn report_balances(&self, query: &ReportBalancesQuery) -> Result<ReportBalances>;
+
+    /// The net-worth snapshot (issue #20): per-account cash (the #19
+    /// ledger replay — negative cash is a liability) merged once with
+    /// the T02 holdings valuation at the same date, assets/liabilities
+    /// split, optional base-currency conversion at the as-of rate.
+    fn report_net_worth(&self, query: &ReportNetWorthQuery) -> Result<ReportNetWorth>;
+
+    /// The net-worth history (issue #20): one month-end snapshot per
+    /// month over `[from, to]`, the month ends capped at `to` (a
+    /// partial month is the capped last bar — never interpolated).
+    fn report_net_worth_history(
+        &self,
+        query: &ReportNetWorthHistoryQuery,
+    ) -> Result<ReportNetWorthHistory>;
 
     /// Sets the clearing status of a transaction (Task 007).
     fn set_transaction_status(&self, id: i64, status: TransactionStatus) -> Result<OwnedTransaction>;

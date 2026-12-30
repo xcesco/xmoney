@@ -1,4 +1,5 @@
-//! The reporting queries (EPIC #27 / issue #19 — ADR-037).
+//! The reporting queries (EPIC #27 / issues #19–#20 — ADR-037,
+//! ADR-039).
 //!
 //! A **second** `impl OwnedAccess for OwnedDatabase` block (the trait
 //! is implemented across modules, never duplicated):
@@ -19,6 +20,14 @@
 //!   views reconcilable), converted with the newest rate effective on
 //!   `as_of` (a valuation uses one dated rate; a *flow* uses each
 //!   flow's own date).
+//! * [`report_net_worth`](OwnedAccess::report_net_worth) /
+//!   [`report_net_worth_history`](OwnedAccess::report_net_worth_history)
+//!   — the **net-worth** pair (issue #20): the same replay merged
+//!   **once** with the T02 holdings valuation at the same date (the
+//!   cash leg is [`BALANCES_SELECT`], the securities leg is
+//!   `OwnedAccess::holdings` — no second valuation engine). The
+//!   history folds one month-end snapshot per month, the month ends
+//!   capped at `to` (a partial month is the capped last bar).
 //!
 //! The securities side of the position axis reuses the portfolio
 //! core (`PortfolioHistoryQuery`) — no second valuation engine.
@@ -34,10 +43,12 @@
 use std::collections::BTreeMap;
 
 use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection};
-use xmoney_core::owned::AccountKind;
+use xmoney_core::owned::{AccountKind, OwnedAccess, PortfolioQuery};
 use xmoney_core::reports::{
     ReportAccountBalance, ReportActivity, ReportActivityQuery, ReportActivityRow, ReportBalances,
-    ReportBalancesQuery, ReportCurrencySubtotal, ReportGroupBy,
+    ReportBalancesQuery, ReportCurrencySubtotal, ReportGroupBy, ReportNetWorth,
+    ReportNetWorthHistory, ReportNetWorthHistoryPoint, ReportNetWorthHistoryQuery,
+    ReportNetWorthQuery, ReportNetWorthRow,
 };
 use xmoney_core::Result;
 
@@ -602,6 +613,390 @@ pub(crate) fn balances(db: &OwnedDatabase, q: &ReportBalancesQuery) -> Result<Re
         })
 }
 
+// -- The net-worth reports (issue #20 — ADR-039) -------------------------------
+
+/// The maximum number of monthly bars (20 years) — the portfolio
+/// grid's `MAX_POINTS` precedent. A longer request clamps its start
+/// forward (the echo says the resolved month, never the request).
+const MAX_NW_POINTS: i64 = 240;
+
+/// The length of a proleptic Gregorian month (leap-year aware) — the
+/// `days_in_month` of `xmoney-core` is private; the month-end grid
+/// keeps this pure copy (the no-crate calendar arithmetic rule).
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ => {
+            if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
+    }
+}
+
+/// The ISO month-end of `(year, month)`.
+fn month_end(year: i64, month: i64) -> String {
+    format!("{year:04}-{month:02}-{:02}", days_in_month(year, month))
+}
+
+/// The absolute month index (`year * 12 + month - 1`) of an ISO date
+/// — the grid's walk key. Both dates are validated upstream.
+fn month_index(date: &str) -> i64 {
+    let year: i64 = date[..4].parse().unwrap_or(0);
+    let month: i64 = date[5..7].parse().unwrap_or(0);
+    year * 12 + month - 1
+}
+
+/// The assets/liabilities split of one account's two legs (the Money
+/// sign convention: a negative cash balance — a credit card's — is a
+/// liability; a negative securities leg would be too, though the
+/// holdings replay excludes closed positions).
+fn split_legs(cash_minor: i64, securities_minor: i64) -> (i64, i64) {
+    let assets = cash_minor.max(0) + securities_minor.max(0);
+    let liabilities = (-cash_minor).max(0) + (-securities_minor).max(0);
+    (assets, liabilities)
+}
+
+/// The securities leg aggregated per account (the fold's input): the
+/// Σ of the holdings' market values at `as_of` in the account's
+/// currency (`converted_value`, falling back to the raw `value` when
+/// no rate resolves — the flag says so), plus the two missing flags.
+#[derive(Default)]
+struct SecAgg {
+    value_minor: i64,
+    price_missing: bool,
+    fx_missing: bool,
+}
+
+/// One cash row of [`BALANCES_SELECT`] (the fold's input).
+type CashRow = (i64, String, String, bool, Option<i64>, Option<String>, i64);
+
+/// The cash leg: the #19 replay, verbatim (same SQL constant — the
+/// undated sentinel rule and the ordering come along for free).
+fn cash_legs(conn: &Connection, as_of: &str) -> Result<Vec<CashRow>> {
+    let mut stmt = conn.prepare(BALANCES_SELECT).map_err(map_err)?;
+    let rows = stmt
+        .query_map(params![as_of], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, bool>(3)?,
+                row.get::<_, Option<i64>>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, i64>(6)?,
+            ))
+        })
+        .map_err(map_err)?;
+    rows.collect::<std::result::Result<Vec<_>, _>>().map_err(map_err)
+}
+
+/// The securities leg: the T02 holdings valuation at `as_of`, folded
+/// per account. A position without a valid quote contributes **zero**
+/// and raises `price_missing` (never silently zero — T10); the raw
+/// `value` stands in when the FX rate does not resolve (the
+/// `fx_missing` flag travels).
+fn securities_legs(db: &OwnedDatabase, as_of: &str) -> Result<BTreeMap<Option<i64>, SecAgg>> {
+    let holdings = db.holdings(&PortfolioQuery {
+        as_of: as_of.to_string(),
+    })?;
+    let mut by_account: BTreeMap<Option<i64>, SecAgg> = BTreeMap::new();
+    for position in &holdings.positions {
+        let agg = by_account.entry(position.account_id).or_default();
+        match &position.value {
+            None => agg.price_missing = true,
+            Some(_) => {
+                let figure = position
+                    .converted_value
+                    .as_ref()
+                    .or(position.value.as_ref())
+                    .expect("value matched Some above");
+                agg.value_minor += figure.minor_units();
+                agg.fx_missing |= position.fx_missing;
+            }
+        }
+    }
+    Ok(by_account)
+}
+
+/// Builds one row's figures from its two legs (the snapshot fold's
+/// per-row core, shared by the account rows and the bucket).
+fn row_figures(
+    cash_minor: i64,
+    agg: Option<&SecAgg>,
+    currency_id: Option<i64>,
+    base_currency: Option<i64>,
+    timeline: Option<&FxTimeline>,
+    as_of: &str,
+    complete: &mut bool,
+) -> (f64, f64, f64, Option<f64>, i64, i64) {
+    let securities_minor = agg.map(|a| a.value_minor).unwrap_or(0);
+    let (assets_minor, liabilities_minor) = split_legs(cash_minor, securities_minor);
+    let value_minor = cash_minor + securities_minor;
+    let value_base = match (timeline, base_currency, currency_id) {
+        (Some(tl), Some(base), Some(cur)) => {
+            match convert_flow(value_minor, Some(cur), Some(base), as_of, tl) {
+                Some(converted) => Some(units(converted)),
+                None => {
+                    *complete = false;
+                    None
+                }
+            }
+        }
+        (_, Some(_), None) => {
+            *complete = false;
+            None
+        }
+        _ => None,
+    };
+    (
+        units(assets_minor),
+        units(liabilities_minor),
+        units(value_minor),
+        value_base,
+        assets_minor,
+        liabilities_minor,
+    )
+}
+
+/// The net-worth snapshot (the [`OwnedAccess::report_net_worth`]
+/// body — same E0119 delegation as [`activity`]/[`balances`]).
+pub(crate) fn net_worth(db: &OwnedDatabase, q: &ReportNetWorthQuery) -> Result<ReportNetWorth> {
+    net_worth_at(db, &q.as_of, q.base_currency)
+}
+
+/// The net-worth snapshot at one date (issue #20): the cash leg
+/// ([`BALANCES_SELECT`], verbatim) merged once with the securities leg
+/// ([`OwnedAccess::holdings`] at the same date). The totals sum the
+/// converted legs when a base currency is set, the unconverted legs
+/// otherwise (the annual report's convention).
+pub(crate) fn net_worth_at(
+    db: &OwnedDatabase,
+    as_of: &str,
+    base_currency: Option<i64>,
+) -> Result<ReportNetWorth> {
+    let conn = db.connect()?;
+    let cash = cash_legs(&conn, as_of)?;
+    let securities = securities_legs(db, as_of)?;
+    let timeline = match base_currency {
+        Some(_) => Some(fx_timeline(&conn)?),
+        None => None,
+    };
+
+    let mut complete = true;
+    let mut rows = Vec::with_capacity(cash.len() + 1);
+    let mut assets_total = 0.0f64;
+    let mut liabilities_total = 0.0f64;
+
+    for (account_id, name, kind, closed, currency_id, currency_iso, cash_minor) in cash {
+        // The CHECK confines the column to the five spellings; the
+        // fallthrough keeps a corrupted row honest (the `balances()`
+        // precedent).
+        let account_kind = match kind.as_str() {
+            "cash" => AccountKind::Cash,
+            "credit" => AccountKind::Credit,
+            "investment" => AccountKind::Investment,
+            "other" => AccountKind::Other,
+            _ => AccountKind::Bank,
+        };
+        let agg = securities.get(&Some(account_id));
+        let (assets, liabilities, value, value_base, assets_minor, liabilities_minor) =
+            row_figures(
+                cash_minor, agg, currency_id, base_currency, timeline.as_ref(), as_of, &mut complete,
+            );
+        accumulate_totals(
+            base_currency,
+            timeline.as_ref(),
+            currency_id,
+            as_of,
+            assets_minor,
+            liabilities_minor,
+            assets,
+            liabilities,
+            &mut assets_total,
+            &mut liabilities_total,
+        );
+        rows.push(ReportNetWorthRow {
+            account_id: Some(account_id),
+            account_name: Some(name),
+            account_kind: Some(account_kind),
+            currency_id,
+            currency_iso,
+            closed,
+            cash: units(cash_minor),
+            securities: units(agg.map(|a| a.value_minor).unwrap_or(0)),
+            price_missing: agg.is_some_and(|a| a.price_missing),
+            fx_missing: agg.is_some_and(|a| a.fx_missing),
+            assets,
+            liabilities,
+            value,
+            value_base,
+        });
+    }
+
+    // The account-less positions bucket (never dropped — "include
+    // historical positions, cash and debt once"), ordered last.
+    if let Some(agg) = securities.get(&None) {
+        let (assets, liabilities, value, value_base, assets_minor, liabilities_minor) =
+            row_figures(0, Some(agg), None, base_currency, timeline.as_ref(), as_of, &mut complete);
+        accumulate_totals(
+            base_currency,
+            timeline.as_ref(),
+            None,
+            as_of,
+            assets_minor,
+            liabilities_minor,
+            assets,
+            liabilities,
+            &mut assets_total,
+            &mut liabilities_total,
+        );
+        rows.push(ReportNetWorthRow {
+            account_id: None,
+            account_name: None,
+            account_kind: None,
+            currency_id: None,
+            currency_iso: None,
+            closed: false,
+            cash: 0.0,
+            securities: units(agg.value_minor),
+            price_missing: agg.price_missing,
+            fx_missing: agg.fx_missing,
+            assets,
+            liabilities,
+            value,
+            value_base,
+        });
+    }
+
+    Ok(ReportNetWorth {
+        as_of: as_of.to_string(),
+        base_currency_id: base_currency,
+        complete,
+        rows,
+        assets: assets_total,
+        liabilities: liabilities_total,
+        net_worth: assets_total - liabilities_total,
+    })
+}
+
+/// Adds one row's legs to the report totals. Without a base currency
+/// the raw legs sum (the unconverted-mix policy — every figure keeps
+/// its own currency). With one, the legs convert at the same dated
+/// rate as the row's `value_base`; a row that cannot convert (no
+/// currency, or no rate — `complete` already false) keeps its legs
+/// out of the base totals rather than mixing currencies silently.
+#[allow(clippy::too_many_arguments)]
+fn accumulate_totals(
+    base_currency: Option<i64>,
+    timeline: Option<&FxTimeline>,
+    currency_id: Option<i64>,
+    as_of: &str,
+    assets_minor: i64,
+    liabilities_minor: i64,
+    assets: f64,
+    liabilities: f64,
+    assets_total: &mut f64,
+    liabilities_total: &mut f64,
+) {
+    match (base_currency, timeline, currency_id) {
+        (None, _, _) => {
+            *assets_total += assets;
+            *liabilities_total += liabilities;
+        }
+        (Some(base), Some(tl), Some(cur)) => {
+            if let (Some(a), Some(l)) = (
+                convert_flow(assets_minor, Some(cur), Some(base), as_of, tl),
+                convert_flow(liabilities_minor, Some(cur), Some(base), as_of, tl),
+            ) {
+                *assets_total += units(a);
+                *liabilities_total += units(l);
+            }
+        }
+        // Base set, row unconvertible: the legs stay out (flagged).
+        (Some(_), _, _) => {}
+    }
+}
+
+/// The net-worth history (issue #20): one month-end snapshot per
+/// month over `[from, to]`, the month ends capped at `to` (the
+/// partial month is the capped last bar). Every point replays its own
+/// date — no backfill from current balances.
+pub(crate) fn net_worth_history(
+    db: &OwnedDatabase,
+    q: &ReportNetWorthHistoryQuery,
+) -> Result<ReportNetWorthHistory> {
+    let conn = db.connect()?;
+    // The coverage start when `from` is omitted: the earliest dated
+    // transaction, else the month of `to` (an empty ledger is one
+    // honest bar).
+    let start = match &q.from {
+        Some(from) => from.clone(),
+        None => {
+            let earliest: Option<String> = conn
+                .query_row(
+                    "SELECT MIN(date) FROM transactions WHERE date IS NOT NULL",
+                    [],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .map_err(map_err)?;
+            match earliest {
+                Some(date) => date,
+                None => format!("{}-01", &q.to[..7]),
+            }
+        }
+    };
+
+    let end_idx = month_index(&q.to);
+    let start_idx = month_index(&start).max(end_idx.saturating_sub(MAX_NW_POINTS - 1));
+    let from_echo = match &q.from {
+        Some(from) => from.clone(),
+        None => {
+            let year = start_idx.div_euclid(12);
+            let month = start_idx.rem_euclid(12) + 1;
+            format!("{year:04}-{month:02}-01")
+        }
+    };
+
+    let mut points = Vec::new();
+    let mut complete = true;
+    for idx in start_idx..=end_idx {
+        let year = idx.div_euclid(12);
+        let month = idx.rem_euclid(12) + 1;
+        let month_end_date = month_end(year, month);
+        // The cap: a month-end past `to` is struck AT `to` (the
+        // partial month — ISO dates compare lexicographically).
+        let as_of = if month_end_date < q.to {
+            month_end_date
+        } else {
+            q.to.clone()
+        };
+        let snapshot = net_worth_at(db, &as_of, q.base_currency)?;
+        if !snapshot.complete {
+            complete = false;
+        }
+        points.push(ReportNetWorthHistoryPoint {
+            period: format!("{year:04}-{month:02}"),
+            as_of,
+            assets: snapshot.assets,
+            liabilities: snapshot.liabilities,
+            net_worth: snapshot.net_worth,
+            complete: snapshot.complete,
+        });
+    }
+
+    Ok(ReportNetWorthHistory {
+        from: from_echo,
+        to: q.to.clone(),
+        base_currency_id: q.base_currency,
+        complete,
+        points,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
@@ -649,6 +1044,20 @@ mod tests {
     /// Rates: EUR→USD 2.0 from 2026-01-01 (the flow dates use it),
     /// 4.0 from 2026-06-01 (the future guard — never used); EUR→ITL
     /// 1000.0 from 2001-01-10.
+    ///
+    /// The issue #20 side (net worth): security 201 carries **no**
+    /// observation (the `price_missing` probe); the positions table
+    /// feeds the holdings **fallback** (transaction 7 has no
+    /// investment_details, so the replay touches no key):
+    ///
+    /// | position | security | account  | qty | notes                  |
+    /// |----------|----------|----------|-----|------------------------|
+    /// | 1        | 200      | 1 (EUR)  | 3   | valued (quotes below)  |
+    /// | 2        | 200      | (none)   | 2   | the account-less bucket|
+    /// | 3        | 201      | 1 (EUR)  | 5   | price_missing          |
+    ///
+    /// Quotes of 200: 100.00 from 2026-01-01, 200.00 from 2026-03-01
+    /// (the historical-price-change probe).
     fn seeded(tag: &str) -> OwnedDatabase {
         let path = temp_path(tag);
         let owned = OwnedDatabase::open(&path).expect("open");
@@ -674,7 +1083,15 @@ mod tests {
                  (3, 30, 'Conto ITL chiuso', 3, 'bank', 1),
                  (4, 40, 'Conto TEST', 4, 'other', 0);
              INSERT INTO securities (id, source_id, name, symbol, currency_id) VALUES
-                 (200, 200, 'Indice Test', '$T:IDX', 1);
+                 (200, 200, 'Indice Test', '$T:IDX', 1),
+                 (201, 201, 'Senza Quota', NULL, 1);
+             INSERT INTO positions (id, source_id, security_id, account_id, quantity) VALUES
+                 (1, 300, 200, 1, 3.0),
+                 (2, 301, 200, NULL, 2.0),
+                 (3, 302, 201, 1, 5.0);
+             INSERT INTO price_observations (id, source_id, security_id, date, price_minor, source) VALUES
+                 (1, 400, 200, '2026-01-01', 1000000, NULL),
+                 (2, 401, 200, '2026-03-01', 2000000, NULL);
              INSERT INTO transactions (id, source_id, account_id, category_id, payee_id, date, amount_minor, security_id) VALUES
                  (1, 1000, 1, 12, 101, '2026-01-10', 20000000, NULL),
                  (2, 1001, 1, 10, 100, '2026-01-20', -800000, NULL),
@@ -997,5 +1414,260 @@ mod tests {
         assert!(matches!(err, xmoney_core::Error::InvalidParameter(_)), "{err:?}");
         let err = ReportBalancesQuery::new(Some("15/03/2026".into()), None).expect_err("shape");
         assert!(matches!(err, xmoney_core::Error::InvalidParameter(_)), "{err:?}");
+
+        // The net-worth queries validate the same way (plus the
+        // history's range direction).
+        let err = ReportNetWorthQuery::new(None, None).expect_err("none");
+        assert!(matches!(err, xmoney_core::Error::InvalidParameter(_)), "{err:?}");
+        let err = ReportNetWorthHistoryQuery::new(
+            Some("2026-03-01".into()), Some("2026-01-01".into()), None,
+        )
+        .expect_err("reversed");
+        assert!(matches!(err, xmoney_core::Error::InvalidParameter(_)), "{err:?}");
+        let err = ReportNetWorthHistoryQuery::new(None, None, None).expect_err("no to");
+        assert!(matches!(err, xmoney_core::Error::InvalidParameter(_)), "{err:?}");
+    }
+
+    fn snapshot(owned: &OwnedDatabase, as_of: &str, base: Option<i64>) -> ReportNetWorth {
+        owned
+            .report_net_worth(&ReportNetWorthQuery::new(Some(as_of.into()), base).expect("query"))
+            .expect("report_net_worth")
+    }
+
+    fn history(
+        owned: &OwnedDatabase,
+        from: Option<&str>,
+        to: &str,
+    ) -> ReportNetWorthHistory {
+        owned
+            .report_net_worth_history(
+                &ReportNetWorthHistoryQuery::new(
+                    from.map(str::to_string),
+                    Some(to.into()),
+                    None,
+                )
+                .expect("query"),
+            )
+            .expect("report_net_worth_history")
+    }
+
+    /// The snapshot's pure calendar/split helpers (the month-end grid
+    /// and the sign split — no DB needed).
+    #[test]
+    fn net_worth_calendar_and_split_helpers() {
+        assert_eq!(month_end(2024, 2), "2024-02-29"); // leap
+        assert_eq!(month_end(2000, 2), "2000-02-29"); // the 400 rule
+        assert_eq!(month_end(2026, 2), "2026-02-28");
+        assert_eq!(month_end(2026, 12), "2026-12-31");
+        assert_eq!(month_index("2026-01-15"), 2026 * 12);
+        // A negative cash leg is a liability; a positive one is not.
+        assert_eq!(split_legs(-500, 300), (300, 500));
+        assert_eq!(split_legs(0, 0), (0, 0));
+    }
+
+    /// The snapshot without a base currency: the unconverted-mix
+    /// totals, the assets/liabilities split, the closed account's row,
+    /// the undated sentinel inside the replay, the `price_missing`
+    /// flag and the account-less bucket last.
+    #[test]
+    fn net_worth_snapshot_rows_flags_and_bucket() {
+        let owned = seeded("nw-snapshot");
+        let path = owned.path().to_path_buf();
+        let r = snapshot(&owned, "2026-01-31", None);
+
+        assert_eq!(r.as_of, "2026-01-31");
+        assert_eq!(r.base_currency_id, None);
+        assert!(r.complete);
+
+        // Four account rows (name order) + the bucket last.
+        assert_eq!(r.rows.len(), 5);
+        let names: Vec<Option<&str>> =
+            r.rows.iter().map(|row| row.account_name.as_deref()).collect();
+        assert_eq!(
+            names,
+            vec![
+                Some("Conto EUR"),
+                Some("Conto ITL chiuso"),
+                Some("Conto TEST"),
+                Some("Conto USD"),
+                None,
+            ]
+        );
+
+        let eur = r.rows.first().expect("eur");
+        // Cash 2000 − 80 − 25 (the undated sentinel counts; the March
+        // rows are future); securities 3 × 100.00 = 300.00 — and
+        // security 201's position raises price_missing (never a silent
+        // zero).
+        assert_eq!(eur.cash, 1895.0);
+        assert_eq!(eur.securities, 300.0);
+        assert_eq!(eur.assets, 2195.0);
+        assert_eq!(eur.liabilities, 0.0);
+        assert_eq!(eur.value, 2195.0);
+        assert_eq!(eur.value_base, None);
+        assert!(eur.price_missing);
+        assert!(!eur.fx_missing);
+        assert!(!eur.closed);
+        assert_eq!(eur.account_kind, Some(AccountKind::Bank));
+        assert_eq!(eur.currency_id, Some(1));
+        assert_eq!(eur.currency_iso.as_deref(), Some("EUR"));
+
+        let itl = r.rows.iter().find(|row| row.account_id == Some(3)).expect("itl");
+        assert!(itl.closed); // the closed account keeps its row
+        assert_eq!(itl.cash, 0.0);
+
+        let usd = r.rows.iter().find(|row| row.account_id == Some(2)).expect("usd");
+        assert_eq!(usd.cash, 0.0); // the February row is future
+
+        // The account-less bucket: 2 × 100.00, never dropped.
+        let bucket = r.rows.last().expect("bucket");
+        assert_eq!(bucket.account_id, None);
+        assert_eq!(bucket.account_name, None);
+        assert_eq!(bucket.account_kind, None);
+        assert_eq!(bucket.currency_id, None);
+        assert!(!bucket.closed);
+        assert_eq!(bucket.cash, 0.0);
+        assert_eq!(bucket.securities, 200.0);
+        assert!(!bucket.price_missing);
+
+        // Unconverted-mix totals: EUR + USD legs sum raw.
+        assert_eq!(r.assets, 2395.0);
+        assert_eq!(r.liabilities, 0.0);
+        assert_eq!(r.net_worth, 2395.0);
+
+        cleanup(&path);
+    }
+
+    /// The snapshot with a base currency: the per-row `value_base`
+    /// converts at the as-of rate (the future 4.0 never applies), the
+    /// transfer legs land in **both** accounts exactly once, the
+    /// negative TEST cash becomes a liability and leaves the base
+    /// totals (unconvertible), and the bucket (no currency) too.
+    #[test]
+    fn net_worth_snapshot_base_conversion() {
+        let owned = seeded("nw-base");
+        let path = owned.path().to_path_buf();
+        let r = snapshot(&owned, "2026-03-31", Some(1));
+
+        assert_eq!(r.base_currency_id, Some(1));
+        assert!(!r.complete); // TEST + the bucket cannot convert
+
+        let eur = r.rows.first().expect("eur");
+        // Cash includes the −500 transfer leg once (2000 − 80 − 500 −
+        // 25 − 1004.90); securities revalue at the 2026-03-01 quote
+        // (3 × 200.00 = 600.00) — the historical-price change lands.
+        assert_eq!(eur.cash, 390.1);
+        assert_eq!(eur.securities, 600.0);
+        assert_eq!(eur.value, 990.1);
+        assert_eq!(eur.value_base, Some(990.1)); // EUR = base: identity
+        assert!(eur.price_missing);
+
+        let usd = r.rows.iter().find(|row| row.account_id == Some(2)).expect("usd");
+        // The +500 transfer leg once (−100 + 500 = 400 USD) converts
+        // at 2.0 → 200.00 (the future 4.0 is never used).
+        assert_eq!(usd.cash, 400.0);
+        assert_eq!(usd.value_base, Some(200.0));
+
+        let test = r.rows.iter().find(|row| row.account_id == Some(4)).expect("test");
+        // Negative cash is a liability; no rate → no base figure and
+        // its legs leave the totals.
+        assert_eq!(test.cash, -10.0);
+        assert_eq!(test.liabilities, 10.0);
+        assert_eq!(test.value_base, None);
+
+        let bucket = r.rows.last().expect("bucket");
+        assert_eq!(bucket.securities, 400.0); // 2 × 200.00
+        assert_eq!(bucket.value_base, None); // no currency → unconvertible
+
+        // Base totals: 990.10 (EUR) + 0.00 (ITL) + 200.00 (USD); the
+        // TEST and bucket legs stay out.
+        assert_eq!(r.assets, 1190.1);
+        assert_eq!(r.liabilities, 0.0);
+        assert_eq!(r.net_worth, 1190.1);
+
+        cleanup(&path);
+    }
+
+    /// The history's month-end grid: coverage start from the earliest
+    /// dated transaction, the month ends struck at their ISO end, and
+    /// a partial month capped AT `to` (the last bar).
+    #[test]
+    fn net_worth_history_grid_and_partial_month() {
+        let owned = seeded("nw-history");
+        let path = owned.path().to_path_buf();
+        let r = history(&owned, None, "2026-02-15");
+
+        // The coverage start is the earliest dated transaction's month
+        // (2026-01-10 → 2026-01); the echo says the resolved month.
+        assert_eq!(r.from, "2026-01-01");
+        assert_eq!(r.to, "2026-02-15");
+        assert!(r.complete);
+        assert_eq!(r.points.len(), 2);
+
+        let jan = &r.points[0];
+        assert_eq!(jan.period, "2026-01");
+        assert_eq!(jan.as_of, "2026-01-31"); // the month end
+        assert_eq!(jan.net_worth, 2395.0);
+
+        let feb = &r.points[1];
+        assert_eq!(feb.period, "2026-02");
+        assert_eq!(feb.as_of, "2026-02-15"); // capped at `to`
+        // By 2026-02-15 the USD spend (−100, 2026-02-10) is a
+        // liability; the securities still carry the January quote.
+        assert_eq!(feb.assets, 2395.0);
+        assert_eq!(feb.liabilities, 100.0);
+        assert_eq!(feb.net_worth, 2295.0);
+
+        cleanup(&path);
+    }
+
+    /// The history replays **every** point at its own date: the
+    /// March quote revalues the positions (100.00 → 200.00), the
+    /// transfer legs move value between accounts, the undated
+    /// sentinel rides every snapshot.
+    #[test]
+    fn net_worth_history_tracks_price_changes() {
+        let owned = seeded("nw-price");
+        let path = owned.path().to_path_buf();
+        let r = history(&owned, Some("2026-01-01"), "2026-03-31");
+
+        assert_eq!(r.from, "2026-01-01"); // the echo is the request
+        assert_eq!(r.points.len(), 3);
+        let periods: Vec<&str> = r.points.iter().map(|p| p.period.as_str()).collect();
+        assert_eq!(periods, vec!["2026-01", "2026-02", "2026-03"]);
+        // The last point's month end equals `to` — struck AT `to`.
+        assert_eq!(r.points[2].as_of, "2026-03-31");
+
+        // January: the 100.00 quote (300 + 200 bucket).
+        assert_eq!(r.points[0].net_worth, 2395.0);
+        // February: the USD spend joins the liabilities (−100 −10
+        // TEST), the quote is still the January one.
+        assert_eq!(r.points[1].liabilities, 110.0);
+        assert_eq!(r.points[1].net_worth, 2285.0);
+        // March: the 200.00 quote revalues (600 + 400 bucket), the
+        // security purchase and the transfer legs move the cash.
+        assert_eq!(r.points[2].assets, 1790.1);
+        assert_eq!(r.points[2].liabilities, 10.0);
+        assert_eq!(r.points[2].net_worth, 1780.1);
+
+        cleanup(&path);
+    }
+
+    /// The 240-bar clamp: a longer request pulls its start forward
+    /// (the echo still says the request), the first bar is the
+    /// clamped month.
+    #[test]
+    fn net_worth_history_clamps_at_240_points() {
+        let owned = seeded("nw-clamp");
+        let path = owned.path().to_path_buf();
+        let r = history(&owned, Some("2000-01-01"), "2026-12-31");
+
+        assert_eq!(r.from, "2000-01-01"); // the request echo
+        assert_eq!(r.points.len(), MAX_NW_POINTS as usize);
+        assert_eq!(r.points[0].period, "2007-01"); // end − 239 months
+        assert_eq!(r.points[0].as_of, "2007-01-31");
+        assert_eq!(r.points.last().expect("last").period, "2026-12");
+
+        cleanup(&path);
     }
 }

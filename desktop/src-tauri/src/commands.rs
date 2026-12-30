@@ -1,6 +1,6 @@
 //! The typed IPC command surface (issue #2, item 3).
 //!
-//! One `#[tauri::command]` per frontend API method — the same 101
+//! One `#[tauri::command]` per frontend API method — the same 103
 //! operations the REST handlers serve, calling the **same** core
 //! services and the **same** transport-neutral [`ApiError`] codes, so
 //! the frontend's error branches (`isSourceMissing`, the 409/404/422
@@ -57,7 +57,10 @@ use xmoney_core::owned::{
     TransactionSplit, TransactionStatus,
 };
 use xmoney_core::portfolio::{HoldingLot, HoldingsReport, PortfolioHistory};
-use xmoney_core::reports::{ReportActivity, ReportActivityQuery, ReportBalances, ReportBalancesQuery};
+use xmoney_core::reports::{
+    ReportActivity, ReportActivityQuery, ReportBalances, ReportBalancesQuery, ReportNetWorth,
+    ReportNetWorthHistory, ReportNetWorthHistoryQuery, ReportNetWorthQuery,
+};
 
 /// A command's result: the same payload-or-`ApiError` pair the HTTP
 /// adapter answers with (its status map lives in `xmoney-api`).
@@ -609,6 +612,37 @@ pub async fn owned_report_balances(
     run(move || {
         ReportBalancesQuery::new(as_of, base_currency)
             .and_then(|query| owned.report_balances(&query))
+    })
+    .await
+}
+
+// -- Net worth (issue #20) ---------------------------------------------------
+
+#[tauri::command]
+pub async fn owned_report_net_worth(
+    state: State<'_, AppState>,
+    as_of: Option<String>,
+    base_currency: Option<i64>,
+) -> CmdResult<ReportNetWorth> {
+    let owned = state.owned.clone();
+    run(move || {
+        ReportNetWorthQuery::new(as_of, base_currency)
+            .and_then(|query| owned.report_net_worth(&query))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn owned_report_net_worth_history(
+    state: State<'_, AppState>,
+    from: Option<String>,
+    to: Option<String>,
+    base_currency: Option<i64>,
+) -> CmdResult<ReportNetWorthHistory> {
+    let owned = state.owned.clone();
+    run(move || {
+        ReportNetWorthHistoryQuery::new(from, to, base_currency)
+            .and_then(|query| owned.report_net_worth_history(&query))
     })
     .await
 }

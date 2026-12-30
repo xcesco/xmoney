@@ -112,6 +112,10 @@ import {
   ReportActivityParams,
   ReportBalances,
   ReportBalancesParams,
+  ReportNetWorth,
+  ReportNetWorthHistory,
+  ReportNetWorthHistoryParams,
+  ReportNetWorthParams,
 } from './models';
 
 /**
@@ -477,6 +481,22 @@ export class TauriApiService extends ApiService {
     return this.call<ReportBalances>(
       'owned_report_balances',
       pick(params, ['asOf', 'baseCurrency']),
+    );
+  }
+
+  override ownedReportNetWorth(params: ReportNetWorthParams): Observable<ReportNetWorth> {
+    return this.call<ReportNetWorth>(
+      'owned_report_net_worth',
+      pick(params, ['asOf', 'baseCurrency']),
+    );
+  }
+
+  override ownedReportNetWorthHistory(
+    params: ReportNetWorthHistoryParams,
+  ): Observable<ReportNetWorthHistory> {
+    return this.call<ReportNetWorthHistory>(
+      'owned_report_net_worth_history',
+      pick(params, ['from', 'to', 'baseCurrency']),
     );
   }
 

@@ -83,6 +83,10 @@ import {
   ReportActivityParams,
   ReportBalances,
   ReportBalancesParams,
+  ReportNetWorth,
+  ReportNetWorthHistory,
+  ReportNetWorthHistoryParams,
+  ReportNetWorthParams,
 } from './models';
 
 const API_BASE = '/api/v1';
@@ -472,6 +476,34 @@ export class ApiService {
     if (params.baseCurrency !== undefined)
       httpParams = httpParams.set('base_currency', params.baseCurrency);
     return this.http.get<ReportBalances>(`${API_BASE}/owned/reports/balances`, {
+      params: httpParams,
+    });
+  }
+
+  /** The net-worth snapshot (issue #20): the per-account cash +
+   * securities legs at a required as-of date, split into assets and
+   * liabilities by sign, optionally converted to a base currency with
+   * the newest rate effective on that date. */
+  ownedReportNetWorth(params: ReportNetWorthParams): Observable<ReportNetWorth> {
+    let httpParams = new HttpParams().set('as_of', params.asOf);
+    if (params.baseCurrency !== undefined)
+      httpParams = httpParams.set('base_currency', params.baseCurrency);
+    return this.http.get<ReportNetWorth>(`${API_BASE}/owned/reports/net-worth`, {
+      params: httpParams,
+    });
+  }
+
+  /** The net-worth history (issue #20): one month-end snapshot per
+   * month over `[from, to]`, the partial month capped AT `to` — each
+   * point replays its own date (no backfill from current balances). */
+  ownedReportNetWorthHistory(
+    params: ReportNetWorthHistoryParams,
+  ): Observable<ReportNetWorthHistory> {
+    let httpParams = new HttpParams().set('to', params.to);
+    if (params.from !== undefined) httpParams = httpParams.set('from', params.from);
+    if (params.baseCurrency !== undefined)
+      httpParams = httpParams.set('base_currency', params.baseCurrency);
+    return this.http.get<ReportNetWorthHistory>(`${API_BASE}/owned/reports/net-worth/history`, {
       params: httpParams,
     });
   }

@@ -46,6 +46,8 @@ pub use owned::{
 };
 pub use reports::{
     ReportAccountBalance, ReportActivity, ReportActivityQuery, ReportActivityRow,
-    ReportBalances, ReportBalancesQuery, ReportCurrencySubtotal, ReportGroupBy,
+    ReportBalances, ReportBalancesQuery, ReportCurrencySubtotal, ReportGroupBy, ReportNetWorth,
+    ReportNetWorthHistory, ReportNetWorthHistoryPoint, ReportNetWorthHistoryQuery,
+    ReportNetWorthQuery, ReportNetWorthRow,
 };
 pub use service::DatabaseService;

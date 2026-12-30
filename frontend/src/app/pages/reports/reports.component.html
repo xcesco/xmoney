@@ -573,6 +573,252 @@
               }
             </section>
           }
+          @case ('networth') {
+            <!-- --- Net-worth snapshot: cash + securities per account (issue #20) -->
+            <section class="section">
+              <div class="controls-row" data-testid="networth-controls">
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('reports.asof') }}</mat-label>
+                  <input
+                    matInput
+                    type="date"
+                    [value]="asOf()"
+                    (change)="setAsOf($any($event.target).value)"
+                    data-testid="networth-asof"
+                  />
+                </mat-form-field>
+                <!-- The contributing account balances: the position
+                     report of the same date (issue #19's view). -->
+                <button
+                  mat-stroked-button
+                  type="button"
+                  data-testid="networth-balances-link"
+                  (click)="select('balances')"
+                >
+                  <span class="material-symbols-outlined" aria-hidden="true">account_balance</span>
+                  {{ settings.t('reports.networth.linkBalances') }}
+                </button>
+              </div>
+
+              @if (nwLoading()) {
+                <div class="state-block" data-testid="networth-loading">
+                  <mat-progress-spinner mode="indeterminate" diameter="36" />
+                </div>
+              } @else if (nwError(); as message) {
+                <div class="section-error" data-testid="networth-error">
+                  <p class="section-error__detail">{{ message }}</p>
+                  <button mat-stroked-button type="button" (click)="applyNetWorth()">
+                    {{ settings.t('common.retry') }}
+                  </button>
+                </div>
+              } @else if (netWorth(); as report) {
+                @if (report.rows.length === 0) {
+                  <xm-empty-state
+                    icon="savings"
+                    [title]="settings.t('reports.networth.empty.title')"
+                    data-testid="networth-empty"
+                  />
+                } @else {
+                  <xm-bar-chart
+                    [points]="netWorthChartPoints()"
+                    [label]="activeTitle()"
+                    [currency]="baseIso()"
+                    data-testid="networth-chart"
+                  />
+                  <div class="table-scroll">
+                    <table class="row-table" data-testid="networth-table">
+                      <tr class="head-row">
+                        <th>{{ settings.t('reports.account') }}</th>
+                        <th>{{ settings.t('reports.kind') }}</th>
+                        <th class="num">{{ settings.t('reports.networth.cash') }}</th>
+                        <th class="num">{{ settings.t('reports.networth.securities') }}</th>
+                        <th class="num">{{ settings.t('reports.networth.assets') }}</th>
+                        <th class="num">{{ settings.t('reports.networth.liabilities') }}</th>
+                        <th class="num">{{ settings.t('reports.net') }}</th>
+                        @if (baseCurrency() !== null) {
+                          <th class="num">{{ settings.t('reports.baseCurrency') }}</th>
+                        }
+                      </tr>
+                      @for (row of report.rows; track row.account_id ?? 'bucket') {
+                        <tr
+                          class="networth-row"
+                          data-testid="networth-row"
+                          [attr.data-id]="row.account_id"
+                        >
+                          <td>
+                            {{ row.account_name ?? settings.t('reports.bucket.account') }}
+                            @if (row.closed) {
+                              <xm-badge
+                                [label]="settings.t('accounts.status.closed')"
+                                tone="neutral"
+                              />
+                            }
+                            @if (row.price_missing) {
+                              <xm-badge
+                                [label]="settings.t('reports.networth.priceMissing')"
+                                tone="warning"
+                              />
+                            }
+                            @if (row.fx_missing) {
+                              <xm-badge
+                                [label]="settings.t('reports.networth.fxMissing')"
+                                tone="warning"
+                              />
+                            }
+                          </td>
+                          <td>
+                            {{ row.account_kind === null ? '—' : kindLabel(row.account_kind) }}
+                          </td>
+                          <td class="num">
+                            <xm-amount [value]="row.cash" [currency]="row.currency_iso" />
+                          </td>
+                          <td class="num">
+                            <xm-amount [value]="row.securities" [currency]="row.currency_iso" />
+                          </td>
+                          <td class="num">
+                            <xm-amount [value]="row.assets" [currency]="row.currency_iso" />
+                          </td>
+                          <td class="num">
+                            <xm-amount [value]="row.liabilities" [currency]="row.currency_iso" />
+                          </td>
+                          <td class="num">
+                            <xm-amount [value]="row.value" [currency]="row.currency_iso" />
+                          </td>
+                          @if (baseCurrency() !== null) {
+                            <td class="num" data-testid="networth-base">
+                              <xm-amount [value]="row.value_base" [currency]="baseIso()" />
+                            </td>
+                          }
+                        </tr>
+                      }
+                      <tr class="total-row" data-testid="networth-total">
+                        <td>{{ settings.t('reports.activity.total') }}</td>
+                        <td></td>
+                        <td></td>
+                        <td></td>
+                        <td class="num">
+                          <xm-amount [value]="report.assets" [currency]="baseIso()" />
+                        </td>
+                        <td class="num">
+                          <xm-amount [value]="report.liabilities" [currency]="baseIso()" />
+                        </td>
+                        <td class="num">
+                          <xm-amount [value]="report.net_worth" [currency]="baseIso()" />
+                        </td>
+                        @if (baseCurrency() !== null) {
+                          <td></td>
+                        }
+                      </tr>
+                    </table>
+                  </div>
+                  @if (!report.complete) {
+                    <p class="report-note" data-testid="networth-incomplete">
+                      {{ settings.t('reports.networth.incomplete') }}
+                    </p>
+                  }
+                }
+              } @else {
+                <xm-empty-state
+                  icon="savings"
+                  [title]="settings.t('reports.networth.empty.title')"
+                  data-testid="networth-empty"
+                />
+              }
+            </section>
+          }
+          @case ('nwhistory') {
+            <!-- --- Net-worth history: month-end bars (issue #20) ----------------- -->
+            <section class="section">
+              <div class="controls-row" data-testid="nwhistory-controls">
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('reports.nwh.from') }}</mat-label>
+                  <input
+                    matInput
+                    type="date"
+                    [value]="activityFrom()"
+                    (change)="setCustomFrom($any($event.target).value)"
+                    data-testid="nwh-from"
+                  />
+                </mat-form-field>
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('reports.nwh.to') }}</mat-label>
+                  <input
+                    matInput
+                    type="date"
+                    [value]="activityTo()"
+                    (change)="setCustomTo($any($event.target).value)"
+                    data-testid="nwh-to"
+                  />
+                </mat-form-field>
+              </div>
+
+              @if (nwhLoading()) {
+                <div class="state-block" data-testid="nwhistory-loading">
+                  <mat-progress-spinner mode="indeterminate" diameter="36" />
+                </div>
+              } @else if (nwhError(); as message) {
+                <div class="section-error" data-testid="nwhistory-error">
+                  <p class="section-error__detail">{{ message }}</p>
+                  <button mat-stroked-button type="button" (click)="applyHistory()">
+                    {{ settings.t('common.retry') }}
+                  </button>
+                </div>
+              } @else if (netWorthHistory(); as history) {
+                @if (history.points.length === 0) {
+                  <xm-empty-state
+                    icon="trending_up"
+                    [title]="settings.t('reports.nwh.empty.title')"
+                    data-testid="nwhistory-empty"
+                  />
+                } @else {
+                  <xm-bar-chart
+                    [points]="historyChartPoints()"
+                    [label]="activeTitle()"
+                    [currency]="baseIso()"
+                    (select)="openSnapshotAt($event)"
+                    data-testid="nwhistory-chart"
+                  />
+                  <div class="table-scroll">
+                    <table class="row-table" data-testid="nwhistory-table">
+                      <tr class="head-row">
+                        <th>{{ settings.t('reports.nwh.period') }}</th>
+                        <th>{{ settings.t('reports.asof') }}</th>
+                        <th class="num">{{ settings.t('reports.networth.assets') }}</th>
+                        <th class="num">{{ settings.t('reports.networth.liabilities') }}</th>
+                        <th class="num">{{ settings.t('reports.net') }}</th>
+                      </tr>
+                      @for (point of history.points; track point.period) {
+                        <tr class="nwhistory-row" data-testid="nwhistory-row">
+                          <td>{{ point.period }}</td>
+                          <td>{{ point.as_of }}</td>
+                          <td class="num">
+                            <xm-amount [value]="point.assets" [currency]="baseIso()" />
+                          </td>
+                          <td class="num">
+                            <xm-amount [value]="point.liabilities" [currency]="baseIso()" />
+                          </td>
+                          <td class="num">
+                            <xm-amount [value]="point.net_worth" [currency]="baseIso()" />
+                          </td>
+                        </tr>
+                      }
+                    </table>
+                  </div>
+                  @if (!history.complete) {
+                    <p class="report-note" data-testid="nwhistory-incomplete">
+                      {{ settings.t('reports.nwh.incomplete') }}
+                    </p>
+                  }
+                }
+              } @else {
+                <xm-empty-state
+                  icon="trending_up"
+                  [title]="settings.t('reports.nwh.empty.title')"
+                  data-testid="nwhistory-empty"
+                />
+              }
+            </section>
+          }
         }
       </div>
     </div>

@@ -46,8 +46,16 @@ describe('report catalog registry', () => {
     expect(CATALOG.some((entry) => entry.id === DEFAULT_ENTRY_ID)).toBe(true);
   });
 
-  it('pins the deep-link contract ids (issue #13 and #16 targets)', () => {
-    for (const id of ['spending-category', 'spending-payee', 'balances', 'monthly', 'annual']) {
+  it('pins the deep-link contract ids (issue #13, #16 and #20 targets)', () => {
+    for (const id of [
+      'spending-category',
+      'spending-payee',
+      'balances',
+      'monthly',
+      'annual',
+      'net-worth',
+      'net-worth-history',
+    ]) {
       expect(CATALOG.some((entry) => entry.id === id)).toBe(true);
     }
   });
@@ -187,9 +195,13 @@ describe('entryViewState', () => {
     expect(state.to).toBe('');
   });
 
-  it('opens position/annual entries on their own views', () => {
+  it('opens position/annual/net-worth entries on their own views', () => {
     expect(entryViewState(entryOf('balances', []), '2026-12-30', keep).view).toBe('position');
     expect(entryViewState(entryOf('annual', []), '2026-12-30', keep).view).toBe('annual');
+    expect(entryViewState(entryOf('net-worth', []), '2026-12-30', keep).view).toBe('networth');
+    expect(
+      entryViewState(entryOf('net-worth-history', []), '2026-12-30', keep).view,
+    ).toBe('nwhistory');
   });
 });
 
@@ -287,7 +299,11 @@ describe('buildCatalogGroups', () => {
   it('drops the empty favourites group (the acceptance clause)', () => {
     const groups = buildCatalogGroups(t, [], 'annual');
     expect(groups.map((group) => group.id)).toEqual(['spending', 'availability', 'monthly']);
-    expect(groups.flatMap((group) => group.items)).toHaveLength(5);
+    expect(groups.flatMap((group) => group.items)).toHaveLength(7);
+    // The two issue-#20 entries live under the availability heading.
+    const availability = groups.find((group) => group.id === 'availability');
+    expect(availability?.items.map((item) => item.id)).toContain('net-worth');
+    expect(availability?.items.map((item) => item.id)).toContain('net-worth-history');
   });
 
   it('appends favourites under the favourites heading with the entry hint', () => {

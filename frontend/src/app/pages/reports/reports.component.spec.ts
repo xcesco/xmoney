@@ -14,6 +14,9 @@ import {
   ReportActivityRow,
   ReportBalances,
   ReportGroupBy,
+  ReportNetWorth,
+  ReportNetWorthHistory,
+  ReportNetWorthRow,
 } from '../../core/models';
 import { entryOf, type FavoriteReport, type PeriodPreset } from '../../core/report-catalog';
 import { shiftMonths } from '../../core/period';
@@ -272,8 +275,114 @@ const BALANCES_EMPTY: ReportBalances = {
   rows: [],
 };
 
+// -- Net worth (issue #20) ----------------------------------------------------
+
+function nwRow(
+  overrides: Partial<ReportNetWorthRow> & Pick<ReportNetWorthRow, 'account_id' | 'account_name'>,
+): ReportNetWorthRow {
+  return {
+    account_kind: 'bank' as AccountKind,
+    currency_id: 43,
+    currency_iso: 'EUR',
+    closed: false,
+    cash: 0,
+    securities: 0,
+    price_missing: false,
+    fx_missing: false,
+    assets: 0,
+    liabilities: 0,
+    value: 0,
+    value_base: null,
+    ...overrides,
+  };
+}
+
+/** The snapshot: two accounts, one quote-less row and the bucket. */
+const NET_WORTH: ReportNetWorth = {
+  as_of: '2026-12-30',
+  base_currency_id: null,
+  complete: true,
+  rows: [
+    nwRow({ account_id: 1, account_name: 'Conto test', cash: 1439.75, assets: 1439.75, value: 1439.75 }),
+    nwRow({
+      account_id: 3,
+      account_name: 'Titoli',
+      account_kind: 'investment' as AccountKind,
+      closed: true,
+      cash: 200,
+      securities: 4800,
+      assets: 5000,
+      value: 5000,
+    }),
+    nwRow({
+      account_id: 5,
+      account_name: 'Valute',
+      cash: 300,
+      price_missing: true,
+      assets: 300,
+      value: 300,
+    }),
+    nwRow({
+      account_id: null,
+      account_name: null,
+      account_kind: null,
+      currency_id: null,
+      currency_iso: null,
+      securities: 120,
+      assets: 120,
+      value: 120,
+    }),
+  ],
+  assets: 6859.75,
+  liabilities: 0,
+  net_worth: 6859.75,
+};
+
+/** The converted snapshot (USD base): one rate resolves, one not. */
+const NET_WORTH_USD: ReportNetWorth = {
+  ...NET_WORTH,
+  base_currency_id: 51,
+  complete: false,
+  rows: NET_WORTH.rows.map((row, index) =>
+    index === 0 ? { ...row, value_base: 719.88 } : { ...row, value_base: null },
+  ),
+};
+
+const NET_WORTH_EMPTY: ReportNetWorth = {
+  as_of: '2026-12-30',
+  base_currency_id: null,
+  complete: true,
+  rows: [],
+  assets: 0,
+  liabilities: 0,
+  net_worth: 0,
+};
+
+/** The month-end history (three closed months). */
+const NW_HISTORY: ReportNetWorthHistory = {
+  from: '2026-10-01',
+  to: '2026-12-30',
+  base_currency_id: null,
+  complete: true,
+  points: [
+    { period: '2026-10', as_of: '2026-10-31', assets: 6000, liabilities: 200, net_worth: 5800, complete: true },
+    { period: '2026-11', as_of: '2026-11-30', assets: 6400, liabilities: 200, net_worth: 6200, complete: true },
+    { period: '2026-12', as_of: '2026-12-30', assets: 6859.75, liabilities: 0, net_worth: 6859.75, complete: true },
+  ],
+};
+
+const NW_HISTORY_EMPTY: ReportNetWorthHistory = {
+  from: '2026-12-01',
+  to: '2026-12-30',
+  base_currency_id: null,
+  complete: true,
+  points: [],
+};
+
 const ACTIVITY_URL = '/api/v1/owned/reports/activity';
 const BALANCES_URL = '/api/v1/owned/reports/balances';
+const NET_WORTH_URL = '/api/v1/owned/reports/net-worth';
+const NW_HISTORY_URL = '/api/v1/owned/reports/net-worth/history';
 
 // --- The route stub (the schedule-spec pattern) -------------------------------
 
@@ -325,6 +434,8 @@ type ReportsInternal = ReportsComponent & {
   select(id: string): void;
   applyActivity(): void;
   applyBalances(): void;
+  applyNetWorth(): void;
+  applyHistory(): void;
   setBaseCurrency(id: number | null): void;
   setAsOf(value: string): void;
   setGroupBy(axis: ReportGroupBy): void;
@@ -349,6 +460,8 @@ interface BaseOverrides {
 interface RenderOptions extends BaseOverrides {
   activity?: ReportActivity;
   balances?: ReportBalances;
+  netWorth?: ReportNetWorth;
+  nwhHistory?: ReportNetWorthHistory;
 }
 
 describe('ReportsComponent', () => {
@@ -407,6 +520,12 @@ describe('ReportsComponent', () => {
       http.expectOne((r) => r.url === ACTIVITY_URL).flush(options.activity ?? ACTIVITY);
     } else if (entry.view === 'position') {
       http.expectOne((r) => r.url === BALANCES_URL).flush(options.balances ?? BALANCES);
+    } else if (entry.view === 'networth') {
+      http.expectOne((r) => r.url === NET_WORTH_URL).flush(options.netWorth ?? NET_WORTH);
+    } else if (entry.view === 'nwhistory') {
+      http
+        .expectOne((r) => r.url === NW_HISTORY_URL)
+        .flush(options.nwhHistory ?? NW_HISTORY);
     }
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
@@ -551,6 +670,126 @@ describe('ReportsComponent', () => {
     expect(rows[0].textContent).toContain("5'799,50");
   });
 
+  // -- The net worth (issue #20) ------------------------------------------------
+
+  it('renders the net-worth snapshot rows, the bucket label and the totals', () => {
+    const { root } = render('net-worth');
+    const rows = root.querySelectorAll('[data-testid="networth-row"]');
+    expect(rows.length).toBe(4);
+    // The account-less positions bucket gets its named label.
+    expect(rows[3].textContent).toContain('Senza conto');
+    // The closed account keeps its badge; the quote-less row its flag.
+    const closed = root.querySelector('[data-testid="networth-row"][data-id="3"]');
+    expect(closed?.textContent).toContain('Titoli');
+    expect(closed?.textContent).toContain('Chiuso');
+    const priceMissing = root.querySelector('[data-testid="networth-row"][data-id="5"]');
+    expect(priceMissing?.textContent).toContain('Prezzo mancante');
+    // The headline figure on the totals row (unconverted: null base).
+    const total = root.querySelector('[data-testid="networth-total"]');
+    expect(total?.textContent).toContain("6'859,75");
+    expect(root.querySelector('[data-testid="networth-incomplete"]')).toBeNull();
+  });
+
+  it('converts the net-worth snapshot and flags the unresolvable rows', () => {
+    const { fixture, root, internal } = render('net-worth');
+    internal.setBaseCurrency(51);
+    fixture.detectChanges();
+
+    const request = http.expectOne(
+      (r) => r.url === NET_WORTH_URL && r.params.get('base_currency') === '51',
+    );
+    request.flush(NET_WORTH_USD);
+    fixture.detectChanges();
+
+    // The resolving rate renders, the unresolvable ones an em dash.
+    const bases = root.querySelectorAll('[data-testid="networth-base"]');
+    expect(bases.length).toBe(4);
+    expect(bases[0].textContent).toContain('719,88');
+    expect(bases[1].textContent?.trim()).toBe('—');
+    expect(root.querySelector('[data-testid="networth-incomplete"]')).toBeTruthy();
+  });
+
+  it('charts the month-end history and re-runs on the period', () => {
+    const { fixture, root, internal } = render('net-worth-history');
+    const chart = root.querySelector('[data-testid="nwhistory-chart"]');
+    expect(chart).toBeTruthy();
+    // One bar per month (the table twin is the chart's own contract).
+    expect(chart?.querySelectorAll('.xm-chart__fill').length).toBe(3);
+    const rows = root.querySelectorAll('[data-testid="nwhistory-row"]');
+    expect(rows.length).toBe(3);
+    expect(rows[2].textContent).toContain("6'859,75");
+
+    internal.activityFrom.set('2026-11-01');
+    internal.activityTo.set('2026-12-31');
+    internal.applyHistory();
+    fixture.detectChanges();
+    const request = http.expectOne(
+      (r) =>
+        r.url === NW_HISTORY_URL &&
+        r.params.get('from') === '2026-11-01' &&
+        r.params.get('to') === '2026-12-31',
+    );
+    request.flush({
+      ...NW_HISTORY,
+      from: '2026-11-01',
+      to: '2026-12-31',
+      points: NW_HISTORY.points.slice(1),
+    });
+    fixture.detectChanges();
+    // Re-query through the testid (captured refs go stale — Task 007).
+    expect(root.querySelectorAll('[data-testid="nwhistory-row"]').length).toBe(2);
+    expect(
+      root.querySelector('[data-testid="nwhistory-chart"]')?.querySelectorAll('.xm-chart__fill')
+        .length,
+    ).toBe(2);
+  });
+
+  it('charts the snapshot headline figures and links the account balances', () => {
+    const { fixture, root } = render('net-worth');
+    const chart = root.querySelector('[data-testid="networth-chart"]');
+    expect(chart).toBeTruthy();
+    // Three categorical bars: assets, liabilities, net worth — the
+    // same figures the total row carries.
+    expect(chart?.querySelectorAll('.xm-chart__fill').length).toBe(3);
+    const ticks = Array.from(chart?.querySelectorAll('text.xm-chart__tick') ?? []).map((el) =>
+      (el.textContent ?? '').trim(),
+    );
+    expect(ticks).toContain('Attività');
+    expect(ticks).toContain('Passività');
+    expect(ticks).toContain('Patrimonio netto');
+
+    // The balances link opens the position report (the contributing
+    // account balances of the same date).
+    root.querySelector<HTMLButtonElement>('[data-testid="networth-balances-link"]')!.click();
+    fixture.detectChanges();
+    http.expectOne((r) => r.url === BALANCES_URL).flush(BALANCES);
+    fixture.detectChanges();
+    expect(root.querySelector('[data-testid="position-controls"]')).toBeTruthy();
+  });
+
+  it('opens the snapshot for a selected history bar', () => {
+    const { fixture, root, internal } = render('net-worth-history');
+    const bars = root
+      .querySelector('[data-testid="nwhistory-chart"]')!
+      .querySelectorAll('path.xm-chart__fill');
+    // The first bar is the October month end.
+    (bars[0] as SVGPathElement).dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    fixture.detectChanges();
+
+    // The selection moved to the snapshot entry…
+    expect(internal.lastEntry()).toBe('net-worth');
+    // …and the snapshot's request carries the bar's date as as-of.
+    const request = http.expectOne(
+      (r) => r.url === NET_WORTH_URL && r.params.get('as_of') === '2026-10-31',
+    );
+    request.flush({ ...NET_WORTH, as_of: '2026-10-31' });
+    fixture.detectChanges();
+
+    expect(root.querySelector('[data-testid="networth-table"]')).toBeTruthy();
+    const asOf = root.querySelector<HTMLInputElement>('[data-testid="networth-asof"]');
+    expect(asOf?.value).toBe('2026-10-31');
+  });
+
   it('shows the empty states when the ledger has no data', () => {
     const annual = render('annual', { annual: [] });
     expect(annual.root.querySelector('[data-testid="reports-annual-empty"]')).toBeTruthy();
@@ -564,6 +803,12 @@ describe('ReportsComponent', () => {
 
     const flow = render('monthly', { activity: ACTIVITY_EMPTY });
     expect(flow.root.querySelector('[data-testid="activity-empty"]')).toBeTruthy();
+
+    const snapshot = render('net-worth', { netWorth: NET_WORTH_EMPTY });
+    expect(snapshot.root.querySelector('[data-testid="networth-empty"]')).toBeTruthy();
+
+    const trend = render('net-worth-history', { nwhHistory: NW_HISTORY_EMPTY });
+    expect(trend.root.querySelector('[data-testid="nwhistory-empty"]')).toBeTruthy();
   });
 
   it('shows an error card when the API fails', () => {
@@ -596,9 +841,9 @@ describe('ReportsComponent', () => {
     expect(root.querySelector('[data-group="availability"]')).toBeTruthy();
     expect(root.querySelector('[data-group="monthly"]')).toBeTruthy();
     expect(root.querySelector('[data-group="favorites"]')).toBeNull();
-    // Five registry entries, the default one active.
+    // Seven registry entries, the default one active.
     const entries = root.querySelectorAll('[data-entry]');
-    expect(entries.length).toBe(5);
+    expect(entries.length).toBe(7);
     const active = root.querySelector('[data-entry="annual"]');
     expect(active?.classList.contains('catalog__item--active')).toBe(true);
     // Every entry carries its concise description.

@@ -757,6 +757,114 @@ export interface ReportBalances {
   complete: boolean;
   rows: ReportAccountBalance[];
 }
+
+// ---------------------------------------------------------------------------
+// Net worth (issue #20 — ADR-039) — `/api/v1/owned/reports/net-worth`
+// & `/history`
+//
+// The snapshot merges the two legs **once** per account: the cash leg
+// is the #19 ledger replay (negative cash is a liability — a credit
+// card's balance), the securities leg is the T02 holdings valuation at
+// the same date (converted into the account currency where the rate
+// resolves). The history is one month-end snapshot per month, the
+// partial month capped AT `to` (never interpolated).
+// ---------------------------------------------------------------------------
+
+/** The query parameters of `ownedReportNetWorth`. */
+export interface ReportNetWorthParams {
+  /** The as-of date, ISO `YYYY-MM-DD` (**required**). */
+  asOf: string;
+  /** The base currency (owned `currencies.id`) the figures convert to. */
+  baseCurrency?: number;
+}
+
+/** One account's net worth at a date (the `account_id = null` row is
+ * the account-less positions bucket — never dropped). */
+export interface ReportNetWorthRow {
+  account_id: number | null;
+  /** `null` = the bucket row (the UI labels it). */
+  account_name: string | null;
+  account_kind: AccountKind | null;
+  /** Owned `currencies.id` of the account (`null` = none / the bucket). */
+  currency_id: number | null;
+  currency_iso: string | null;
+  /** Whether the account is closed (the row and its ledger stay). */
+  closed: boolean;
+  /** The ledger replay balance in the account's own currency (signed). */
+  cash: number;
+  /** Σ the holdings' market values at `as_of`, in the account's
+   * currency (`fx_missing` says when a raw figure was used). */
+  securities: number;
+  /** True when a position had no valid quote at `as_of` (its value
+   * stays out of `securities` — never silently zero). */
+  price_missing: boolean;
+  /** True when a position's value existed but no FX rate resolved. */
+  fx_missing: boolean;
+  /** Σ of the positive legs, own currency. */
+  assets: number;
+  /** Σ of the absolute value of the negative legs, own currency. */
+  liabilities: number;
+  /** `assets − liabilities`, own currency. */
+  value: number;
+  /** The row converted to the base currency at the newest rate
+   * effective on `as_of`; `null` when no rate resolves. */
+  value_base: number | null;
+}
+
+/** A net-worth snapshot: the per-account rows plus the report totals
+ * (base currency when selected, unconverted sums otherwise). */
+export interface ReportNetWorth {
+  as_of: string;
+  base_currency_id: number | null;
+  /** `false` when a row needed a conversion and no rate resolved. */
+  complete: boolean;
+  /** One row per account (closed included), the bucket last. */
+  rows: ReportNetWorthRow[];
+  assets: number;
+  liabilities: number;
+  /** `assets − liabilities` — the headline figure. */
+  net_worth: number;
+}
+
+/** The query parameters of `ownedReportNetWorthHistory`. */
+export interface ReportNetWorthHistoryParams {
+  /** Inclusive start date, ISO (omitted: the ledger's coverage start). */
+  from?: string;
+  /** Inclusive end date, ISO `YYYY-MM-DD` (**required**) — the month-end
+   * grid is capped at it (the partial month is the capped last bar). */
+  to: string;
+  /** The base currency (owned `currencies.id`) the figures convert to. */
+  baseCurrency?: number;
+}
+
+/** One month of the net-worth history (the month-end totals, capped
+ * at the query's `to`). */
+export interface ReportNetWorthHistoryPoint {
+  /** The month the bar belongs to (`YYYY-MM`) — the bar's identity. */
+  period: string;
+  /** The snapshot date the totals were struck at (the month-end, or
+   * `to` when the month-end lies past it). */
+  as_of: string;
+  assets: number;
+  liabilities: number;
+  /** `assets − liabilities` — the bar's height. */
+  net_worth: number;
+  /** The snapshot's completeness flag at that date. */
+  complete: boolean;
+}
+
+/** A net-worth history: one point per month over `[from, to]`,
+ * chronologically ordered — the chart's payload. */
+export interface ReportNetWorthHistory {
+  /** Inclusive start of the series (ISO) — the requested `from`, or
+   * the earliest month the ledger covers when the request omitted it. */
+  from: string;
+  to: string;
+  base_currency_id: number | null;
+  /** `false` when **any** point is incomplete. */
+  complete: boolean;
+  points: ReportNetWorthHistoryPoint[];
+}
 // ---------------------------------------------------------------------------
 // Scheduled & recurring transactions (Task 010) — `/api/v1/owned/recurrences`
 // & friends

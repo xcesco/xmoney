@@ -1320,6 +1320,40 @@ machine/session specifics learned while building Tasks 001–003.
   holds) and `reports.component.scss` **6.38 kB** (warn-only vs 4 kB
   — the gallery/portfolio precedent accepts).
 
+## Backend/frontend pitfalls (issue #20 — net worth, ADR-039)
+
+- **A template signal must be CALLED**: `[attr.y1]="zeroY"`
+  stringifies the ComputedRef (`y1="[Computed (zeroY): 77.11]"` —
+  the spec's `Number(...)` read NaN; the browser would have broken
+  the same way). The house convention (the line-chart precedent):
+  every computed is called with `()` in a template; only plain
+  number fields (`padLeft`) bind bare.
+- **Bar-chart keyboard semantics**: ArrowRight from idle lands on
+  index **0** (not 1) — a select/Enter test must press ArrowRight
+  twice before Enter (pinned in the bar-chart spec).
+- **`BarPoint.label` (optional) is the categorical axis**: it
+  replaces the formatted date in the ticks, tooltip, bar titles and
+  table view; `date` stays the track key and the `select` payload.
+  Without a label, `fmtDate` on a non-ISO id renders "Invalid
+  Date" — the snapshot's headline chart passes three labels
+  (assets/liabilities/net worth, the report totals).
+- **`openSnapshotAt` order matters**: `asOf.set(date)` BEFORE
+  `select('net-worth')` — `select`'s keep-values (`entryViewState`
+  keeps asOf/baseCurrency) carry the new date into the request; the
+  reverse order re-asks the old as-of.
+- The snapshot headline chart plots `[currency]="baseIso()"` — null
+  currency for the unconverted sums (the annual/portfolio
+  precedent: a plain decimal with the apostrophe regrouping).
+- E2e bar deep-linking drives the **keyboard**
+  (`plot.press('End')` + `press('Enter')` — a thin `<path>` bar
+  click is flaky) and reads the last row's as-of cell **before**
+  the view switch (the nwhistory table unmounts).
+- Baselines after #20: cargo workspace **277** (plain AND
+  JRE-augmented) · desktop **6** · vitest **435** (33 files) · e2e
+  **69** · smoke **121** · commands **103** · schema version **14**
+  (no migration) · initial bundle **734.37 kB** (warn-only vs 600
+  kB — the 1 MB error budget holds).
+
 ## Git
 
 - Branch `master`; remote `origin` = `git@github.com:xcesco/xmoney.git`

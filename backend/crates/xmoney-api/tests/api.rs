@@ -13,7 +13,9 @@ use xmoney_api::{build_router, AppState, BackupConfig, ImportJobs};
 use xmoney_api::state::SourceSlot;
 use xmoney_core::market_data::MarketDataProvider;
 use xmoney_core::owned::OwnedAccess;
-use xmoney_core::reports::{ReportActivityQuery, ReportBalancesQuery};
+use xmoney_core::reports::{
+    ReportActivityQuery, ReportBalancesQuery, ReportNetWorthHistoryQuery, ReportNetWorthQuery,
+};
 use xmoney_marketdata::fake::FakeProvider;
 use xmoney_persistence::{OwnedDatabase, SqliteDatabase};
 
@@ -1867,6 +1869,102 @@ async fn owned_report_balances_endpoint() {
         altro["balance_base"].is_null(),
         "the TEST currency has no rate → None"
     );
+}
+
+/// Issue #20 over HTTP: the net-worth snapshot's REST body mirrors the
+/// direct service call (without and with a base currency), the as-of
+/// date is required and an empty owned database is an empty report,
+/// not an error.
+#[tokio::test]
+async fn owned_report_net_worth_endpoint() {
+    let (app, owned) = reports_app("net-worth");
+
+    // as_of is required (the position-report precedent).
+    let (status, _) = get(app.clone(), "/api/v1/owned/reports/net-worth").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Empty owned database → zero rows, zero totals.
+    let (status, body) = get(app.clone(), "/api/v1/owned/reports/net-worth?as_of=2026-06-01").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["rows"].as_array().unwrap().len(), 0);
+    assert_eq!(body["net_worth"], 0.0); // an f64 figure, not an integer
+    assert_eq!(body["complete"], true);
+
+    let (status, _) = post(app.clone(), "/api/v1/owned/etl").await;
+    assert_eq!(status, StatusCode::OK);
+
+    // REST == direct service (no base currency).
+    let (status, http) = get(app.clone(), "/api/v1/owned/reports/net-worth?as_of=2026-06-01").await;
+    assert_eq!(status, StatusCode::OK);
+    let q = ReportNetWorthQuery::new(Some("2026-06-01".into()), None).expect("query");
+    let direct = serde_json::to_value(owned.report_net_worth(&q).expect("net worth")).expect("json");
+    assert_eq!(http, direct, "the REST body mirrors the service exactly");
+    assert!(http["rows"].as_array().unwrap().len() > 0);
+    assert_eq!(http["complete"], true);
+
+    // Base currency EUR: the fixture's TEST currency has no rate →
+    // the legs stay out and the report flags incomplete (the
+    // balances precedent).
+    let eur = owned_currency_id(&owned, 43);
+    let uri = format!("/api/v1/owned/reports/net-worth?as_of=2026-06-01&base_currency={eur}");
+    let (status, http) = get(app.clone(), &uri).await;
+    assert_eq!(status, StatusCode::OK);
+    let q = ReportNetWorthQuery::new(Some("2026-06-01".into()), Some(eur)).expect("query");
+    let direct = serde_json::to_value(owned.report_net_worth(&q).expect("net worth")).expect("json");
+    assert_eq!(http, direct);
+    assert_eq!(http["base_currency_id"], eur);
+    assert_eq!(http["complete"], false, "the TEST currency has no rate");
+}
+
+/// Issue #20 over HTTP: the history grid's REST body mirrors the
+/// direct service call, the partial month is struck AT `to` and the
+/// range validation surfaces as 400s.
+#[tokio::test]
+async fn owned_report_net_worth_history_endpoint() {
+    let (app, owned) = reports_app("net-worth-history");
+
+    // `to` is required; a reversed range is a 400 (the query
+    // constructor's validation, surfaced through the error envelope).
+    let (status, _) = get(app.clone(), "/api/v1/owned/reports/net-worth/history").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) =
+        get(app.clone(), "/api/v1/owned/reports/net-worth/history?from=2026-03-01&to=2026-01-01")
+            .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Empty owned database → the coverage start falls back to the
+    // month of `to`: one honest bar, capped AT `to` (its month end
+    // lies past the cap).
+    let (status, body) =
+        get(app.clone(), "/api/v1/owned/reports/net-worth/history?to=2026-02-15").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["from"], "2026-02-01");
+    assert_eq!(body["points"].as_array().unwrap().len(), 1);
+    assert_eq!(body["points"][0]["period"], "2026-02");
+    assert_eq!(body["points"][0]["as_of"], "2026-02-15");
+
+    let (status, _) = post(app.clone(), "/api/v1/owned/etl").await;
+    assert_eq!(status, StatusCode::OK);
+
+    // REST == direct service over a three-month window: the month
+    // ends are struck at their ISO end, the last one AT `to`.
+    let (status, http) =
+        get(app.clone(), "/api/v1/owned/reports/net-worth/history?from=2026-01-01&to=2026-03-31")
+            .await;
+    assert_eq!(status, StatusCode::OK);
+    let q = ReportNetWorthHistoryQuery::new(
+        Some("2026-01-01".into()),
+        Some("2026-03-31".into()),
+        None,
+    )
+    .expect("query");
+    let direct =
+        serde_json::to_value(owned.report_net_worth_history(&q).expect("history")).expect("json");
+    assert_eq!(http, direct);
+    let points = http["points"].as_array().unwrap();
+    assert_eq!(points.len(), 3);
+    assert_eq!(points[0]["as_of"], "2026-01-31");
+    assert_eq!(points[2]["as_of"], "2026-03-31"); // the month end IS `to`
 }
 
 // ---------------------------------------------------------------------------

@@ -225,6 +225,20 @@ check "report activity flags completeness" \
 balances_json="$(curl -fsS "${BASE}/api/v1/owned/reports/balances?as_of=2026-01-15")"
 check "report balances replay at the as-of date" \
   env DATA="$balances_json" sh -c 'printf "%s" "$DATA" | grep -q "\"as_of\":\"2026-01-15\""'
+# Reports (issue #20): the net-worth snapshot values each account's
+# cash and securities at a date (as_of required — an empty one 400s);
+# the month-end history echoes the window and carries one period per
+# month of the grid.
+networth_json="$(curl -fsS "${BASE}/api/v1/owned/reports/net-worth?as_of=2026-06-30")"
+check "report net-worth values at the as-of date" \
+  env DATA="$networth_json" sh -c 'printf "%s" "$DATA" | grep -q "\"as_of\":\"2026-06-30\""'
+check "report net-worth carries the headline figure" \
+  env DATA="$networth_json" sh -c 'printf "%s" "$DATA" | grep -q "\"net_worth\":-\?"'
+nwhistory_json="$(curl -fsS "${BASE}/api/v1/owned/reports/net-worth/history?from=2026-01-01&to=2026-06-30")"
+check "report net-worth history echoes the window" \
+  env DATA="$nwhistory_json" sh -c 'printf "%s" "$DATA" | grep -q "\"to\":\"2026-06-30\""'
+check "report net-worth history carries one period per month" \
+  env DATA="$nwhistory_json" sh -c 'printf "%s" "$DATA" | grep -q "\"period\":\"20[0-9][0-9]-[0-9][0-9]\""'
 # Schedule (Task 010): the recurrence rules carry provenance and the
 # occurrence grid resolves the rule's fields; the projection opens and
 # closes around the scheduled flows.

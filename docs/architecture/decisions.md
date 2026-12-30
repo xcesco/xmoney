@@ -2058,3 +2058,129 @@ in MiB and %) is measured in issue #12.
   — the gallery/portfolio precedent). #20–#26 add catalog entries
   (registry rows + view mapping), never page structure; #13/#16
   consume the deep links.
+
+## ADR-039 — Net worth: one merge of two valuation worlds per account, a month-end grid that never backfills (issue #20)
+
+- **Status**: accepted (2026-12-30, issue #20, wave 3 — EPIC
+  Reports #27)
+- **Context**: #20's acceptance requires two reports under the same
+  «Disponibilità» group: **«Patrimonio netto»** — a snapshot at any
+  supported date (default today) displaying assets, liabilities and
+  net worth in a bar chart **and** table, with a link to the
+  contributing account balances — and **«Patrimonio netto nel
+  tempo»**: one vertical bar per month over a selectable multi-year
+  range, labelling period and base currency, exposing exact dates and
+  values on focus/hover and **opening the snapshot for a selected
+  bar**. Month-end balances are capped at the selected end date;
+  historical positions, cash and debt are included **once**; missing
+  prices or rates are flagged; past dates are **never backfilled**
+  from current balances. The acceptance matrix: partial months,
+  negative values, closed accounts, internal transfers, historical
+  price changes; the last bar, the snapshot and Home match for the
+  same scope (the batch plan's coupling 4 — #20 implements the
+  valuation first, Home #16 reuses it).
+- **Decision**:
+  - **One merge, two legs, per account**: the cash leg is #19's
+    `BALANCES_SELECT` ledger replay **verbatim** (the same SQL
+    constant — the undated-sentinel rule and the ordering come along
+    for free; a valuation at a date, not a flow; Money's sign
+    convention holds: a negative cash balance — a credit card's — is
+    a liability). The securities leg is the T02
+    `OwnedAccess::holdings` valuation at the same date, folded per
+    account (`securities_legs`); `split_legs` divides each account's
+    two legs into assets/liabilities. **No second valuation engine**:
+    the securities side of the position axis already reused the
+    portfolio core (#19) and Home #16 reuses the same contract.
+  - **The account-less bucket is never dropped**: positions without
+    an account form their own row (`account_id: None`, ordered last),
+    so "include historical positions, cash and debt once" holds even
+    for ledger rows whose account vanished; `account_name: null`
+    renders as «Senza conto» on the page (the named-bucket labels —
+    the backend never invents names).
+  - **Missing flags travel with the value**: a position without a
+    valid quote contributes **zero** and raises `price_missing`
+    (never silently zero — the T10 family); the raw `value` stands in
+    for `converted_value` when the FX rate does not resolve, and
+    `fx_missing` travels. Both surface as warning badges on the row
+    and feed the report-level `complete` flag (trivially true
+    without a base currency).
+  - **Base totals exclude unconvertible rows**: with `base_currency`
+    set, each row's legs convert at the same dated rate as its
+    `value_base` (the as-of date — a valuation, not a flow); a row
+    that cannot convert (no currency, or no rate) keeps its legs
+    **out** of the base totals rather than mixing currencies
+    silently (`accumulate_totals`), and `complete` goes false.
+    Without a base currency the raw legs sum (the annual report's
+    unconverted convention — the headline figures plot with a null
+    currency).
+  - **The history is a month-end grid that replays its own date**:
+    `net_worth_history` walks `month_index` from `from` (omitted →
+    the ledger's coverage start: the earliest dated transaction, else
+    the month of `to` — an empty ledger is one honest bar) to `to`;
+    each month end is **capped at `to`** (the partial month IS the
+    capped last bar — ISO dates compare lexicographically) and every
+    point calls `net_worth_at` at its own date: **no backfill**, and
+    a moved price history moves the bars (pinned by
+    `net_worth_history_tracks_price_changes`). The "last bar,
+    snapshot and Home match for the same scope" clause holds **by
+    construction** — a history point IS the snapshot at its capped
+    date. Calendar arithmetic (`days_in_month`/`month_end`/
+    `month_index`) is a pure copy inside the fold (the no-crate-
+    calendar rule — `xmoney-core`'s `days_in_month` is private).
+  - **The 240-point clamp**: `MAX_NW_POINTS = 240` (20 years — the
+    portfolio grid's `MAX_POINTS` precedent) pulls the start forward
+    on a longer request; the echo says the **resolved** month, never
+    the request (`from_echo`).
+  - **Query validation is core-side**: `ReportNetWorthQuery::new`
+    requires `as_of` (empty/missing → 400 — the Task 010
+    empty-string trap family); `ReportNetWorthHistoryQuery::new`
+    requires `to` and rejects `from > to` (400). Both handlers are
+    Query-param routes with an empty body (the `quote_fx`
+    precedent): `GET /owned/reports/net-worth` + `GET
+    /owned/reports/net-worth/history`, utoipa's `__path_*` pattern.
+  - **The frontend consumes the same contracts**: two catalog
+    entries (`net-worth`/`net-worth-history` — #18's registry, the
+    `ReportView` union extended with `'networth' | 'nwhistory'`);
+    the snapshot view reuses #19's as-of control pattern, the history
+    view reuses the page's period inputs (an empty `to` falls back to
+    today, an empty `from` omits the param — the backend resolves the
+    coverage start). The new **`xm-bar-chart`** UI-kit component
+    (single currency series; a y-domain that always contains zero so
+    the baseline never hides the polarity; 4 px rounded data ends, 2
+    px surface gaps; per-mark hover **and** keyboard tooltip; the
+    table-view twin; the honest empty note) plots both charts. The
+    snapshot's headline chart is **categorical** — three bars (assets,
+    liabilities, net worth) carrying the same figures as the totals
+    row — via `BarPoint.label`, which replaces the formatted date in
+    the ticks, tooltip, bar titles and table view (`date` stays the
+    track key and the `select` payload). The history chart's `select`
+    output is the acceptance's deep link: `openSnapshotAt(date)` sets
+    the snapshot's as-of **then** selects the `net-worth` entry (the
+    order matters — `select`'s keep-values carry the new as-of into
+    the request), and the selection persists through `lastEntry` like
+    any menu pick. The snapshot's controls row carries the «Vedi i
+    saldi dei conti» link to the position report of the same date
+    (#19's view — the contributing account balances).
+- **Consequences**: cargo workspace 269 → **277** (the fold's six
+  unit tests — `net_worth_calendar_and_split_helpers`,
+  `net_worth_snapshot_rows_flags_and_bucket`,
+  `net_worth_snapshot_base_conversion`,
+  `net_worth_history_grid_and_partial_month`,
+  `net_worth_history_tracks_price_changes`,
+  `net_worth_history_clamps_at_240_points` — plus the two api
+  integration tests pinning REST ≡ service by construction and the
+  400s), desktop commands 101 → **103**
+  (`owned_report_net_worth`, `owned_report_net_worth_history` — the
+  same service functions, REST ≡ IPC), vitest 418 → **435** (33
+  files: the new bar-chart spec 12, the reports spec +5), e2e 67 →
+  **69** (+2 net-worth tests on the real source — shape-based, the
+  volume accumulates), smoke 117 → **121** (+4 probes: the snapshot's
+  as-of echo and headline figure, the history's window echo and the
+  month grid), schema version **14** (no migration — both reports
+  read tables the earlier tasks populated), version 0.1.0. Initial
+  bundle 731.72 → **734.37 kB** (warn-only against the 600 kB line —
+  the ~37×2 new i18n keys; the 1 MB error budget holds, the reports
+  chunk stays lazy); `reports.component.scss` 6.38 kB (warn-only,
+  accepted — the gallery/portfolio precedent). Home #16 (#17's wave)
+  consumes `report_net_worth` for the financial-position card; #21
+  (account reports) consumes the same per-account legs.

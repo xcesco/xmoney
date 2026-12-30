@@ -149,6 +149,17 @@ pub fn build_router(state: AppState) -> Router {
         // position report (per-account balances at an as-of date).
         .route("/owned/reports/activity", get(handlers::owned_report_activity))
         .route("/owned/reports/balances", get(handlers::owned_report_balances))
+        // Reports (issue #20): the net-worth snapshot (per-account
+        // cash + T02 holdings valuation at an as-of date) and its
+        // month-end history series.
+        .route(
+            "/owned/reports/net-worth",
+            get(handlers::owned_report_net_worth),
+        )
+        .route(
+            "/owned/reports/net-worth/history",
+            get(handlers::owned_report_net_worth_history),
+        )
         // Recurrences & schedule (Task 010): rules, occurrences
         // (record/skip/move), pause/resume and the cash-flow projection.
         .route("/owned/recurrences", get(handlers::owned_recurrences))

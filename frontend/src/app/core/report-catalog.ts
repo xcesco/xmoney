@@ -18,9 +18,10 @@ import { periodRange } from './period';
  * (user-saved); the other three are static registry groups. */
 export type ReportGroupId = 'spending' | 'availability' | 'monthly' | 'favorites';
 
-/** The view an entry opens: the annual table, the flow report or the
- * position/balances pair (issue #19's two report families). */
-export type ReportView = 'annual' | 'activity' | 'position';
+/** The view an entry opens: the annual table, the flow report, the
+ * position/balances pair (issue #19's two report families) or the
+ * net-worth snapshot + month-end history (issue #20). */
+export type ReportView = 'annual' | 'activity' | 'position' | 'networth' | 'nwhistory';
 
 /** A flow report's period: the manual inclusive range or a relative
  * preset. `custom` keeps whatever the date inputs hold. */
@@ -74,6 +75,22 @@ export const CATALOG: readonly CatalogEntry[] = [
     titleKey: 'reports.catalog.balances.title',
     descriptionKey: 'reports.catalog.balances.description',
     icon: 'account_balance',
+  },
+  {
+    id: 'net-worth',
+    group: 'availability',
+    view: 'networth',
+    titleKey: 'reports.catalog.netWorth.title',
+    descriptionKey: 'reports.catalog.netWorth.description',
+    icon: 'savings',
+  },
+  {
+    id: 'net-worth-history',
+    group: 'availability',
+    view: 'nwhistory',
+    titleKey: 'reports.catalog.netWorthHistory.title',
+    descriptionKey: 'reports.catalog.netWorthHistory.description',
+    icon: 'trending_up',
   },
   {
     id: 'monthly',

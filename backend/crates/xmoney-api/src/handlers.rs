@@ -30,7 +30,8 @@ use xmoney_core::owned::{
 use xmoney_core::EtlReport;
 use xmoney_core::portfolio::{HoldingLot, HoldingsReport, PortfolioHistory};
 use xmoney_core::reports::{
-    ReportActivity, ReportActivityQuery, ReportBalances, ReportBalancesQuery,
+    ReportActivity, ReportActivityQuery, ReportBalances, ReportBalancesQuery, ReportNetWorth,
+    ReportNetWorthHistory, ReportNetWorthHistoryQuery, ReportNetWorthQuery,
 };
 use xmoney_core::models::{
     DatabaseInfo, HealthCheck, HealthResponse, RecordPage, Relationship, SchemaDump, TableSchema,
@@ -1523,6 +1524,97 @@ pub async fn owned_report_balances(
         blocking(move || {
             ReportBalancesQuery::new(params.as_of, params.base_currency)
                 .and_then(|query| owned.report_balances(&query))
+        })
+        .await
+        .map_err(api_error)?,
+    ))
+}
+
+/// Query parameters of `GET /owned/reports/net-worth`.
+#[derive(Deserialize, IntoParams)]
+pub struct ReportNetWorthParams {
+    /// The as-of date, ISO `YYYY-MM-DD` (**required** — the snapshot
+    /// is always a valuation at a date; an empty string is absent and
+    /// rejected, the `GET /owned/reports/balances` precedent).
+    pub as_of: Option<String>,
+    /// The base currency (owned `currencies.id`): every converted
+    /// figure uses the newest rate effective on the as-of date.
+    /// Omitted = the unconverted totals (the annual view).
+    pub base_currency: Option<i64>,
+}
+
+/// `GET /api/v1/owned/reports/net-worth` — the net-worth snapshot
+/// (issue #20): per-account cash (the #19 ledger replay — negative
+/// cash is a liability) merged **once** with the T02 holdings
+/// valuation at the same date, with the assets/liabilities split, the
+/// missing-price/rate flags and (optionally) the converted figures.
+/// `complete` is false when a row needed a conversion and no rate
+/// resolved on the as-of date.
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/reports/net-worth",
+    tag = "owned",
+    params(ReportNetWorthParams),
+    responses(
+        (status = 200, description = "The net worth at the as-of date", body = ReportNetWorth),
+        (status = 400, description = "Invalid input (missing/malformed as_of)", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_report_net_worth(
+    State(state): State<AppState>,
+    Query(params): Query<ReportNetWorthParams>,
+) -> Result<Json<ReportNetWorth>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(
+        blocking(move || {
+            ReportNetWorthQuery::new(params.as_of, params.base_currency)
+                .and_then(|query| owned.report_net_worth(&query))
+        })
+        .await
+        .map_err(api_error)?,
+    ))
+}
+
+/// Query parameters of `GET /owned/reports/net-worth/history`.
+#[derive(Deserialize, IntoParams)]
+pub struct ReportNetWorthHistoryParams {
+    /// Inclusive start date, ISO `YYYY-MM-DD` (omitted: the earliest
+    /// month the ledger covers — resolved by the persistence layer).
+    pub from: Option<String>,
+    /// Inclusive end date, ISO `YYYY-MM-DD` (**required**): the
+    /// month-end grid is capped at it (a partial month is the capped
+    /// last bar).
+    pub to: Option<String>,
+    /// The base currency (owned `currencies.id`), as the snapshot.
+    pub base_currency: Option<i64>,
+}
+
+/// `GET /api/v1/owned/reports/net-worth/history` — the net-worth
+/// history (issue #20): one month-end snapshot per month over
+/// `[from, to]`, the month ends capped at `to`. Every point replays
+/// its own date (no backfill from current balances); a missing price
+/// or rate marks its own bar and the series' `complete`.
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/reports/net-worth/history",
+    tag = "owned",
+    params(ReportNetWorthHistoryParams),
+    responses(
+        (status = 200, description = "The monthly net-worth series", body = ReportNetWorthHistory),
+        (status = 400, description = "Invalid input (missing/malformed to, reversed range)", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_report_net_worth_history(
+    State(state): State<AppState>,
+    Query(params): Query<ReportNetWorthHistoryParams>,
+) -> Result<Json<ReportNetWorthHistory>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(
+        blocking(move || {
+            ReportNetWorthHistoryQuery::new(params.from, params.to, params.base_currency)
+                .and_then(|query| owned.report_net_worth_history(&query))
         })
         .await
         .map_err(api_error)?,

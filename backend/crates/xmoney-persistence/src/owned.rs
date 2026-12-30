@@ -46,7 +46,10 @@ use xmoney_core::portfolio::{
     ConsolidatedHolding, HoldingLot, HoldingPosition, HoldingsReport, LotEvent, LotTxn,
     PortfolioHistory, PortfolioHistoryPoint, PortfolioTotals, QTY_EPS, replay_lots,
 };
-use xmoney_core::reports::{ReportActivity, ReportActivityQuery, ReportBalances, ReportBalancesQuery};
+use xmoney_core::reports::{
+    ReportActivity, ReportActivityQuery, ReportBalances, ReportBalancesQuery, ReportNetWorth,
+    ReportNetWorthHistory, ReportNetWorthHistoryQuery, ReportNetWorthQuery,
+};
 use xmoney_core::repository::normalise_date;
 use xmoney_core::{Error, Result};
 
@@ -1290,6 +1293,19 @@ impl OwnedAccess for OwnedDatabase {
 
     fn report_balances(&self, q: &ReportBalancesQuery) -> Result<ReportBalances> {
         crate::reports::balances(self, q)
+    }
+
+    // The net-worth reports (issue #20) live in `reports.rs` too —
+    // same E0119 delegation.
+    fn report_net_worth(&self, q: &ReportNetWorthQuery) -> Result<ReportNetWorth> {
+        crate::reports::net_worth(self, q)
+    }
+
+    fn report_net_worth_history(
+        &self,
+        q: &ReportNetWorthHistoryQuery,
+    ) -> Result<ReportNetWorthHistory> {
+        crate::reports::net_worth_history(self, q)
     }
 
     fn set_transaction_status(&self, id: i64, status: TransactionStatus) -> Result<OwnedTransaction> {
