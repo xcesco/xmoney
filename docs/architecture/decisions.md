@@ -2304,3 +2304,113 @@ in MiB and %) is measured in issue #12.
   line — further scss must move to `styles.scss`). Home #16 (#17's
   wave) keeps consuming `report_net_worth`; the account reports and
   the net-worth snapshot reconcile per row by construction.
+
+## ADR-041 — Monthly statement: a pure archive over ONE open-range fold, client-side month navigation and guarded percentages (issue #24)
+
+- **Status**: accepted (2026-12-30, issue #24, wave 3 — EPIC
+  Reports #27)
+- **Context**: #24 («Rendiconti mensili», T07) requires a reverse-
+  chronological archive across years with the current month marked
+  «in corso»; opening a month directly or navigating previous/next
+  **without losing the account scope**; «Redditi e spese» with
+  adjacent columns for the previous and the selected calendar month
+  (Reddito totale, Spese totali, Risparmi potenziali = income minus
+  expenses) with absolute and meaningful percentage changes; T02
+  actuals; partial periods and comparison dates clearly marked;
+  unavailable history distinguished from zero activity; no misleading
+  percentages for zero or negative baselines; summary amounts linked
+  to T09; the comparison section (T08) included; recompute after
+  ledger changes. The acceptance matrix: January vs December, leap
+  February, a partial month, negative savings, the first available
+  month — on Web and installed Windows (Tauri), Italian and English,
+  both themes, synthetic data only.
+- **Decision**:
+  - **Frontend-only, ONE open-range request**: the catalog's
+    `monthly` entry keeps its id (the #18 deep-link contract) but
+    switches to a dedicated `statement` view (`ReportView` extended
+    with `'statement'`; the entry's `groupBy` is dropped — the view
+    forces the month axis). No new endpoint, no migration: the
+    archive is built from a single
+    `ownedReportActivity({ groupBy: 'month', …validated filters })`
+    over the ledger's whole coverage ("T02 actuals" — ADR-037's
+    fold). **The pure `core/statement.ts` module owns every piece
+    of maths** (month indices so the year boundary never parses
+    strings, leap/century-aware month ends through `Date.UTC`, the
+    window cap, gap filling, the reverse-chronological order, the
+    percentage guard, the comparison deltas) — pinned by 22 unit
+    tests over a deterministic `currentMonth`, so the acceptance
+    matrix (January vs December, leap February, partial month,
+    negative savings, first available month) is verified without a
+    browser.
+  - **Archive semantics**: oldest = the oldest dated row, newest =
+    `max(last dated row, current month)` — the future-dated giroconto
+    rows (2027/2028 in the real export) are part of the ledger; the
+    current month is ALWAYS an archive boundary (zero activity
+    included, flagged); months between the boundaries the fold
+    produced no row for are filled as zero activity (the «Nessun
+    movimento» badge — the acceptance's "distinguish unavailable
+    history and zero activity"); undated fold rows are the fold's
+    counter, never a month; an empty ledger yields an empty archive
+    and the empty state. `partial` (the window stops at today) and
+    `zeroActivity` never collide.
+  - **Navigation is client-side**: prev/next/open move the
+    `statementMonth` signal within the archive's bounds (a membership
+    check clamps a stale selection); NO re-request fires — the
+    account scope survives by construction (the acceptance's
+    clause). The statement's account select reuses the shared
+    `accountFilter` signal and re-runs the fold (the chip and the
+    scope are shared with the flow report); `clearChip`/
+    `clearFilters` dispatch through `refreshActive()` so the active
+    view owns its reload (the annual view's no-op is a deliberate,
+    documented change).
+  - **Sign convention**: the fold keeps Money's signs (income ≥ 0,
+    expenses ≤ 0, net the raw sum — ADR-020's parity with
+    `v_RENDCONTO_ANNUALE`); the view and the comparison read
+    **expenses as a positive magnitude** (`−expenses`, «speso X»)
+    and savings = the fold's raw net (income − expenses). The flip
+    lives in `statement.ts` only, documented there.
+  - **Percentage guard**: `pctChange(current, baseline)` is `null`
+    for a non-positive baseline (the "misleading percentages"
+    clause — a percentage of zero or a negative is undefined); the
+    absolute change stays meaningful whenever a previous month
+    exists. `prev = null` (the archive's oldest month) renders
+    «Storia non disponibile» with both deltas null — unavailable
+    history is distinct from a zero-activity month (whose previous
+    month EXISTS, with zeros).
+  - **The comparison section (T08 lives inside #24)**: three metric
+    rows (Reddito totale / Spese totali / Risparmi potenziali) ×
+    adjacent columns — the previous month (with its comparison
+    window printed in the column header), the selected month (same),
+    the absolute change and the % change (`xm-delta`, unit percent,
+    its own tone/arrow). #25 extends the same section.
+  - **The register deep link (T09 provisional)**: the month head
+    links to `/transactions` with
+    `{ from: <period>-01, to: window.to, account? }` — the
+    transactions page seeds its filters from query params (the
+    #21 account-history precedent); #26's «Elenco operazioni»
+    panel will consume the same query.
+  - **Localization**: `monthLabel` is the page's ONE `Intl` date
+    usage (it-IT / en-GB by the language signal — the xm-delta
+    LOCALES precedent; `Date.UTC` pins it timezone-free), justified
+    by the acceptance's readable-month requirement; every other
+    figure stays ISO (house style). 15×2 new `reports.statement.*`
+    keys (both dictionaries; the typed union enforces it) and the
+    monthly entry's description rewritten.
+- **Consequences**: vitest 447 → **472** (34 files: the new
+  `statement.spec.ts` 22 tests + the reports spec 38 → 41; four
+  flow-report tests and the chart test repoint from `monthly` to
+  `spending-category` — the only activity entry); e2e 72 → **73**
+  (+1 shape-based test, real source and fixture alike — the archive
+  spans the coverage start in both; two existing e2e tests repointed
+  off the monthly entry); cargo workspace 283, desktop 6, commands
+  105, schema version 15 and smoke 128 all **unchanged**
+  (frontend-only; the desktop reuses `owned_report_activity` —
+  Tauri verified by the shared bundle). Initial bundle 738.22 →
+  **739.89 kB** (warn-only against the 600 kB line — the 15×2 new
+  i18n keys; the 1 MB error budget holds, the reports chunk stays
+  lazy); `reports.component.scss` 7.62 → **7.93 kB** compiled
+  (warn-only against the 4 kB line and ~70 bytes below the 8 kB
+  **error** line — the next scss addition MUST move to
+  `styles.scss`). Synthetic data only per the acceptance (the unit
+  and component fixtures; the e2e stack keeps the real-source
+  baseline with shape assertions, the #21 pattern).

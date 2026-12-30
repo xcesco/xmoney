@@ -62,10 +62,20 @@ import {
 } from '../../core/report-catalog';
 import { SettingsService } from '../../core/settings.service';
 import { UiPreferencesService } from '../../core/ui-preferences.service';
+import {
+  buildStatementArchive,
+  shiftPeriod,
+  statementComparison as compareStatementMonths,
+  statementMonthOf,
+  statementWindow,
+  type StatementDelta,
+  type StatementMonth,
+} from '../../core/statement';
 import { AmountComponent } from '../../ui/amount.component';
 import { BadgeComponent } from '../../ui/badge.component';
 import { BarChartComponent, BarPoint } from '../../ui/bar-chart.component';
 import { ConfirmService } from '../../ui/confirm.service';
+import { DeltaComponent } from '../../ui/delta.component';
 import { EmptyStateComponent } from '../../ui/empty-state.component';
 import { ChartColor, ChartSeries, LineChartComponent } from '../../ui/line-chart.component';
 
@@ -242,6 +252,7 @@ const todayIso = (): string => new Date().toISOString().slice(0, 10);
     AmountComponent,
     BadgeComponent,
     BarChartComponent,
+    DeltaComponent,
     EmptyStateComponent,
     LineChartComponent,
     MatButton,
@@ -363,6 +374,17 @@ export class ReportsComponent {
   protected readonly ahLoading = signal(false);
   protected readonly ahError = signal<string | null>(null);
 
+  // -- The monthly statement (issue #24) ---------------------------------------
+
+  /** The statement fold's response (the month-grouped activity
+   * report — the archive's single source, ADR-041). */
+  protected readonly statement = signal<ReportActivity | null>(null);
+  protected readonly statementLoading = signal(false);
+  protected readonly statementError = signal<string | null>(null);
+  /** The selected archive month (`YYYY-MM`): the current month by
+   * default, reset on every view-state application. */
+  protected readonly statementMonth = signal(statementMonthOf(todayIso()));
+
   // -- Issue #21's ephemeral controls (the #31 family: a reload resets
   // them — only the selection itself persists through `lastEntry`).
 
@@ -374,6 +396,76 @@ export class ReportsComponent {
   protected readonly zeroOnly = signal(false);
   /** The details table's sort state (default: account name, asc). */
   protected readonly detailSort = signal<AccountDetailSort>({ column: 'name', dir: 'asc' });
+
+  // -- The monthly statement's derived state (issue #24, ADR-041) --------------
+
+  /** The archive: the month-grouped fold's rows in reverse
+   * chronological order, covered gap months filled as zero activity
+   * (the pure `core/statement.ts` module owns the maths). */
+  protected readonly statementArchive = computed<StatementMonth[]>(() =>
+    buildStatementArchive(this.statement()?.rows ?? [], statementMonthOf(todayIso())),
+  );
+
+  /** The month the view displays: the selection, or the archive's
+   * newest month when the selection is stale (a future-only ledger
+   * never contains the current month — the honest fallback). */
+  protected readonly statementView = computed(() => {
+    const archive = this.statementArchive();
+    return (
+      archive.find((month) => month.period === this.statementMonth()) ??
+      archive[0] ??
+      null
+    );
+  });
+
+  /** The month before the selected one (`null` = the archive's
+   * oldest: the acceptance's unavailable history). */
+  protected readonly previousStatement = computed(() => {
+    const view = this.statementView();
+    if (view === null) return null;
+    return (
+      this.statementArchive().find(
+        (month) => month.period === shiftPeriod(view.period, -1),
+      ) ?? null
+    );
+  });
+
+  /** The month-over-month comparison (the pure module's guarded
+   * percentages — a zero or negative baseline yields no percentage). */
+  protected readonly statementComparison = computed(() => {
+    const view = this.statementView();
+    if (view === null) return null;
+    return compareStatementMonths(this.previousStatement(), view);
+  });
+
+  /** The comparison's metric rows, exposed for the template's `@for`
+   * (typed labels, no concatenation — the GROUP_BY_OPTIONS family). */
+  protected readonly comparisonRows = computed<
+    ReadonlyArray<{ key: TranslationKey; delta: StatementDelta }>
+  >(() => {
+    const comparison = this.statementComparison();
+    if (comparison === null) return [];
+    return [
+      { key: 'reports.statement.totalIncome', delta: comparison.income },
+      { key: 'reports.statement.totalExpenses', delta: comparison.expenses },
+      { key: 'reports.statement.savings', delta: comparison.savings },
+    ];
+  });
+
+  /** The navigation bounds: the prev/next buttons disable at the
+   * archive's oldest/newest months (the acceptance's "navigate
+   * previous/next without losing account scope"). */
+  protected readonly canPrevStatement = computed(() => {
+    const archive = this.statementArchive();
+    const view = this.statementView();
+    return view !== null && archive.indexOf(view) < archive.length - 1;
+  });
+
+  protected readonly canNextStatement = computed(() => {
+    const archive = this.statementArchive();
+    const view = this.statementView();
+    return view !== null && archive.indexOf(view) > 0;
+  });
 
   protected readonly portfolio = computed(() => portfolioValue(this.accounts()));
 
@@ -646,6 +738,7 @@ export class ReportsComponent {
   private refreshActive(): void {
     const view = this.activeView();
     if (view === 'activity') this.applyActivity();
+    else if (view === 'statement') this.applyStatement();
     else if (view === 'position') this.applyBalances();
     else if (view === 'networth') this.applyNetWorth();
     else if (view === 'nwhistory') this.applyHistory();
@@ -667,6 +760,12 @@ export class ReportsComponent {
     this.payeeFilter.set(state.payee);
     this.asOf.set(state.asOf);
     this.baseCurrency.set(state.baseCurrency);
+    // The statement always opens on the current month (the archive's
+    // newest boundary): a stale selection from a previous visit must
+    // not survive the view-state application.
+    if (state.view === 'statement') {
+      this.statementMonth.set(statementMonthOf(todayIso()));
+    }
   }
 
   /** The menu selection (or the favorite reopen): resolve, apply,
@@ -735,22 +834,24 @@ export class ReportsComponent {
     this.accountFilter.set(null);
     this.categoryFilter.set(null);
     this.payeeFilter.set(null);
-    this.applyActivity();
+    // The active view owns its reload (the statement view reads the
+    // same filter signals — issue #24).
+    this.refreshActive();
   }
 
   protected clearChip(key: FilterChip['key']): void {
     switch (key) {
       case 'account':
         this.accountFilter.set(null);
-        this.applyActivity();
+        this.refreshActive();
         break;
       case 'category':
         this.categoryFilter.set(null);
-        this.applyActivity();
+        this.refreshActive();
         break;
       case 'payee':
         this.payeeFilter.set(null);
-        this.applyActivity();
+        this.refreshActive();
         break;
       case 'baseCurrency':
         this.setBaseCurrency(null);
@@ -813,6 +914,120 @@ export class ReportsComponent {
           this.activityLoading.set(false);
         },
       });
+  }
+
+  // -- The monthly statement's controls ----------------------------------------
+
+  /** Selects an archive month (the membership check clamps a stale
+   * selection). Pure navigation — no re-request: the account scope
+   * survives by construction (the acceptance's clause). */
+  protected openStatementMonth(period: string): void {
+    if (this.statementArchive().some((month) => month.period === period)) {
+      this.statementMonth.set(period);
+    }
+  }
+
+  protected prevStatementMonth(): void {
+    const view = this.statementView();
+    if (view !== null) this.openStatementMonth(shiftPeriod(view.period, -1));
+  }
+
+  protected nextStatementMonth(): void {
+    const view = this.statementView();
+    if (view !== null) this.openStatementMonth(shiftPeriod(view.period, 1));
+  }
+
+  /** The statement's account filter: the same signal the flow report
+   * reads (the chip and the scope are shared), but the statement's
+   * own select re-runs the statement fold. */
+  protected setStatementAccount(id: number | null): void {
+    this.accountFilter.set(id);
+    this.applyStatement();
+  }
+
+  /** The statement's params: the validated filters (the ledger-switch
+   * clause — a filter whose row vanished is dropped), forced to the
+   * month grouping over the ledger's whole coverage. ONE open-range
+   * request is the archive's single source ("T02 actuals", ADR-041). */
+  private buildStatementParams(): ReportActivityParams {
+    const params: ReportActivityParams = { groupBy: 'month' };
+    const account = this.accountFilter();
+    if (account !== null && this.accounts().some((candidate) => candidate.id === account)) {
+      params.account = account;
+    }
+    const category = this.categoryFilter();
+    if (
+      category !== null &&
+      this.categories().some((candidate) => candidate.id === category)
+    ) {
+      params.category = category;
+    }
+    const payee = this.payeeFilter();
+    if (payee !== null && this.payees().some((candidate) => candidate.id === payee)) {
+      params.payee = payee;
+    }
+    const base = this.baseCurrency();
+    if (base !== null) params.baseCurrency = base;
+    return params;
+  }
+
+  /** Re-runs the statement fold (the archive + the comparison's
+   * single request). */
+  protected applyStatement(): void {
+    this.runStatement(this.buildStatementParams());
+  }
+
+  private runStatement(params: ReportActivityParams): void {
+    this.statementLoading.set(true);
+    this.statementError.set(null);
+    this.api
+      .ownedReportActivity(params)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (activity) => {
+          this.statement.set(activity);
+          this.statementLoading.set(false);
+        },
+        error: (err: unknown) => {
+          this.statementError.set(
+            apiErrorMessage(err) ?? (err instanceof Error ? err.message : String(err)),
+          );
+          this.statementLoading.set(false);
+        },
+      });
+  }
+
+  /** The localized month label («dicembre 2025»): the statement's
+   * month head — the one place the acceptance demands a readable
+   * month (the house style keeps raw ISO for table periods). The
+   * locale follows the language signal (the xm-delta LOCALES
+   * precedent). */
+  protected monthLabel(period: string): string {
+    const [year, month] = period.split('-').map(Number);
+    const locale = this.settings.language() === 'it' ? 'it-IT' : 'en-GB';
+    return new Intl.DateTimeFormat(locale, { month: 'long', year: 'numeric' }).format(
+      new Date(Date.UTC(year, month - 1, 1)),
+    );
+  }
+
+  /** The month's comparison window in ISO (language-neutral — the
+   * house style; the partial month's window stops at today). */
+  protected statementWindowLabel(period: string): string {
+    const window = statementWindow(period, todayIso());
+    return `${window.from} – ${window.to}`;
+  }
+
+  /** The register deep link of a statement month (the acceptance's
+   * "link summary amounts to T09" — #26's detail panel will consume
+   * it): the account filter (when set) plus the month's own window. */
+  protected statementRegisterQuery(period: string): Record<string, string> {
+    const query: Record<string, string> = {
+      from: `${period}-01`,
+      to: statementWindow(period, todayIso()).to,
+    };
+    const account = this.accountFilter();
+    if (account !== null) query['account'] = account.toString();
+    return query;
   }
 
   // -- The position report's controls -------------------------------------------

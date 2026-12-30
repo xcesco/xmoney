@@ -441,6 +441,198 @@
               }
             </section>
           }
+          @case ('statement') {
+            <!-- --- Monthly statement: the archive + the month-over-month
+                 comparison (issue #24, ADR-041) --------------------------- -->
+            <section class="section">
+              <div class="controls-row" data-testid="statement-controls">
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('reports.account') }}</mat-label>
+                  <mat-select
+                    [value]="accountFilter()"
+                    (selectionChange)="setStatementAccount($event.value)"
+                    data-testid="statement-account"
+                  >
+                    <mat-option [value]="null">{{ settings.t('reports.filters.none') }}</mat-option>
+                    @for (account of accounts(); track account.id) {
+                      <mat-option [value]="account.id">{{ account.name }}</mat-option>
+                    }
+                  </mat-select>
+                </mat-form-field>
+              </div>
+
+              @if (statementLoading()) {
+                <div class="state-block" data-testid="statement-loading">
+                  <mat-progress-spinner mode="indeterminate" diameter="36" />
+                </div>
+              } @else if (statementError(); as message) {
+                <div class="section-error" data-testid="statement-error">
+                  <p class="section-error__detail">{{ message }}</p>
+                  <button mat-stroked-button type="button" (click)="applyStatement()">
+                    {{ settings.t('common.retry') }}
+                  </button>
+                </div>
+              } @else if (statementView(); as view) {
+                <!-- The archive: reverse chronological, the current month
+                     flagged «in corso», covered gaps flagged zero activity. -->
+                <div class="table-scroll">
+                  <table class="row-table" data-testid="statement-archive">
+                    <tr class="head-row">
+                      <th>{{ settings.t('reports.statement.month') }}</th>
+                      <th class="num">{{ settings.t('reports.operations') }}</th>
+                      <th class="num">{{ settings.t('reports.statement.totalIncome') }}</th>
+                      <th class="num">{{ settings.t('reports.statement.totalExpenses') }}</th>
+                      <th class="num">{{ settings.t('reports.statement.savings') }}</th>
+                    </tr>
+                    @for (month of statementArchive(); track month.period) {
+                      <tr
+                        class="statement-row"
+                        [class.statement-row--selected]="view.period === month.period"
+                        [attr.data-period]="month.period"
+                        data-testid="statement-month"
+                        tabindex="0"
+                        (click)="openStatementMonth(month.period)"
+                        (keydown.enter)="openStatementMonth(month.period)"
+                      >
+                        <td>
+                          {{ monthLabel(month.period) }}
+                          @if (month.partial) {
+                            <xm-badge
+                              [label]="settings.t('reports.statement.inCorso')"
+                              tone="info"
+                            />
+                          }
+                          @if (month.zeroActivity) {
+                            <xm-badge
+                              [label]="settings.t('reports.statement.noActivity')"
+                              tone="neutral"
+                            />
+                          }
+                        </td>
+                        <td class="num">{{ month.operations }}</td>
+                        <td class="num">
+                          <xm-amount [value]="month.income" [currency]="baseIso()" />
+                        </td>
+                        <td class="num">
+                          <!-- Expenses read as a positive magnitude (ADR-041). -->
+                          <xm-amount [value]="-month.expenses" [currency]="baseIso()" />
+                        </td>
+                        <td class="num">
+                          <xm-amount [value]="month.net" [currency]="baseIso()" />
+                        </td>
+                      </tr>
+                    }
+                  </table>
+                </div>
+
+                <!-- The selected month: the head (prev/next navigation + the
+                     comparison window) and the comparison section (T08). -->
+                <div class="statement-head" data-testid="statement-head">
+                  <button
+                    mat-icon-button
+                    type="button"
+                    [disabled]="!canPrevStatement()"
+                    [attr.aria-label]="settings.t('reports.statement.prevMonth')"
+                    data-testid="statement-prev"
+                    (click)="prevStatementMonth()"
+                  >
+                    <span class="material-symbols-outlined" aria-hidden="true">chevron_left</span>
+                  </button>
+                  <button
+                    mat-icon-button
+                    type="button"
+                    [disabled]="!canNextStatement()"
+                    [attr.aria-label]="settings.t('reports.statement.nextMonth')"
+                    data-testid="statement-next"
+                    (click)="nextStatementMonth()"
+                  >
+                    <span class="material-symbols-outlined" aria-hidden="true">chevron_right</span>
+                  </button>
+                  <div class="statement-head__period">
+                    <h3 class="statement-head__label" data-testid="statement-period">
+                      {{ monthLabel(view.period) }}
+                    </h3>
+                    <p class="report-note">{{ statementWindowLabel(view.period) }}</p>
+                  </div>
+                  <a
+                    mat-stroked-button
+                    [routerLink]="['/transactions']"
+                    [queryParams]="statementRegisterQuery(view.period)"
+                    data-testid="statement-open"
+                  >
+                    {{ settings.t('reports.acchist.openRegister') }}
+                  </a>
+                </div>
+                @if (view.partial) {
+                  <p class="report-note" data-testid="statement-partial">
+                    {{
+                      settings.t('reports.statement.partialNote', {
+                        window: statementWindowLabel(view.period)
+                      })
+                    }}
+                  </p>
+                }
+
+                <div class="table-scroll">
+                  <table class="row-table" data-testid="statement-comparison">
+                    <tr class="head-row">
+                      <th>{{ settings.t('reports.statement.compare') }}</th>
+                      <th class="num">
+                        {{ settings.t('reports.statement.prevMonth') }}
+                        @if (previousStatement(); as prev) {
+                          <small class="th-window">{{ statementWindowLabel(prev.period) }}</small>
+                        }
+                      </th>
+                      <th class="num">
+                        {{ settings.t('reports.statement.selectedColumn') }}
+                        <small class="th-window">{{ statementWindowLabel(view.period) }}</small>
+                      </th>
+                      <th class="num">{{ settings.t('reports.statement.change') }}</th>
+                      <th class="num">{{ settings.t('reports.statement.changePct') }}</th>
+                    </tr>
+                    @for (row of comparisonRows(); track row.key) {
+                      <tr class="comparison-row" data-testid="comparison-row">
+                        <td>{{ settings.t(row.key) }}</td>
+                        <td class="num">
+                          @if (row.delta.prev !== null) {
+                            <xm-amount [value]="row.delta.prev" [currency]="baseIso()" />
+                          } @else {
+                            <!-- Unavailable history: the first available
+                                 month has no previous one. -->
+                            <span class="statement-none">
+                              {{ settings.t('reports.statement.noHistory') }}
+                            </span>
+                          }
+                        </td>
+                        <td class="num">
+                          <xm-amount [value]="row.delta.curr" [currency]="baseIso()" />
+                        </td>
+                        <td class="num">
+                          <!-- `null` (unavailable history) renders «—». -->
+                          <xm-amount [value]="row.delta.abs" [currency]="baseIso()" />
+                        </td>
+                        <td class="num">
+                          @if (row.delta.pct !== null) {
+                            <xm-delta [value]="row.delta.pct" unit="percent" />
+                          } @else {
+                            <!-- Zero or negative baseline: no misleading
+                                 percentage (the acceptance's clause). -->
+                            <span class="statement-none">—</span>
+                          }
+                        </td>
+                      </tr>
+                    }
+                  </table>
+                </div>
+              } @else {
+                <xm-empty-state
+                  icon="calendar_month"
+                  [title]="settings.t('reports.statement.empty.title')"
+                  data-testid="statement-empty"
+                />
+              }
+            </section>
+          }
           @case ('position') {
             <!-- --- Position report: balances as of a date (issue #19) ---------- -->
             <section class="section">

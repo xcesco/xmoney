@@ -1994,3 +1994,48 @@ stay deferred).
   JRE-augmented) · desktop **6** · vitest **376** (31 files, the
   reports spec 6 → 11) · e2e **65** · smoke **117** · schema
   version **14** (no migration) · commands **101** · version 0.1.0.
+
+## Backend/frontend pitfalls (issue #24 — monthly statement, ADR-041)
+
+- **TS4111 again**: `statementRegisterQuery` returns a
+  `Record<string, string>` — `query.account = …` is a compile
+  error (the `noPropertyAccessFromIndexSignature` family); the
+  bracket access `query['account'] = account.toString();` is the
+  pattern (the T06/T09 `args['account']` precedent, new instance).
+- **`buildStatementArchive([], current)` early-returns `[]`**
+  (the `byPeriod.size === 0` guard) — that is what makes the
+  empty state reachable: an undated-only ledger renders
+  `statement-empty`, while a ledger with any dated row ALWAYS
+  carries the current month as an archive boundary (future-dated
+  giroconto rows included; gap months filled as zero activity).
+- **The scss budget drove the layout**: `reports.component.scss`
+  was 7.62 kB compiled against the 8 kB **error** line — #24's
+  rules were compacted to ~0.3 kB by reusing `.report-note` for
+  the window line, dropping the nav wrapper (the prev/next
+  buttons are direct flex children of `.statement-head`, the
+  parent `gap` spaces them), relying on the global `:focus-visible`
+  rule for the row focus ring and keeping the h3 default sizing.
+  Result **7.93 kB** — the NEXT scss addition to this file MUST
+  move to `styles.scss`.
+- **The catalog repoint**: the `monthly` entry became the
+  statement view (`view: 'statement'`, its `groupBy` dropped) —
+  the four flow-report tests and the chart test in the reports
+  spec repointed to `spending-category` (the only activity
+  entry); the e2e flow + favorites tests repointed the same way.
+  The statement request has the IDENTICAL url+param shape as the
+  flow report (ACTIVITY_URL + `group_by=month`), so the
+  favorites/chips/filter-vanish tests pass unchanged on
+  'monthly'.
+- **The e2e text is lowercase inside sentences**: the partial
+  note renders «Periodo parziale — …» — the assertion is
+  `/parziale|partial/i`, never a capitalised literal (the first
+  focused run failed on `/Parziale|Partial/`).
+- **`comparisonRows` carries `key: TranslationKey`** — the
+  template calls `settings.t(row.key)` per row; the typed union
+  is what dodges the `'reports.statement.' + k` TS2345 trap (the
+  `GROUP_BY_OPTIONS`/`BALANCE_GROUP_LABELS` family).
+- The e2e drives the statement account select through the
+  testid-on-host click pattern (`page.getByTestId('statement-account').click()`
+  then `page.locator('mat-option').nth(1)` — nth(0) is «Tutti»)
+  and finds the current month with
+  `.filter({ hasText: /In corso|In progress/ })`.

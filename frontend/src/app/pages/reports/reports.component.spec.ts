@@ -21,6 +21,7 @@ import {
   ReportNetWorthRow,
 } from '../../core/models';
 import { entryOf, type FavoriteReport, type PeriodPreset } from '../../core/report-catalog';
+import { shiftPeriod, statementMonthOf } from '../../core/statement';
 import { shiftMonths } from '../../core/period';
 import { type ChartSeries } from '../../ui/line-chart.component';
 import {
@@ -621,9 +622,13 @@ type ReportsInternal = ReportsComponent & {
   closedOnly: WritableSignal<boolean>;
   zeroOnly: WritableSignal<boolean>;
   detailSort: WritableSignal<AccountDetailSort>;
+  statementMonth: WritableSignal<string>;
   historyChartSeries(): ChartSeries[];
   select(id: string): void;
   applyActivity(): void;
+  applyStatement(): void;
+  openStatementMonth(period: string): void;
+  setStatementAccount(id: number | null): void;
   applyBalances(): void;
   applyNetWorth(): void;
   applyHistory(): void;
@@ -717,6 +722,10 @@ describe('ReportsComponent', () => {
     const entry = entryOf(view, []);
     if (entry.view === 'activity') {
       http.expectOne((r) => r.url === ACTIVITY_URL).flush(options.activity ?? ACTIVITY);
+    } else if (entry.view === 'statement') {
+      // The statement's single open-range request — the archive's
+      // source (issue #24, "T02 actuals").
+      http.expectOne((r) => r.url === ACTIVITY_URL).flush(options.activity ?? ACTIVITY);
     } else if (entry.view === 'position') {
       http.expectOne((r) => r.url === BALANCES_URL).flush(options.balances ?? BALANCES);
     } else if (entry.view === 'networth') {
@@ -768,7 +777,9 @@ describe('ReportsComponent', () => {
   });
 
   it('renders the flow report with totals, exclusion counters and subtotals', () => {
-    const { root } = render('monthly');
+    // The flow report lives on the category entry now — «monthly» is
+    // the statement view (issue #24).
+    const { root } = render('spending-category');
     const rows = root.querySelectorAll('[data-testid="activity-row"]');
     expect(rows.length).toBe(1);
     expect(rows[0].textContent).toContain('2026-01');
@@ -790,7 +801,7 @@ describe('ReportsComponent', () => {
   });
 
   it('regroups the flow report and reloads with the current filters', () => {
-    const { fixture, root, internal } = render('monthly');
+    const { fixture, root, internal } = render('spending-category');
     internal.groupBy.set('category');
     internal.activityFrom.set('2026-01-01');
     internal.activityTo.set('2026-01-31');
@@ -819,7 +830,7 @@ describe('ReportsComponent', () => {
   });
 
   it('converts the flow report to the base currency and flags incomplete totals', () => {
-    const { fixture, root, internal } = render('monthly');
+    const { fixture, root, internal } = render('spending-category');
     internal.setBaseCurrency(51);
     fixture.detectChanges();
 
@@ -1197,8 +1208,13 @@ describe('ReportsComponent', () => {
       '0,00',
     );
 
-    const flow = render('monthly', { activity: ACTIVITY_EMPTY });
+    const flow = render('spending-category', { activity: ACTIVITY_EMPTY });
     expect(flow.root.querySelector('[data-testid="activity-empty"]')).toBeTruthy();
+
+    // The statement's empty state: an undated-only ledger has no
+    // archive month at all (the pure module returns an empty archive).
+    const statement = render('monthly', { activity: ACTIVITY_EMPTY });
+    expect(statement.root.querySelector('[data-testid="statement-empty"]')).toBeTruthy();
 
     const snapshot = render('net-worth', { netWorth: NET_WORTH_EMPTY });
     expect(snapshot.root.querySelector('[data-testid="networth-empty"]')).toBeTruthy();
@@ -1506,7 +1522,17 @@ describe('ReportsComponent', () => {
   });
 
   it('charts the month axis and hides the chart on the other axes', () => {
-    const { fixture, root, internal } = render('monthly');
+    // The category entry presets the category axis: no chart there.
+    const { fixture, root, internal } = render('spending-category', {
+      activity: ACTIVITY_BY_CATEGORY,
+    });
+    expect(root.querySelector('[data-testid="activity-chart"]')).toBeNull();
+
+    internal.setGroupBy('month');
+    fixture.detectChanges();
+    const request = http.expectOne((r) => r.url === ACTIVITY_URL);
+    request.flush(ACTIVITY);
+    fixture.detectChanges();
     const chart = root.querySelector('[data-testid="activity-chart"]');
     expect(chart).toBeTruthy();
     // The legend carries the two series (Money's sign convention:
@@ -1516,10 +1542,156 @@ describe('ReportsComponent', () => {
 
     internal.setGroupBy('category');
     fixture.detectChanges();
-    const request = http.expectOne((r) => r.url === ACTIVITY_URL);
-    request.flush(ACTIVITY_BY_CATEGORY);
+    const back = http.expectOne((r) => r.url === ACTIVITY_URL);
+    back.flush(ACTIVITY_BY_CATEGORY);
     fixture.detectChanges();
     expect(root.querySelector('[data-testid="activity-chart"]')).toBeNull();
     expect(root.querySelectorAll('[data-testid="activity-row"]')).toHaveLength(2);
+  });
+
+  // -- The monthly statement (issue #24) ----------------------------------------
+
+  /** Builds a statement fixture over the REAL clock (the component's
+   * `todayIso` is the real today): the current month (partial), the
+   * previous month (negative savings — the percentage guard), a
+   * zero-activity gap (covered, no fold row) and the oldest month
+   * (unavailable history). */
+  function statementActivity(): ReportActivity {
+    const current = statementMonthOf(new Date().toISOString().slice(0, 10));
+    return {
+      ...ACTIVITY_EMPTY,
+      rows: [
+        activityRow({ period: current, income: 1000, expenses: -400, net: 600, operations: 5 }),
+        activityRow({
+          period: shiftPeriod(current, -1),
+          income: 100,
+          expenses: -300,
+          net: -200,
+          operations: 2,
+        }),
+        activityRow({
+          period: shiftPeriod(current, -3),
+          income: 500,
+          expenses: -500,
+          net: 0,
+          operations: 1,
+        }),
+      ],
+      income: 1600,
+      expenses: -1200,
+      net: 400,
+      operations: 8,
+    };
+  }
+
+  it('renders the archive reverse-chronologically with the honest flags', () => {
+    const current = statementMonthOf(new Date().toISOString().slice(0, 10));
+    const { root } = render('monthly', { activity: statementActivity() });
+
+    const rows = root.querySelectorAll('[data-testid="statement-month"]');
+    // The covered gap month is filled as zero activity: four months.
+    expect(rows.length).toBe(4);
+    expect(
+      Array.from(rows).map((row) => (row as HTMLElement).getAttribute('data-period')),
+    ).toEqual([
+      current,
+      shiftPeriod(current, -1),
+      shiftPeriod(current, -2),
+      shiftPeriod(current, -3),
+    ]);
+    // The current month opens selected and flagged in progress.
+    const head = rows[0] as HTMLElement;
+    expect(head.classList.contains('statement-row--selected')).toBe(true);
+    expect(head.textContent).toContain('In corso');
+    // The zero-activity month is distinguished from unavailable
+    // history (the acceptance's clause).
+    expect((rows[2] as HTMLElement).textContent).toContain('Nessun movimento');
+    // The expenses read as a positive magnitude (ADR-041).
+    expect(head.textContent).toContain('400,00');
+    // The partial month's note carries its window.
+    expect(root.querySelector('[data-testid="statement-partial"]')?.textContent).toContain(
+      'Periodo parziale',
+    );
+
+    // The comparison section: the three metrics.
+    const comparison = root.querySelector('[data-testid="statement-comparison"]');
+    const metrics = comparison?.querySelectorAll('[data-testid="comparison-row"]');
+    expect(metrics).toHaveLength(3);
+    expect(comparison?.textContent).toContain('Reddito totale');
+    expect(comparison?.textContent).toContain('Spese totali');
+    expect(comparison?.textContent).toContain('Risparmi potenziali');
+    // The negative savings baseline (−200): the absolute change stays
+    // meaningful (600 − (−200) = 800) and the misleading percentage
+    // becomes «—».
+    expect(metrics?.[2]?.textContent).toContain('800,00');
+    expect(metrics?.[2]?.textContent).toContain('—');
+  });
+
+  it('navigates the archive without losing the account scope', () => {
+    const current = statementMonthOf(new Date().toISOString().slice(0, 10));
+    const { fixture, root, internal } = render('monthly', { activity: statementActivity() });
+
+    // The statement's own select re-runs the fold over the whole
+    // coverage: the month grouping, the account, no from/to.
+    internal.setStatementAccount(1);
+    fixture.detectChanges();
+    const scoped = http.expectOne((r) => r.url === ACTIVITY_URL);
+    expect(scoped.request.params.get('account')).toBe('1');
+    expect(scoped.request.params.get('group_by')).toBe('month');
+    expect(scoped.request.params.has('from')).toBe(false);
+    expect(scoped.request.params.has('to')).toBe(false);
+    scoped.flush(statementActivity());
+    fixture.detectChanges();
+
+    // The shared chip carries the scope.
+    const chip = () => root.querySelector('[data-testid="filter-chips"] [data-chip="account"]');
+    expect(chip()?.textContent).toContain('Conto test');
+    const selected = () => root.querySelector('.statement-row--selected') as HTMLElement;
+    expect(selected().getAttribute('data-period')).toBe(current);
+
+    // Previous month: pure navigation — no request, and the scope
+    // survives by construction (the acceptance's clause).
+    (root.querySelector('[data-testid="statement-prev"]') as HTMLElement).click();
+    fixture.detectChanges();
+    expect(selected().getAttribute('data-period')).toBe(shiftPeriod(current, -1));
+    expect(chip()?.textContent).toContain('Conto test');
+
+    // Next month: back to the current month.
+    (root.querySelector('[data-testid="statement-next"]') as HTMLElement).click();
+    fixture.detectChanges();
+    expect(selected().getAttribute('data-period')).toBe(current);
+  });
+
+  it('guards the percentages and marks the unavailable history', () => {
+    const current = statementMonthOf(new Date().toISOString().slice(0, 10));
+    const { fixture, root } = render('monthly', { activity: statementActivity() });
+
+    // The month AFTER the zero-activity gap: its previous month
+    // EXISTS (zeros) — the comparison shows them, and the percentages
+    // of a zero baseline stay «—» (the misleading-percentage clause).
+    const afterGap = root.querySelector(
+      `[data-testid="statement-month"][data-period="${shiftPeriod(current, -1)}"]`,
+    ) as HTMLElement;
+    afterGap.click();
+    fixture.detectChanges();
+    const metrics = root.querySelectorAll('[data-testid="comparison-row"]');
+    expect(metrics.length).toBe(3);
+    for (const metric of metrics) {
+      // The prev cell carries the gap month's zeros.
+      expect(metric.textContent).toContain('0,00');
+      // The change % column: «—» on every row (zero baselines).
+      expect(metric.lastElementChild?.textContent?.trim()).toBe('—');
+    }
+
+    // The oldest month: no previous month in the archive — the
+    // comparison reads unavailable history, not zeros.
+    const oldest = root.querySelector(
+      `[data-testid="statement-month"][data-period="${shiftPeriod(current, -3)}"]`,
+    ) as HTMLElement;
+    oldest.click();
+    fixture.detectChanges();
+    expect(root.querySelector('[data-testid="statement-comparison"]')?.textContent).toContain(
+      'Storia non disponibile',
+    );
   });
 });

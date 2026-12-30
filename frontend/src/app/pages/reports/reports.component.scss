@@ -474,3 +474,35 @@
     outline-offset: 1px;
   }
 }
+// -- The monthly statement (issue #24, ADR-041). The compiled budget
+//    leaves ~0.4 kB: only the rules nothing else covers live here —
+//    the notes reuse .report-note, the focus ring is global.
+.statement-head {
+  display: flex;
+  gap: var(--xmoney-space-2);
+  margin-block: var(--xmoney-space-3);
+}
+
+.statement-head__period {
+  flex: 1;
+}
+
+.statement-head__label {
+  margin: 0;
+}
+
+.statement-row {
+  cursor: pointer;
+
+  &--selected {
+    background: var(--xmoney-surface-2);
+  }
+}
+
+.statement-none {
+  color: var(--xmoney-text-muted);
+}
+
+.th-window {
+  display: block;
+}

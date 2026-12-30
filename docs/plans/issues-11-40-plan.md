@@ -830,3 +830,63 @@ only per the acceptance.
 version 15 · version 0.1.0 · initial bundle 738.22 kB (warn-only).
 
 Next: **#24** → #25 → #26 → #22 → #23.
+
+### Wave 3 — #24 complete (2026-12-30); the monthly statement is in (T07)
+
+- **Issue #24 — Rendiconti mensili (T07), frontend-only (ADR-041)**:
+  the catalog's `monthly` entry keeps its id (the #18 deep-link
+  contract) and switches to a dedicated `statement` view — ONE
+  open-range `ownedReportActivity({groupBy:'month', …validated
+  filters})` call over the ledger's whole coverage ("T02
+  actuals", ADR-037's fold) feeds the pure `core/statement.ts`
+  archive builder: reverse-chronological across years, gap months
+  filled as «Nessun movimento», the current month always a
+  boundary flagged «In corso» (window capped at today), undated
+  rows never a month, empty ledger → the empty state.
+  **No re-request on navigation**: prev/next/open move the
+  `statementMonth` signal within the archive's bounds — the
+  account scope survives by construction (the acceptance's
+  clause); the account select reuses the shared `accountFilter`
+  (the chip carries the scope) and re-runs the fold.
+- Money's sign convention is kept in the fold (expenses ≤ 0);
+  the view and the comparison read **expenses as a positive
+  magnitude** (−expenses) and savings = the raw net — the flip
+  lives in `statement.ts` only. `pctChange` guards zero/negative
+  baselines (null → «—», the absolute change stays); the oldest
+  month's comparison prints «Storia non disponibile» (unavailable
+  history ≠ zero activity). The T08 comparison section (three
+  metric rows × previous/selected columns with the comparison
+  windows printed in the headers, % via `xm-delta`) ships inside
+  #24; #25 extends it. The month head deep-links the register
+  (`{from: <period>-01, to: window.to, account?}` — the seeded-
+  filter contract, #21 precedent) as T09's provisional consumer.
+  `monthLabel` is the page's ONE `Intl` usage (it-IT/en-GB by
+  language, `Date.UTC`-pinned); 15×2 `reports.statement.*` keys.
+
+Tests: vitest 447 → **472** (34 files — the new `statement.spec.ts`
+22 tests pin the whole acceptance matrix deterministically:
+January vs December, leap February (2024/2026/2000/1900), a
+partial month, negative savings, the first available month, the
+gap-fill and the percentage guards; the reports spec 38 → 41 —
+the flow/charts tests repointed to `spending-category`) · e2e 72 →
+**73** (+1 shape-based test: the archive renders, the current
+month is selected and partial, the account scope survives the
+prev/next navigation, the register deep link seeds its filters) ·
+cargo workspace **283** · desktop **6** · smoke **128** ·
+commands **105** · schema version **15** — all unchanged
+(frontend-only; the desktop reuses `owned_report_activity`) ·
+version 0.1.0 · initial bundle **739.89 kB** (warn-only — the
+15×2 new i18n keys; the 1 MB error budget holds) ·
+`reports.component.scss` **7.93 kB** compiled (warn-only vs 4 kB,
+~70 B below the 8 kB **error** line — the next scss addition
+moves to `styles.scss`). Synthetic data only per the acceptance
+(the unit/component fixtures; the e2e keeps the real-source
+baseline with shape assertions, the #21 pattern).
+
+**Post-#24 baseline**: cargo workspace 283 · desktop 6 · vitest
+472 (34 files) · e2e 73 · smoke 128 · desktop commands 105 ·
+schema version 15 · version 0.1.0 · initial bundle 739.89 kB
+(warn-only) · `reports.component.scss` 7.93 kB compiled
+(warn-only, under the 8 kB error line).
+
+Next: **#25** → #26 → #22 → #23.

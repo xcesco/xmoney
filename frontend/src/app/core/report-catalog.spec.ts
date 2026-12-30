@@ -64,9 +64,7 @@ describe('report catalog registry', () => {
     for (const entry of CATALOG) {
       if (entry.view !== 'activity') continue;
       expect(entry.groupBy).toBeDefined();
-      // A preset is optional (the monthly entry opens on the manual
-      // range); `monthly` is the pinned no-preset activity entry.
-      if (entry.id === 'monthly') expect(entry.preset).toBeUndefined();
+      // A preset is optional (some entries open on the manual range).
     }
     expect(
       CATALOG.filter((entry) => entry.preset !== undefined).every(
@@ -186,9 +184,10 @@ describe('entryViewState', () => {
     expect(state.baseCurrency).toBe(43);
   });
 
-  it('opens a no-preset entry on the manual range with empty dates', () => {
+  it('opens the monthly entry on the statement view (issue #24)', () => {
     const state = entryViewState(entryOf('monthly', []), '2026-12-30', keep);
-    expect(state.view).toBe('activity');
+    expect(state.view).toBe('statement');
+    // The statement always folds by month over the open range.
     expect(state.groupBy).toBe('month');
     expect(state.preset).toBe('custom');
     expect(state.from).toBe('');

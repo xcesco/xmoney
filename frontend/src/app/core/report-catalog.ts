@@ -19,13 +19,15 @@ import { periodRange } from './period';
 export type ReportGroupId = 'spending' | 'availability' | 'monthly' | 'favorites';
 
 /** The view an entry opens: the annual table, the flow report, the
- * position/balances pair (issue #19's two report families), the
- * net-worth snapshot + month-end history (issue #20) or the three
- * account reports (issue #21: grouped balances, per-account history,
- * the account detail table). */
+ * monthly statement (issue #24: the archive + the month-over-month
+ * comparison), the position/balances pair (issue #19's two report
+ * families), the net-worth snapshot + month-end history (issue #20)
+ * or the three account reports (issue #21: grouped balances,
+ * per-account history, the account detail table). */
 export type ReportView =
   | 'annual'
   | 'activity'
+  | 'statement'
   | 'position'
   | 'networth'
   | 'nwhistory'
@@ -129,11 +131,10 @@ export const CATALOG: readonly CatalogEntry[] = [
   {
     id: 'monthly',
     group: 'monthly',
-    view: 'activity',
+    view: 'statement',
     titleKey: 'reports.catalog.monthly.title',
     descriptionKey: 'reports.catalog.monthly.description',
     icon: 'calendar_month',
-    groupBy: 'month',
   },
   {
     id: 'annual',

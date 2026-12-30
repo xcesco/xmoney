@@ -1709,9 +1709,10 @@ test.describe('Reports (Task 009, issue #18)', () => {
     const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
     expect(etl.ok()).toBeTruthy();
 
-    // The flow report lives under the monthly entry now.
+    // The flow report lives under the category entry (the monthly
+    // entry is the statement view — issue #24).
     await page.goto('/reports');
-    await page.locator('[data-entry="monthly"]').click();
+    await page.locator('[data-entry="spending-category"]').click();
     // The flow report folds the ledger server-side (no full-ledger
     // download): grouped rows + the totals row. Shape-based — the
     // e2e volume accumulates.
@@ -1754,7 +1755,7 @@ test.describe('Reports (Task 009, issue #18)', () => {
     await page.goto('/reports');
     // A unique name per run: the favorites volume accumulates.
     const name = `E2E fav ${Date.now()}`;
-    await page.locator('[data-entry="monthly"]').click();
+    await page.locator('[data-entry="spending-category"]').click();
     await expect(page.getByTestId('activity-table')).toBeVisible();
 
     // Save the current controls under a name.
@@ -2029,6 +2030,79 @@ test.describe('Reports (Task 009, issue #18)', () => {
     if (after > 0) {
       await expect(page.getByTestId('accdetails-row').first()).toContainText(/Chiuso|closed/i);
     }
+  });
+
+  // -- The monthly statement (issue #24) ---------------------------------------
+
+  test('renders the statement archive and navigates months without losing the scope', async ({
+    page,
+  }) => {
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/reports?report=monthly');
+    await expect(page.getByTestId('view-title')).toContainText('Rendiconto mensile');
+    await expect(page.locator('[data-entry="monthly"]')).toHaveClass(/catalog__item--active/);
+
+    // The archive: one row per covered month, reverse chronological
+    // (shape-based — the e2e volume accumulates and the real source
+    // spans 2007→2028 while the fixture starts at 2001).
+    const archive = page.getByTestId('statement-archive');
+    await expect(archive).toBeVisible();
+    await expect
+      .poll(() => page.getByTestId('statement-month').count())
+      .toBeGreaterThan(0);
+
+    // The current month opens selected and flagged in progress; its
+    // window is partial and the note carries it.
+    const currentRow = page
+      .getByTestId('statement-month')
+      .filter({ hasText: /In corso|In progress/ });
+    await expect(currentRow).toHaveCount(1);
+    await expect(currentRow).toHaveClass(/statement-row--selected/);
+    await expect(page.getByTestId('statement-partial')).toContainText(/parziale|partial/i);
+
+    // The comparison section (T08): the three metrics.
+    const comparison = page.getByTestId('statement-comparison');
+    await expect(comparison).toBeVisible();
+    await expect(comparison.getByTestId('comparison-row')).toHaveCount(3);
+    await expect(comparison).toContainText(/Reddito totale|Total income/);
+    await expect(comparison).toContainText(/Risparmi potenziali|Potential savings/);
+
+    // The account scope: the statement's own select re-runs the fold
+    // and the shared chip carries the scope.
+    await page.getByTestId('statement-account').click();
+    const option = page.locator('mat-option').nth(1);
+    const accountName = ((await option.textContent()) ?? '').trim();
+    expect(accountName.length).toBeGreaterThan(0);
+    await option.click();
+    await expect(option).toBeHidden();
+    const chip = page.locator('[data-testid="filter-chips"] [data-chip="account"]');
+    await expect(chip).toContainText(accountName);
+
+    // Previous/next navigation is client-side (no request) and the
+    // scope survives by construction (the acceptance's clause).
+    const selectedPeriod = () =>
+      page.locator('.statement-row--selected').getAttribute('data-period');
+    const periodBefore = await selectedPeriod();
+    expect(periodBefore).toMatch(/^\d{4}-\d{2}$/);
+    await page.getByTestId('statement-prev').click();
+    await expect
+      .poll(async () => (await selectedPeriod()) !== periodBefore)
+      .toBe(true);
+    await expect(chip).toContainText(accountName);
+    await page.getByTestId('statement-next').click();
+    await expect
+      .poll(async () => (await selectedPeriod()) === periodBefore)
+      .toBe(true);
+
+    // The register deep link carries the month's own window (T09's
+    // consumer is #26's detail panel; the register is provisional).
+    await page.getByTestId('statement-open').click();
+    await expect(page).toHaveURL(/\/transactions\?from=\d{4}-\d{2}-\d{2}/);
+    await expect(page).toHaveURL(/to=\d{4}-\d{2}-\d{2}/);
+    await expect(page).toHaveURL(/account=\d+/);
+    await expect(page.getByTestId('filter-from')).toHaveValue(`${periodBefore}-01`);
   });
 
   test('the dashboard financial card summarises the latest year and links to the reports', async ({

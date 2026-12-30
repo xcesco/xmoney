@@ -899,7 +899,7 @@ export const it = {
     'Patrimonio netto a fine mese su un intervallo.',
   'reports.catalog.monthly.title': 'Rendiconto mensile',
   'reports.catalog.monthly.description':
-    'Flussi di cassa su intervallo personalizzato, ripiegati per mese.',
+    'Rendiconto mese per mese con confronto sul mese precedente.',
   'reports.catalog.annual.title': 'Risultato annuale',
   'reports.catalog.annual.description':
     'Entrate, uscite e netto per anno.',
@@ -975,6 +975,23 @@ export const it = {
   'reports.accdetails.sortAsc': 'crescente',
   'reports.accdetails.sortDesc': 'decrescente',
   'reports.accdetails.empty.title': 'Nessun conto',
+
+  // The monthly statement (issue #24).
+  'reports.statement.month': 'Mese',
+  'reports.statement.inCorso': 'In corso',
+  'reports.statement.noActivity': 'Nessun movimento',
+  'reports.statement.compare': 'Redditi e spese',
+  'reports.statement.totalIncome': 'Reddito totale',
+  'reports.statement.totalExpenses': 'Spese totali',
+  'reports.statement.savings': 'Risparmi potenziali',
+  'reports.statement.prevMonth': 'Mese precedente',
+  'reports.statement.nextMonth': 'Mese successivo',
+  'reports.statement.selectedColumn': 'Mese selezionato',
+  'reports.statement.change': 'Variazione',
+  'reports.statement.changePct': 'Variazione %',
+  'reports.statement.noHistory': 'Storia non disponibile',
+  'reports.statement.partialNote': 'Periodo parziale — {window}.',
+  'reports.statement.empty.title': 'Nessun movimento nel libro',
 
   'transactions.title': 'Movimenti',
   'transactions.subtitle':
@@ -2072,7 +2089,7 @@ export const en: Record<TranslationKey, string> = {
     'Month-end net worth over a range.',
   'reports.catalog.monthly.title': 'Monthly statement',
   'reports.catalog.monthly.description':
-    'Cash flows over a custom range, folded by month.',
+    'Month-by-month statement with a previous-month comparison.',
   'reports.catalog.annual.title': 'Annual result',
   'reports.catalog.annual.description':
     'Income, expenses and net per year.',
@@ -2148,6 +2165,23 @@ export const en: Record<TranslationKey, string> = {
   'reports.accdetails.sortAsc': 'ascending',
   'reports.accdetails.sortDesc': 'descending',
   'reports.accdetails.empty.title': 'No accounts',
+
+  // The monthly statement (issue #24).
+  'reports.statement.month': 'Month',
+  'reports.statement.inCorso': 'In progress',
+  'reports.statement.noActivity': 'No activity',
+  'reports.statement.compare': 'Income and expenses',
+  'reports.statement.totalIncome': 'Total income',
+  'reports.statement.totalExpenses': 'Total expenses',
+  'reports.statement.savings': 'Potential savings',
+  'reports.statement.prevMonth': 'Previous month',
+  'reports.statement.nextMonth': 'Next month',
+  'reports.statement.selectedColumn': 'Selected month',
+  'reports.statement.change': 'Change',
+  'reports.statement.changePct': 'Change %',
+  'reports.statement.noHistory': 'No history',
+  'reports.statement.partialNote': 'Partial period — {window}.',
+  'reports.statement.empty.title': 'No movements in the ledger',
 
   'transactions.title': 'Transactions',
   'transactions.subtitle':
