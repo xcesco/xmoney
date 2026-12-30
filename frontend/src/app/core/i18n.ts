@@ -1047,6 +1047,41 @@ export const it = {
   'reports.detail.splitPortions': 'Porzioni contributive:',
   'reports.detail.openEntry': 'Apri la voce nel registro',
 
+  // Issue #23 — cash-flow grid, income vs expenses and the budget pair.
+  'reports.catalog.cashFlow.title': 'Flusso di cassa mensile',
+  'reports.catalog.cashFlow.description':
+    'Entrate, uscite e flusso netto per mese, distinti dalla proiezione dello scadenzario.',
+  'reports.catalog.incomeExpense.title': 'Incassi e spese',
+  'reports.catalog.incomeExpense.description':
+    'Confronto di entrate e uscite del periodo, con avanzo o disavanzo e i riferimenti al registro.',
+  'reports.catalog.budgetPersonal.title': 'Budget personale',
+  'reports.catalog.budgetPersonal.description':
+    'Il budget selezionato con limiti di spesa, piano e risparmi disponibili.',
+  'reports.catalog.budgetVariance.title': 'Scostamenti dal budget',
+  'reports.catalog.budgetVariance.description':
+    'Piano, consuntivo e scostamento per riga e per totale del budget selezionato.',
+  'reports.cashflow.projection': 'Proiezione dello scadenzario',
+  'reports.cashflow.projectionHint':
+    'Seleziona un conto per proiettare i flussi pianificati del periodo.',
+  'reports.cashflow.opening': 'Saldo iniziale',
+  'reports.cashflow.closing': 'Saldo finale',
+  'reports.cashflow.projected': 'Proiezione',
+  'reports.cashflow.empty.title': 'Nessun dato di cassa nel periodo',
+  'reports.ie.surplus': 'Avanzo',
+  'reports.ie.deficit': 'Disavanzo',
+  'reports.ie.balanced': 'Pareggio',
+  'reports.ie.reconciliation': 'Riconciliazione con il risultato annuale',
+  'reports.ie.reconciled':
+    'I totali del periodo coincidono con il risultato annuale {year}.',
+  'reports.ie.mismatch':
+    'Scostamento dal risultato annuale {year}: entrate {income}, uscite {expenses}, netto {net}.',
+  'reports.ie.openAnnual': 'Vedi il risultato annuale',
+  'reports.budget.available': 'Risparmi disponibili',
+  'reports.budget.planOnlyNote':
+    'Senza periodo delimitato il budget mostra solo il piano: nessuno scostamento è calcolabile.',
+  'reports.budget.convention': 'Scostamento positivo = dentro budget.',
+  'reports.budget.manage': 'Gestisci i budget',
+
   'transactions.title': 'Movimenti',
   'transactions.subtitle':
     'Registro dei movimenti del database XMoney: filtri, stato di registrazione e ripartizioni.',
@@ -2290,6 +2325,41 @@ export const en: Record<TranslationKey, string> = {
   'reports.detail.splitToggle': 'Show the {count} splits',
   'reports.detail.splitPortions': 'Contributing portions:',
   'reports.detail.openEntry': 'Open the entry in the register',
+
+  // Issue #23 — cash-flow grid, income vs expenses and the budget pair.
+  'reports.catalog.cashFlow.title': 'Monthly cash flow',
+  'reports.catalog.cashFlow.description':
+    'Inflows, outflows and net flow by month, kept apart from the scheduled projection.',
+  'reports.catalog.incomeExpense.title': 'Income and expenses',
+  'reports.catalog.incomeExpense.description':
+    'Period income versus expenses, with the surplus or deficit and links to the register.',
+  'reports.catalog.budgetPersonal.title': 'Personal budget',
+  'reports.catalog.budgetPersonal.description':
+    'The selected budget with its spending limits, plan and available savings.',
+  'reports.catalog.budgetVariance.title': 'Budget variances',
+  'reports.catalog.budgetVariance.description':
+    'Planned, actual and variance by line and total for the selected budget.',
+  'reports.cashflow.projection': 'Scheduled projection',
+  'reports.cashflow.projectionHint':
+    'Select an account to project the scheduled flows of the period.',
+  'reports.cashflow.opening': 'Opening balance',
+  'reports.cashflow.closing': 'Closing balance',
+  'reports.cashflow.projected': 'Projected',
+  'reports.cashflow.empty.title': 'No cash-flow data in the period',
+  'reports.ie.surplus': 'Surplus',
+  'reports.ie.deficit': 'Deficit',
+  'reports.ie.balanced': 'Balanced',
+  'reports.ie.reconciliation': 'Reconciliation with the annual result',
+  'reports.ie.reconciled':
+    'The period totals match the {year} annual result.',
+  'reports.ie.mismatch':
+    'Off from the {year} annual result: income {income}, expenses {expenses}, net {net}.',
+  'reports.ie.openAnnual': 'See the annual result',
+  'reports.budget.available': 'Available savings',
+  'reports.budget.planOnlyNote':
+    'Without a bounded period the budget shows its plan only: no variance can be computed.',
+  'reports.budget.convention': 'A positive variance means within budget.',
+  'reports.budget.manage': 'Manage the budgets',
 
   'transactions.title': 'Transactions',
   'transactions.subtitle':

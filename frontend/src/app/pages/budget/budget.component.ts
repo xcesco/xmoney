@@ -23,11 +23,10 @@ import { TranslationKey } from '../../core/i18n';
 import { BudgetVariance, OwnedBudget, OwnedBudgetItem, OwnedCategory } from '../../core/models';
 import { SettingsService } from '../../core/settings.service';
 import { ConfirmService } from '../../ui/confirm.service';
-import { BadgeComponent } from '../../ui/badge.component';
 import { EmptyStateComponent } from '../../ui/empty-state.component';
-import { AmountComponent } from '../../ui/amount.component';
 import { XMoneyIconComponent } from '../../ui/xmoney-icon.component';
 import { BudgetDialogComponent, BudgetDialogData, BudgetDialogResult } from './budget-dialog.component';
+import { BudgetVarianceTableComponent } from './budget-variance-table.component';
 import {
   BudgetItemDialogComponent,
   BudgetItemDialogData,
@@ -40,14 +39,16 @@ import {
  * the plan-vs-actual report — planned, actual and variance per line
  * plus the totals. Money's sign convention: actuals stay negative, so
  * a **positive variance means within budget**. A budget without a
- * closed period reports the plan alone (no comparison).
+ * closed period reports the plan alone (no comparison). The table
+ * itself is the shared `BudgetVarianceTableComponent` (issue #23
+ * extraction — the reports' «Scostamenti dal budget» view renders
+ * the same table read-only).
  */
 @Component({
   selector: 'app-budget',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
-    AmountComponent,
-    BadgeComponent,
+    BudgetVarianceTableComponent,
     EmptyStateComponent,
     MatButton,
     MatCard,
@@ -110,14 +111,6 @@ export class BudgetComponent {
   protected budgetLabel(budget: OwnedBudget): string {
     if (budget.name !== null && budget.name.length > 0) return budget.name;
     return this.settings.t('budget.fallbackName', { n: budget.id.toString() });
-  }
-
-  /** The period note under the variance table. */
-  protected periodNote(): string | null {
-    const months = this.variance()?.months;
-    return months !== null && months !== undefined
-      ? this.settings.t('budget.periodNote', { months: months.toString() })
-      : this.settings.t('budget.noPeriod');
   }
 
   constructor() {

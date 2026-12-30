@@ -456,3 +456,33 @@ body {
   font-size: var(--xmoney-text-md-size);
   font-variant-numeric: tabular-nums;
 }
+
+// Issue #23 (ADR-045) — the cash-flow/parity/budget views' shapes.
+// `reports.component.scss` is frozen at its budget line (the #24
+// note), so the new classes live here; the reused ones
+// (.controls-row/.section-error/.report-note/.row-table) stay
+// component-scoped.
+.cashflow-projection {
+  margin-block: var(--xmoney-space-3);
+}
+
+.ie-state {
+  margin: var(--xmoney-space-2) 0;
+}
+
+.ie-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--xmoney-space-2);
+  margin-block: var(--xmoney-space-3);
+}
+
+.budget-summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--xmoney-space-2);
+}
+
+.budget-summary__name {
+  margin: 0;
+}

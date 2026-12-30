@@ -21,6 +21,17 @@ import { MatTooltip } from '@angular/material/tooltip';
 import { forkJoin, of } from 'rxjs';
 
 import { ApiService, apiErrorMessage } from '../../core/api.service';
+import {
+  buildCashFlowGrid,
+  findFullYear,
+  projectMonthly,
+  reconcileAnnual,
+  surplusState,
+  type AnnualReconciliation,
+  type CashFlowGridRow,
+  type ProjectedMonth,
+  type SurplusState,
+} from '../../core/cash-flow';
 import { TranslationKey } from '../../core/i18n';
 import {
   AccountBalanceGroup,
@@ -28,7 +39,10 @@ import {
   AccountHistorySeries,
   AccountKind,
   AnnualReport,
+  BudgetVariance,
+  CashFlowProjection,
   OwnedAccount,
+  OwnedBudget,
   OwnedCategory,
   OwnedCurrency,
   OwnedPayee,
@@ -113,6 +127,10 @@ import {
   type StatementDetailCategory,
   type StatementDetailScope,
 } from './statement-detail-dialog.component';
+import {
+  BudgetVarianceTableComponent,
+  type BudgetVarianceRow,
+} from '../budget/budget-variance-table.component';
 
 /**
  * Best-effort portfolio value (Task 009): the sum of the investment-kind
@@ -279,6 +297,15 @@ const todayIso = (): string => new Date().toISOString().slice(0, 10);
  * account, rows deep-linking to the register) and **Dettagli conto**
  * (`accdetails`, a client-side sortable table over the loaded
  * accounts — no endpoint of its own).
+ *
+ * Issue #23 completes the spending group: **Flusso di cassa mensile**
+ * (`cashflow`, the month grid with the scheduled-projection panel —
+ * the pure `core/cash-flow.ts` module owns the maths), **Incassi e
+ * spese** (`incomeexpense`, the surplus/deficit comparison with the
+ * annual parity reconciliation) and the two budget views (`budget`,
+ * `budgetvariance` — the shared `BudgetVarianceTableComponent` the
+ * budgets page renders interactively). No new endpoint: the T02 fold,
+ * the projection and the variance service are reused as they are.
  */
 @Component({
   selector: 'app-reports',
@@ -287,6 +314,7 @@ const todayIso = (): string => new Date().toISOString().slice(0, 10);
     AmountComponent,
     BadgeComponent,
     BarChartComponent,
+    BudgetVarianceTableComponent,
     DeltaComponent,
     EmptyStateComponent,
     LineChartComponent,
@@ -527,6 +555,130 @@ export class ReportsComponent {
   protected readonly zeroOnly = signal(false);
   /** The details table's sort state (default: account name, asc). */
   protected readonly detailSort = signal<AccountDetailSort>({ column: 'name', dir: 'asc' });
+
+  // -- Issue #23: the cash-flow grid, income-vs-expenses parity and the
+  // budget pair (ADR-045) ----------------------------------------------------
+  // Three folds, no new endpoint: the month-grouped activity fold
+  // (the T02 request shape) drives the grid and the parity view, the
+  // projection endpoint the scheduled overlay, the budget list +
+  // variance service the budget pair. The refresh is the shared
+  // `refreshActive()` dispatch (imperative, the ADR-017 rule).
+
+  /** The cash-flow fold's response (month-grouped activity). */
+  protected readonly cashFlow = signal<ReportActivity | null>(null);
+  /** The projection overlay (only with a known account filter — the
+   * projection endpoint requires an account). */
+  protected readonly projection = signal<CashFlowProjection | null>(null);
+  /** The income-vs-expenses fold's response (same request shape). */
+  protected readonly incomeExpense = signal<ReportActivity | null>(null);
+  protected readonly cfLoading = signal(false);
+  protected readonly cfError = signal<string | null>(null);
+  protected readonly ieLoading = signal(false);
+  protected readonly ieError = signal<string | null>(null);
+
+  /** The budget list and the selected budget's variance. */
+  protected readonly budgets = signal<OwnedBudget[]>([]);
+  protected readonly selectedBudgetId = signal<number | null>(null);
+  protected readonly budgetVariance = signal<BudgetVariance | null>(null);
+  protected readonly budgetLoading = signal(false);
+  protected readonly budgetError = signal<string | null>(null);
+
+  // -- Issue #23's derived state ---------------------------------------------
+
+  /** The cash-flow grid: the fold's month rows bucketed over the
+   * RESOLVED window (the response's `from`/`to`, not the controls —
+   * an open window resolves to the ledger coverage), gap months
+   * filled and partial periods flagged (the pure module's rule). */
+  protected readonly cashFlowMonths = computed<readonly CashFlowGridRow[]>(() => {
+    const fold = this.cashFlow();
+    if (fold === null) return [];
+    return buildCashFlowGrid({
+      rows: fold.rows,
+      from: fold.from,
+      to: fold.to,
+      today: todayIso(),
+    });
+  });
+
+  /** The monthly chart: income / expenses / net as three series
+   * (each point keyed on the month's first day — the chart's track
+   * key convention; Money's signs survive: expenses stay ≤ 0). */
+  protected readonly cashFlowSeries = computed<readonly ChartSeries[]>(() => {
+    const months = this.cashFlowMonths();
+    if (months.length === 0) return [];
+    const LABELS: Readonly<Record<'income' | 'expenses' | 'net', TranslationKey>> = {
+      income: 'reports.income',
+      expenses: 'reports.expenses',
+      net: 'reports.net',
+    };
+    const COLORS: Readonly<Record<'income' | 'expenses' | 'net', ChartColor>> = {
+      income: 'chart-1',
+      expenses: 'chart-2',
+      net: 'chart-3',
+    };
+    const key = (field: 'income' | 'expenses' | 'net'): ChartSeries => ({
+      label: this.settings.t(LABELS[field]),
+      color: COLORS[field],
+      points: months.map((month) => ({ date: `${month.period}-01`, value: month[field] })),
+    });
+    return [key('income'), key('expenses'), key('net')];
+  });
+
+  /** The projection's monthly overlay (dated items only — the
+   * aggregate row is excluded by the module). */
+  protected readonly projectedMonths = computed<readonly ProjectedMonth[]>(() =>
+    projectMonthly(this.projection()?.items ?? []),
+  );
+
+  /** The income-vs-expenses surplus state (the raw net's sign). */
+  protected readonly ieState = computed<SurplusState>(() =>
+    surplusState(this.incomeExpense()?.net ?? 0),
+  );
+
+  /** The annual-report parity check: available only over an exact
+   * calendar-year window with NO entity filters and NO base-currency
+   * conversion (the annual report is an unconverted sum — a converted
+   * fold would never match). */
+  protected readonly ieReconciliation = computed<AnnualReconciliation | null>(() => {
+    const fold = this.incomeExpense();
+    if (fold === null) return null;
+    const year = findFullYear(fold.from, fold.to);
+    if (year === null) return null;
+    if (
+      this.accountFilter() !== null ||
+      this.categoryFilter() !== null ||
+      this.payeeFilter() !== null ||
+      this.baseCurrency() !== null
+    ) {
+      return null;
+    }
+    const annual = this.reports().find((report) => report.year === year);
+    if (annual === undefined) return null;
+    return reconcileAnnual(
+      { income: fold.income, expenses: fold.expenses, net: fold.net },
+      annual,
+    );
+  });
+
+  /** The variance rows for the shared table (the budget page's
+   * merge: every budget line paired with its variance line). */
+  protected readonly budgetRows = computed<readonly BudgetVarianceRow[]>(() => {
+    const budget = this.selectedBudget();
+    if (budget === null) return [];
+    const variance = this.budgetVariance();
+    const lines = variance?.items ?? [];
+    return budget.items.map((item) => ({
+      item,
+      variance: lines.find((line) => line.item_id === item.id) ?? null,
+    }));
+  });
+
+  /** The selected budget (the id selection with a first-budget
+   * fallback — the load path sets it when the list arrives). */
+  protected readonly selectedBudget = computed<OwnedBudget | null>(() => {
+    const list = this.budgets();
+    return list.find((budget) => budget.id === this.selectedBudgetId()) ?? list[0] ?? null;
+  });
 
   // -- The monthly statement's derived state (issue #24, ADR-041) --------------
 
@@ -954,6 +1106,9 @@ export class ReportsComponent {
     else if (view === 'nwhistory') this.applyHistory();
     else if (view === 'acctbalances') this.applyAccountBalances();
     else if (view === 'acchistory') this.applyAccountHistory();
+    else if (view === 'cashflow') this.applyCashFlow();
+    else if (view === 'incomeexpense') this.applyIncomeExpense();
+    else if (view === 'budget' || view === 'budgetvariance') this.applyBudget();
     // `accdetails` reads the loaded accounts list — nothing to re-run.
   }
 
@@ -2064,6 +2219,150 @@ export class ReportsComponent {
     return this.detailSort().dir === 'asc'
       ? this.settings.t('reports.accdetails.sortAsc')
       : this.settings.t('reports.accdetails.sortDesc');
+  }
+
+  // -- Issue #23: the cash-flow grid, the parity view and the budget
+  // pair (ADR-045) ---------------------------------------------------------------
+
+  /** The cash-flow fold's params: the shared validated filters forced
+   * to the month grouping (the statement's open-range pattern — the
+   * fold's own `from`/`to` may be null for an open window, and the
+   * grid reads the RESOLVED window from the response). */
+  private buildCashFlowParams(): ReportActivityParams {
+    return { ...this.buildActivityParams(), groupBy: 'month' };
+  }
+
+  /** Re-runs the cash-flow fold, then chains the projection overlay
+   * (only when an account filter survives the ledger-switch clause
+   * and the resolved window is non-empty — the endpoint requires an
+   * account). */
+  protected applyCashFlow(): void {
+    this.cfLoading.set(true);
+    this.cfError.set(null);
+    this.projection.set(null);
+    this.api
+      .ownedReportActivity(this.buildCashFlowParams())
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (fold) => {
+          this.cashFlow.set(fold);
+          this.cfLoading.set(false);
+          this.loadProjection(fold);
+        },
+        error: (err: unknown) => {
+          this.cfError.set(
+            apiErrorMessage(err) ?? (err instanceof Error ? err.message : String(err)),
+          );
+          this.cfLoading.set(false);
+        },
+      });
+  }
+
+  private loadProjection(fold: ReportActivity): void {
+    const account = this.accountFilter();
+    if (account === null || fold.from === null || fold.to === null) return;
+    if (!this.accounts().some((candidate) => candidate.id === account)) return;
+    this.api
+      .ownedProjection(account, fold.from, fold.to)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        // A failed projection is an honest absence (the hint
+        // renders), never a fold failure.
+        next: (projection) => this.projection.set(projection),
+        error: () => this.projection.set(null),
+      });
+  }
+
+  /** Re-runs the income-vs-expenses fold (the same month-grouped
+   * request shape; the grid/parity views never chain anything). */
+  protected applyIncomeExpense(): void {
+    this.ieLoading.set(true);
+    this.ieError.set(null);
+    this.api
+      .ownedReportActivity(this.buildCashFlowParams())
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (fold) => {
+          this.incomeExpense.set(fold);
+          this.ieLoading.set(false);
+        },
+        error: (err: unknown) => {
+          this.ieError.set(
+            apiErrorMessage(err) ?? (err instanceof Error ? err.message : String(err)),
+          );
+          this.ieLoading.set(false);
+        },
+      });
+  }
+
+  /** The budget pair's list: loads it once, keeps the current
+   * selection when it survives, falls back to the first budget —
+   * then the variance service runs for it. */
+  protected applyBudget(): void {
+    this.budgetLoading.set(true);
+    this.budgetError.set(null);
+    this.api
+      .ownedBudgets()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (list) => {
+          this.budgets.set(list);
+          const keep = list.some((budget) => budget.id === this.selectedBudgetId());
+          if (!keep && list.length > 0) this.selectedBudgetId.set(list[0]!.id);
+          this.budgetLoading.set(false);
+          this.loadBudgetVariance();
+        },
+        error: (err: unknown) => {
+          this.budgetError.set(
+            apiErrorMessage(err) ?? (err instanceof Error ? err.message : String(err)),
+          );
+          this.budgetLoading.set(false);
+        },
+      });
+  }
+
+  /** The variance service for the selected budget (the budget page's
+   * exact pattern): a budget WITHOUT a bounded period still gets the
+   * call — the service reports `months: null` and the shared table
+   * falls back to the plan-only note (the acceptance clause). */
+  private loadBudgetVariance(): void {
+    const budget = this.selectedBudget();
+    if (budget === null) {
+      this.budgetVariance.set(null);
+      return;
+    }
+    this.api
+      .ownedBudgetVariance(budget.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (variance) => this.budgetVariance.set(variance),
+        error: () => this.budgetVariance.set(null),
+      });
+  }
+
+  /** The parity view's register deep link (the contributing entries):
+   * the fold's RESOLVED window plus the surviving account filter. */
+  protected ieRegisterQuery(): Record<string, string> {
+    const fold = this.incomeExpense();
+    const query: Record<string, string> = {};
+    if (fold !== null && fold.from !== null) query['from'] = fold.from;
+    if (fold !== null && fold.to !== null) query['to'] = fold.to;
+    const account = this.accountFilter();
+    if (account !== null) query['account'] = account.toString();
+    return query;
+  }
+
+  /** The variance view's budget selector. */
+  protected selectReportBudget(id: number): void {
+    this.selectedBudgetId.set(id);
+    this.loadBudgetVariance();
+  }
+
+  /** The budget's display name (the budget page's `budgetLabel`,
+   * shared convention: an uninterpretable source name falls back). */
+  protected budgetLabel(budget: OwnedBudget): string {
+    if (budget.name !== null && budget.name.length > 0) return budget.name;
+    return this.settings.t('budget.fallbackName', { n: budget.id.toString() });
   }
 
   // -- The favorites (issue #18) ------------------------------------------------

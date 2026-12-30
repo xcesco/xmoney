@@ -1055,4 +1055,56 @@ Synthetic data only per the acceptance.
 schema version 15 · version 0.1.0 · initial bundle 754.19 kB
 (warn-only) · `reports.component.scss` 7.93 kB compiled (frozen).
 
-Next: **#23**.
+### Wave 3 — #23 complete (2026-12-30); the cash flow and budget entries are in (T06)
+
+- **Issue #23 — Monthly cash flow, income versus expenses and
+  budget reports (T06), frontend-only (ADR-045)**: the
+  «Spese personali» group grows from five to **nine** entries —
+  `cash-flow` («Flusso di cassa mensile», the #19 fold
+  `group_by=month` in a three-series chart + month table, the
+  scheduled projection panel behind the account filter),
+  `income-expense` («Incassi e spese», the totals + the
+  surplus/deficit badge + the guarded annual reconciliation +
+  the register/annual links), `budget-personal` («Budget
+  personale», the read-only summary) and `budget-variance`
+  («Scostamenti dal budget», the budget selector over the
+  shared table). The catalogue stands at 17 entries.
+- **One pure module carries the grid maths**
+  (`core/cash-flow.ts`, 19 unit tests, no TestBed):
+  `buildCashFlowGrid` (gap-fill of the resolved window —
+  inactive months badged «Nessun movimento», clipped edges and
+  the current month badged «In corso»), `surplusState`,
+  `findFullYear` (literal calendar-year windows only),
+  `reconcileAnnual` (0.005 tolerance, unconverted sums) and
+  `projectMonthly` (the null-due-date aggregate row excluded).
+- **The variance table is EXTRACTED into one shared component**
+  (`xm-budget-variance-table`, lifted verbatim from
+  `BudgetComponent` — testids preserved, the new `interactive`
+  input gates the actions column): the budget page keeps its
+  editable table, the two reports views render the read-only
+  one. Parity with the budget page: the variance endpoint is
+  always called (a period-less budget answers `months: null` —
+  the plan-only behaviour is the service's), `budgetRows`
+  merges by `item_id`, variance stays `actual + planned`
+  (positive = within budget).
+
+Tests: vitest 569 → **597** (39 files — the new cash-flow spec
+19, reports spec 63 → **72**, the catalog spec repinned at 17
+entries) · e2e 76 → **80** (the cash flow + projection chain,
+the income/expense totals + annual link, the budget summary +
+manage link, the variance table; the catalogue listing test
+renamed five → nine) · smoke **128** · cargo workspace
+**283** · desktop **6** · commands **105** · schema version
+**15** — unchanged (frontend-only) · version 0.1.0 · initial
+bundle **758.15 kB** (warn-only — the 25×2 new i18n keys; the
+1 MB error budget holds) · `reports.component.scss` **7.93 kB**
+frozen (the new rules went to `styles.scss`). Synthetic data
+only per the acceptance.
+
+**Post-#23 baseline**: cargo workspace 283 · desktop 6 · vitest
+597 (39 files) · e2e 80 · smoke 128 · desktop commands 105 ·
+schema version 15 · version 0.1.0 · initial bundle 758.15 kB
+(warn-only) · `reports.component.scss` 7.93 kB compiled (frozen).
+
+Wave 3 (EPIC Reports #27) is **complete**. Next: **wave 4 —
+EPIC Home #17: #14 → #13 → #15 → #16**.

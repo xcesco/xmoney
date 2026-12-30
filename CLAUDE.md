@@ -2179,3 +2179,60 @@ stay deferred).
   (warn-only vs 600 kB — the new i18n keys; the 1 MB error budget
   holds) · `reports.component.scss` **7.93 kB** frozen (the new
   rules went to `styles.scss`).
+
+## Frontend pitfalls (issue #23 — cash flow & budget reports, ADR-045)
+
+- **The reports spec's `render()` takes an ENTRY id, never a
+  view id**: `render('budget')` is not a catalogue id — the
+  deep-link helper silently fell back to the `annual` default
+  (all four budget tests failed on undefined testids). The
+  entries are `budget-personal`/`budget-variance` (the views
+  are `budget`/`budgetvariance`); the bare-`budget` fallback is
+  the same family as the #18 unknown-id trap.
+- **`budget-period-note` is a SIBLING of the table element**:
+  the shared `xm-budget-variance-table` renders the note OUTSIDE
+  `.table-scroll` (the budget page's DOM, preserved) — a
+  period assertion querying the table's `textContent` reads
+  nothing; target `[data-testid="budget-period-note"]`.
+- **A period-less budget still answers a variance object**: the
+  endpoint returns `months: null` with null figures (the budget
+  page's plan-only behaviour — the reports component ALWAYS
+  calls it, parity) — `budget-figures` must be guarded with
+  `@if (variance.months !== null)`, and an EMPTY budget list
+  fires no variance request at all (the render helper's flush
+  is conditional on the list length).
+- **The projection chain needs BOTH the account filter AND a
+  resolved window**: `loadProjection` runs only when
+  `accountFilter()` is non-null and the fold's `from`/`to` are
+  non-null — take the window from the RESPONSE's resolved dates,
+  never the controls (an open window still projects the ledger
+  coverage); a failed projection is a silent null (the hint
+  renders, the panel does not).
+- **The annual reconciliation is scope-guarded three ways**:
+  `findFullYear` (a LITERAL `YYYY-01-01`/`YYYY-12-31` window
+  only — a preset window never reconciles), no entity filters
+  AND `baseCurrency === null` (the annual report is an
+  unconverted sum) — otherwise the note hides itself rather
+  than comparing mismatched scopes.
+- **The e2e budget gating mirrors the /budget page's test**:
+  the REAL_SOURCE seeded budget has NO period (plan-only
+  assertions: `budget-plan-only` visible, `budget-period` and
+  `budget-figures` hidden); the fixture seeds a dated budget
+  the selector picks first (`budget-period` visible). The
+  variance view's `budget-period-note` falls back to
+  `budget.noPeriod` on the real source (`/periodo/i`).
+- **A catalogue edit moves three pins together**: the vitest
+  catalog spec's length (13 → **17**) AND its active-entry
+  spending table (now NINE entries), and the e2e catalogue
+  listing (`toHaveCount(5)` → **9** + the titles list).
+- Baselines after #23: vitest **597** (39 files — new
+  cash-flow spec **19**, reports spec 63 → **72**, catalog
+  spec repinned) · e2e **80** (+4: the cash flow + projection
+  chain, the income/expense totals + annual link, the budget
+  summary + manage link, the variance table) · smoke **128** ·
+  cargo workspace **283** · desktop **6** · commands **105** ·
+  schema **15** (frontend-only) · initial bundle **758.15 kB**
+  (warn-only vs 600 kB — the 25×2 new i18n keys; the 1 MB
+  error budget holds) · `reports.component.scss` **7.93 kB**
+  frozen (the new rules went to `styles.scss`) ·
+  `budget-variance-table.component.scss` under the 4 kB line.

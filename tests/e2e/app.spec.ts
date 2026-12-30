@@ -2224,21 +2224,137 @@ test.describe('Reports (Task 009, issue #18)', () => {
 
   // -- The «Spese personali» catalogue (issue #22) ---------------------------
 
-  test('lists the five «Spese personali» entries', async ({ page }) => {
-    // The catalogue is static: no ETL needed, the five entries and
-    // their titles are always listed under the spending group.
+  test('lists the nine «Spese personali» entries', async ({ page }) => {
+    // The catalogue is static: no ETL needed, the nine entries and
+    // their titles are always listed under the spending group
+    // (issue #23 grew it from five).
     await page.goto('/reports');
     const spending = page.locator('[data-group="spending"]');
-    await expect(spending.locator('[data-entry]')).toHaveCount(5);
+    await expect(spending.locator('[data-entry]')).toHaveCount(9);
     const titles: ReadonlyArray<readonly [string, RegExp]> = [
       ['spending-category', /Destinazioni di spesa/],
       ['spending-payee', /Suddivisione spese/],
       ['spend-by-category', /Spese suddivise per categoria/],
       ['spend-by-payee', /Spese suddivise per beneficiario/],
       ['account-operations', /Operazioni conto/],
+      ['cash-flow', /Flusso di cassa mensile/],
+      ['income-expense', /Incassi e spese/],
+      ['budget-personal', /Budget personale/],
+      ['budget-variance', /Scostamenti dal budget/],
     ];
     for (const [id, title] of titles) {
       await expect(spending.locator(`[data-entry="${id}"]`)).toContainText(title);
+    }
+  });
+
+  test('folds the ledger into the monthly cash flow and projects an account', async ({
+    page,
+  }) => {
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    // The catalogue link opens the intended view.
+    await page.goto('/reports');
+    await page.locator('[data-entry="cash-flow"]').click();
+    await expect(page.getByTestId('view-title')).toContainText('Flusso di cassa mensile');
+
+    // The monthly grid renders one row per window month (the entry
+    // opens on the rolling 12-month preset: gap months carry the
+    // «Nessun movimento» badge, clipped edges the «In corso» one —
+    // shape-based, the volume accumulates).
+    const table = page.getByTestId('cashflow-table');
+    await expect(table).toBeVisible();
+    await expect
+      .poll(() => page.getByTestId('cashflow-row').count())
+      .toBeGreaterThan(0);
+
+    // With no account filter the projection stays a hint; picking
+    // one loads the schedule projection (opening/closing legs).
+    await expect(page.getByTestId('cashflow-projection-hint')).toBeVisible();
+    await page.getByTestId('cf-account').click();
+    const account = page.locator('mat-option').nth(1);
+    await account.click();
+    await expect(account).toBeHidden();
+    const projection = page.getByTestId('cashflow-projection');
+    await expect(projection).toBeVisible();
+    await expect(page.getByTestId('cashflow-opening')).toContainText(/\d/);
+    await expect(page.getByTestId('cashflow-closing')).toContainText(/\d/);
+  });
+
+  test('compares income and expenses and links to the annual report', async ({ page }) => {
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/reports?report=income-expense');
+    await expect(page.getByTestId('view-title')).toContainText('Incassi e spese');
+
+    // The totals table + the surplus/deficit badge (shape-based).
+    const totals = page.getByTestId('incomeexpense-totals');
+    await expect(totals).toBeVisible();
+    await expect(totals).toContainText(/\d/);
+    await expect(page.getByTestId('incomeexpense-state')).toBeVisible();
+
+    // The register deep link carries the fold's resolved window.
+    await page.getByTestId('incomeexpense-open').click();
+    await expect(page).toHaveURL(/\/transactions\?/);
+
+    // The annual link switches the view to the annual report.
+    await page.goto('/reports?report=income-expense');
+    await expect(page.getByTestId('incomeexpense-totals')).toBeVisible();
+    await page.getByTestId('incomeexpense-annual').click();
+    await expect(page.getByTestId('annual-table')).toBeVisible();
+  });
+
+  test('presents the personal budget summary and links to the budget page', async ({ page }) => {
+    // The ETL seeds the source budget (nameless); the reports view
+    // reuses the budget page's variance service shape.
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/reports?report=budget-personal');
+    await expect(page.getByTestId('view-title')).toContainText('Budget personale');
+    await expect(page.getByTestId('budget-name')).toBeVisible();
+
+    if (REAL_SOURCE) {
+      // The real seeded budget has no period: the plan-only note
+      // replaces the period chip and the figures stay away (the
+      // shared table's period note says so too).
+      await expect(page.getByTestId('budget-plan-only')).toBeVisible();
+      await expect(page.getByTestId('budget-period')).toBeHidden();
+      await expect(page.getByTestId('budget-figures')).toBeHidden();
+    } else {
+      await expect(page.getByTestId('budget-period')).toBeVisible();
+    }
+
+    const table = page.getByTestId('budget-table');
+    await expect(table).toBeVisible();
+    await expect(table.getByTestId('budget-item-row').first()).toBeVisible();
+    await expect(page.getByTestId('budget-total-row')).toBeVisible();
+    await expect(page.getByTestId('budget-convention')).toBeVisible();
+
+    // The manage link lands on the budget page.
+    await page.getByTestId('budget-manage').click();
+    await expect(page).toHaveURL(/\/budget$/);
+  });
+
+  test('lists the budget variances with the shared plan-vs-actual table', async ({ page }) => {
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/reports?report=budget-variance');
+    await expect(page.getByTestId('view-title')).toContainText('Scostamenti dal budget');
+    await expect(page.getByTestId('budgetvariance-select')).toBeVisible();
+
+    const table = page.getByTestId('budgetvariance-table');
+    await expect(table).toBeVisible();
+    await expect(table.getByTestId('budget-item-row').first()).toBeVisible();
+    await expect(page.getByTestId('budget-total-row')).toBeVisible();
+    await expect(page.getByTestId('budgetvariance-convention')).toBeVisible();
+
+    // The shared table's period note follows the budget's period
+    // (the real seeded budget has none → the no-period fallback).
+    if (REAL_SOURCE) {
+      await expect(page.getByTestId('budget-period-note')).toContainText(/periodo/i);
     }
   });
 

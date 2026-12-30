@@ -1,0 +1,76 @@
+// Shared plan-vs-actual table (issue #23 extraction) — tokens only.
+// (Component-scoped copy: the same rules lived in
+// budget.component.scss before the extraction; the reports page
+// renders this component too, so the table must not depend on its
+// consumers' styles — the schedule/accounts mirror precedent.)
+
+.table-scroll {
+  overflow-x: auto;
+}
+
+.row-table {
+  width: 100%;
+  border-collapse: collapse;
+  border: 1px solid var(--xmoney-border);
+  border-radius: var(--xmoney-radius-md);
+  background: var(--xmoney-surface);
+  font-size: var(--xmoney-text-sm-size);
+
+  th,
+  td {
+    padding: var(--xmoney-space-2) var(--xmoney-space-3);
+    text-align: start;
+    border-bottom: 1px solid var(--xmoney-border);
+  }
+
+  .head-row th {
+    font-size: var(--xmoney-text-xs-size);
+    font-weight: var(--xmoney-weight-medium);
+    color: var(--xmoney-text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    background: var(--xmoney-surface-2);
+  }
+
+  .num {
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .name-cell {
+    display: flex;
+    align-items: center;
+    gap: var(--xmoney-space-2);
+    font-weight: var(--xmoney-weight-medium);
+  }
+
+  // Totals row: pinned emphasis, same cells as the data rows.
+  .total-row td {
+    border-top: 1px solid var(--xmoney-border);
+    border-bottom: none;
+    background: var(--xmoney-surface-2);
+    font-weight: var(--xmoney-weight-semibold);
+  }
+
+  .actions-col {
+    width: 1%;
+  }
+
+  .actions-cell {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--xmoney-space-1);
+    white-space: nowrap;
+  }
+}
+
+// The period note under the table (the page's `.section__subtitle`
+// look, self-contained so both consumers render it identically).
+.period-note {
+  margin: 0 0 var(--xmoney-space-3);
+  font-size: var(--xmoney-text-xs-size);
+  color: var(--xmoney-text-muted);
+  font-variant-numeric: tabular-nums;
+}

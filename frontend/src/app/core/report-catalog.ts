@@ -23,7 +23,9 @@ export type ReportGroupId = 'spending' | 'availability' | 'monthly' | 'favorites
  * comparison), the position/balances pair (issue #19's two report
  * families), the net-worth snapshot + month-end history (issue #20)
  * or the three account reports (issue #21: grouped balances,
- * per-account history, the account detail table). */
+ * per-account history, the account detail table or the four #23
+ * entries (the cash-flow grid, the income/expense comparison and
+ * the two budget views). */
 export type ReportView =
   | 'annual'
   | 'activity'
@@ -34,7 +36,11 @@ export type ReportView =
   | 'nwhistory'
   | 'acctbalances'
   | 'acchistory'
-  | 'accdetails';
+  | 'accdetails'
+  | 'cashflow'
+  | 'incomeexpense'
+  | 'budget'
+  | 'budgetvariance';
 
 /** A flow report's period: the manual inclusive range or a relative
  * preset. `custom` keeps whatever the date inputs hold. */
@@ -106,6 +112,40 @@ export const CATALOG: readonly CatalogEntry[] = [
     titleKey: 'reports.catalog.accountOperations.title',
     descriptionKey: 'reports.catalog.accountOperations.description',
     icon: 'list_alt',
+  },
+  {
+    id: 'cash-flow',
+    group: 'spending',
+    view: 'cashflow',
+    titleKey: 'reports.catalog.cashFlow.title',
+    descriptionKey: 'reports.catalog.cashFlow.description',
+    icon: 'water',
+    preset: 'last12m',
+  },
+  {
+    id: 'income-expense',
+    group: 'spending',
+    view: 'incomeexpense',
+    titleKey: 'reports.catalog.incomeExpense.title',
+    descriptionKey: 'reports.catalog.incomeExpense.description',
+    icon: 'compare_arrows',
+    preset: 'last12m',
+  },
+  {
+    id: 'budget-personal',
+    group: 'spending',
+    view: 'budget',
+    titleKey: 'reports.catalog.budgetPersonal.title',
+    descriptionKey: 'reports.catalog.budgetPersonal.description',
+    icon: 'wallet',
+  },
+  {
+    id: 'budget-variance',
+    group: 'spending',
+    view: 'budgetvariance',
+    titleKey: 'reports.catalog.budgetVariance.title',
+    descriptionKey: 'reports.catalog.budgetVariance.description',
+    icon: 'balance',
   },
   {
     id: 'balances',

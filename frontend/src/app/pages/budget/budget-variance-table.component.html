@@ -1,0 +1,95 @@
+<div class="table-scroll">
+  <table class="row-table" data-testid="budget-items-table">
+    <tr class="head-row">
+      <th>{{ settings.t('budget.col.category') }}</th>
+      <th class="num">{{ settings.t('budget.col.monthly') }}</th>
+      <th class="num">{{ settings.t('budget.col.occasional') }}</th>
+      <th class="num">{{ settings.t('budget.col.planned') }}</th>
+      <th class="num">{{ settings.t('budget.col.actual') }}</th>
+      <th class="num">{{ settings.t('budget.col.variance') }}</th>
+      @if (interactive()) {
+        <th class="actions-col"></th>
+      }
+    </tr>
+    @for (row of rows(); track row.item.id) {
+      <tr
+        class="item-row"
+        data-testid="budget-item-row"
+        [attr.data-id]="row.item.id"
+      >
+        <td class="name-cell">
+          {{ lineLabel(row.item.category_name) }}
+          @if (row.item.source_id !== null) {
+            <xm-badge
+              [label]="settings.t('accounts.source.money')"
+              tone="info"
+            />
+          }
+        </td>
+        <td class="num">
+          <xm-amount [value]="row.item.monthly" [currency]="null" />
+        </td>
+        <td class="num">
+          <xm-amount [value]="row.item.occasional" [currency]="null" />
+        </td>
+        <td class="num">
+          <xm-amount [value]="row.variance?.planned ?? null" [currency]="null" />
+        </td>
+        <td class="num">
+          <xm-amount [value]="row.variance?.actual ?? null" [currency]="null" />
+        </td>
+        <td class="num">
+          <!-- tone 'auto': positive = within budget (Money's sign convention). -->
+          <xm-amount
+            [value]="row.variance?.variance ?? null"
+            [currency]="null"
+          />
+        </td>
+        @if (interactive()) {
+          <td class="actions-cell">
+            <button
+              mat-icon-button
+              type="button"
+              [matTooltip]="settings.t('budget.itemEdit')"
+              data-testid="budget-item-edit"
+              (click)="edit.emit(row.item)"
+            >
+              <span class="material-symbols-outlined" aria-hidden="true">edit</span>
+            </button>
+            <button
+              mat-icon-button
+              type="button"
+              [matTooltip]="settings.t('budget.itemDelete')"
+              data-testid="budget-item-delete"
+              (click)="remove.emit(row.item)"
+            >
+              <span class="material-symbols-outlined" aria-hidden="true">delete</span>
+            </button>
+          </td>
+        }
+      </tr>
+    }
+    @if (report(); as totals) {
+      <tr class="total-row" data-testid="budget-total-row">
+        <td>{{ settings.t('budget.total') }}</td>
+        <td class="num"></td>
+        <td class="num"></td>
+        <td class="num">
+          <xm-amount [value]="totals.planned_total" [currency]="null" />
+        </td>
+        <td class="num">
+          <xm-amount [value]="totals.actual_total" [currency]="null" />
+        </td>
+        <td class="num">
+          <xm-amount [value]="totals.variance_total" [currency]="null" />
+        </td>
+        @if (interactive()) {
+          <td></td>
+        }
+      </tr>
+    }
+  </table>
+</div>
+<p class="period-note" data-testid="budget-period-note">
+  {{ periodNote() }}
+</p>

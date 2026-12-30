@@ -10,7 +10,11 @@ import { ActivatedRoute, provideRouter } from '@angular/router';
 import {
   AccountKind,
   AnnualReport,
+  BudgetVariance,
+  CashFlowProjection,
   OwnedAccount,
+  OwnedBudget,
+  OwnedBudgetItem,
   OwnedCategory,
   OwnedCurrency,
   OwnedPayee,
@@ -710,6 +714,181 @@ const NET_WORTH_URL = '/api/v1/owned/reports/net-worth';
 const NW_HISTORY_URL = '/api/v1/owned/reports/net-worth/history';
 const ACCT_BALANCES_URL = '/api/v1/owned/reports/account-balances';
 const ACCT_HISTORY_URL = '/api/v1/owned/reports/account-history';
+const PROJECTION_URL = '/api/v1/owned/projection';
+const BUDGETS_URL = '/api/v1/owned/budgets';
+
+// --- Issue #23 fixtures (ADR-045) ------------------------------------------
+
+/** The cash-flow fold: 2026-01 active, 2026-02 a GAP month (the fold
+ * produced no row — the grid must fill it), the window clipped at
+ * 2026-03-15 (the acceptance's "incomplete periods"). */
+const CF_FOLD: ReportActivity = {
+  group_by: 'month',
+  from: '2026-01-01',
+  to: '2026-03-15',
+  base_currency_id: null,
+  rows: [
+    activityRow({ period: '2026-01', income: 2000, expenses: -110, net: 1890, operations: 3 }),
+    activityRow({ period: '2026-03', income: 500, expenses: -50, net: 450, operations: 1 }),
+  ],
+  income: 2500,
+  expenses: -160,
+  net: 2340,
+  operations: 4,
+  undated_operations: 0,
+  transfer_operations: 0,
+  complete: true,
+  currency_subtotals: [],
+};
+
+/** The scheduled projection: two dated flows, one in a third month and
+ * the aggregate row (excluded by `projectMonthly`). */
+const PROJECTION: CashFlowProjection = {
+  account_id: 1,
+  account_name: 'Conto test',
+  currency_iso: 'EUR',
+  from: '2026-01-01',
+  to: '2026-03-15',
+  opening: 100,
+  items: [
+    { due_date: '2026-01-15', recurrence_id: 5, amount: -30 },
+    { due_date: '2026-02-15', recurrence_id: 5, amount: -30 },
+    { due_date: '2026-03-10', recurrence_id: 6, amount: 200 },
+    { due_date: null, recurrence_id: null, amount: 140 },
+  ],
+  closing: 240,
+};
+
+/** The parity fold: an EXACT calendar year whose totals equal the
+ * 2026 annual report (the reconciliation's matching scope). */
+const IE_FOLD: ReportActivity = {
+  group_by: 'month',
+  from: '2026-01-01',
+  to: '2026-12-31',
+  base_currency_id: null,
+  rows: [
+    activityRow({
+      period: '2026-01',
+      income: 46350.24,
+      expenses: -15571.33,
+      net: 30778.91,
+      operations: 432,
+    }),
+  ],
+  income: 46350.24,
+  expenses: -15571.33,
+  net: 30778.91,
+  operations: 432,
+  undated_operations: 0,
+  transfer_operations: 0,
+  complete: true,
+  currency_subtotals: [],
+};
+
+/** The same year, totals drifted: every delta non-zero. */
+const IE_FOLD_DRIFT: ReportActivity = {
+  ...IE_FOLD,
+  rows: [],
+  income: 46000,
+  expenses: -15000,
+  net: 31000,
+  operations: 400,
+};
+
+function budgetItem(
+  id: number,
+  budgetId: number,
+  overrides: Partial<OwnedBudgetItem> = {},
+): OwnedBudgetItem {
+  return {
+    id,
+    source_id: null,
+    budget_id: budgetId,
+    category_id: 12,
+    category_name: 'Alimentari',
+    monthly: 300,
+    occasional: 0,
+    ...overrides,
+  };
+}
+
+/** The bounded budget (2026) with one within-budget line and one
+ * OVERRUN line (the acceptance's overrun). */
+const BUDGET: OwnedBudget = {
+  id: 4,
+  source_id: 2,
+  name: 'Budget 2026',
+  start_date: '2026-01-01',
+  end_date: '2026-12-31',
+  items: [
+    budgetItem(11, 4),
+    budgetItem(12, 4, { category_id: null, category_name: null, monthly: 100 }),
+  ],
+};
+
+/** The unbounded budget (the plan-only acceptance): no name, no
+ * period — the shared table's `budget.noPeriod` branch. */
+const BUDGET_OPEN: OwnedBudget = {
+  id: 5,
+  source_id: null,
+  name: null,
+  start_date: null,
+  end_date: null,
+  items: [budgetItem(21, 5)],
+};
+
+const VARIANCE: BudgetVariance = {
+  budget_id: 4,
+  start_date: '2026-01-01',
+  end_date: '2026-12-31',
+  months: 12,
+  items: [
+    {
+      item_id: 11,
+      category_id: 12,
+      category_name: 'Alimentari',
+      months: 12,
+      planned: 3600,
+      actual: -3000,
+      variance: 600,
+    },
+    {
+      item_id: 12,
+      category_id: null,
+      category_name: null,
+      months: 12,
+      planned: 1200,
+      actual: -1500,
+      variance: -300,
+    },
+  ],
+  planned_total: 4800,
+  actual_total: -4500,
+  variance_total: 300,
+};
+
+/** The plan-only variance: `months: null` everywhere (the service's
+ * own unbounded-period shape). */
+const VARIANCE_PLAN_ONLY: BudgetVariance = {
+  budget_id: 5,
+  start_date: null,
+  end_date: null,
+  months: null,
+  items: [
+    {
+      item_id: 21,
+      category_id: 12,
+      category_name: 'Alimentari',
+      months: null,
+      planned: null,
+      actual: null,
+      variance: null,
+    },
+  ],
+  planned_total: null,
+  actual_total: null,
+  variance_total: null,
+};
 
 // --- The route stub (the schedule-spec pattern) -------------------------------
 
@@ -829,6 +1008,15 @@ type ReportsInternal = ReportsComponent & {
   nextSpendPage(): void;
   shareText(row: ReportActivityRow, report: ReportActivity): string;
   totalShareText(report: ReportActivity): string;
+  // -- The issue #23 views (ADR-045) ----------------------------------------
+  budgets: WritableSignal<OwnedBudget[]>;
+  selectedBudgetId: WritableSignal<number | null>;
+  budgetVariance: WritableSignal<BudgetVariance | null>;
+  applyCashFlow(): void;
+  applyIncomeExpense(): void;
+  applyBudget(): void;
+  selectReportBudget(id: number): void;
+  ieRegisterQuery(): Record<string, string>;
 };
 
 interface BaseOverrides {
@@ -853,6 +1041,12 @@ interface RenderOptions extends BaseOverrides {
   transactions?: OwnedTransactionPage;
   /** The per-row splits of the fold (keyed by transaction id). */
   splitsById?: ReadonlyMap<number, readonly TransactionSplit[]>;
+  /** The issue #23 views: the month-grouped fold (cash flow AND the
+   * parity view share the request shape). */
+  cashFlow?: ReportActivity;
+  projection?: CashFlowProjection;
+  budgets?: OwnedBudget[];
+  variance?: BudgetVariance;
 }
 
 describe('ReportsComponent', () => {
@@ -969,6 +1163,23 @@ describe('ReportsComponent', () => {
       // splits requests (one per rendered row).
       http.expectOne((r) => r.url === TX_URL).flush(options.transactions ?? txPage(TX_ROWS));
       drainSplits(http, options.splitsById);
+    } else if (entry.view === 'cashflow' || entry.view === 'incomeexpense') {
+      // The month-grouped fold (the same request shape as the
+      // statement's — the component forces `group_by=month`).
+      http.expectOne((r) => r.url === ACTIVITY_URL).flush(options.cashFlow ?? CF_FOLD);
+      // The projection chains ONLY with a surviving account filter —
+      // the default render has none, so the hint renders instead.
+    } else if (entry.view === 'budget' || entry.view === 'budgetvariance') {
+      // The budget list, then the variance INSIDE its flush callback
+      // (the load path chains them synchronously). An EMPTY list
+      // selects nothing — no variance request fires.
+      const list = options.budgets ?? [BUDGET];
+      http.expectOne((r) => r.url === BUDGETS_URL).flush(list);
+      if (list.length > 0) {
+        http
+          .expectOne((r) => r.url.includes('/variance'))
+          .flush(options.variance ?? VARIANCE);
+      }
     }
     // 'accdetails' reads the loaded accounts list — no request.
     fixture.detectChanges();
@@ -1492,11 +1703,11 @@ describe('ReportsComponent', () => {
     expect(root.querySelector('[data-group="availability"]')).toBeTruthy();
     expect(root.querySelector('[data-group="monthly"]')).toBeTruthy();
     expect(root.querySelector('[data-group="favorites"]')).toBeNull();
-    // Thirteen registry entries (the seven of issue #18/#20, the three
-    // account reports of issue #21 and the three grouped spending lists
-    // of issue #22), the default one active.
+    // Seventeen registry entries (the seven of issue #18/#20, the three
+    // account reports of issue #21, the three grouped spending lists of
+    // issue #22 and the four issue-#23 entries), the default one active.
     const entries = root.querySelectorAll('[data-entry]');
-    expect(entries.length).toBe(13);
+    expect(entries.length).toBe(17);
     for (const id of [
       'account-balances',
       'account-history',
@@ -1504,6 +1715,10 @@ describe('ReportsComponent', () => {
       'spend-by-category',
       'spend-by-payee',
       'account-operations',
+      'cash-flow',
+      'income-expense',
+      'budget-personal',
+      'budget-variance',
     ]) {
       expect(root.querySelector(`[data-entry="${id}"]`)).toBeTruthy();
     }
@@ -2606,5 +2821,150 @@ describe('ReportsComponent', () => {
     toggle().click();
     fixture.detectChanges();
     expect(root.querySelectorAll('[data-testid="spend-split-portion"]').length).toBe(0);
+  });
+
+  // -- Issue #23: the cash-flow grid, the parity view, the budget pair -------
+
+  it('renders the cash-flow grid with the gap month and the partial flag', () => {
+    const { root } = render('cash-flow', { cashFlow: CF_FOLD });
+    const rows = root.querySelectorAll('[data-testid="cashflow-row"]');
+    // The window spans 2026-01..2026-03: the gap month is FILLED.
+    expect(rows.length).toBe(3);
+    const byPeriod = new Map(
+      Array.from(rows).map((row) => [
+        (row as HTMLElement).getAttribute('data-period'),
+        row as HTMLElement,
+      ]),
+    );
+    expect(byPeriod.get('2026-02')?.textContent).toContain('Nessun movimento');
+    expect(byPeriod.get('2026-02')?.querySelector('xm-badge')).toBeTruthy();
+    // The clipped end (to = 2026-03-15) is the incomplete period.
+    expect(byPeriod.get('2026-03')?.textContent).toContain('In corso');
+    expect(byPeriod.get('2026-01')?.querySelector('xm-badge')).toBeNull();
+    // The chart carries three series (income/expenses/net).
+    expect(root.querySelector('[data-testid="cashflow-chart"]')).toBeTruthy();
+  });
+
+  it('shows the projection hint without an account and chains the projection', () => {
+    const { fixture, root, internal } = render('cash-flow', { cashFlow: CF_FOLD });
+    expect(root.querySelector('[data-testid="cashflow-projection-hint"]')).toBeTruthy();
+    expect(root.querySelector('[data-testid="cashflow-projection"]')).toBeNull();
+
+    // The account filter survives the ledger-switch clause → the fold
+    // re-runs and the projection chains on the RESOLVED window.
+    internal.setAccountFilter(1);
+    fixture.detectChanges();
+    http.expectOne((r) => r.url === ACTIVITY_URL).flush(CF_FOLD);
+    const projectionReq = http.expectOne((r) => r.url === PROJECTION_URL);
+    expect(projectionReq.request.params.get('account')).toBe('1');
+    expect(projectionReq.request.params.get('from')).toBe('2026-01-01');
+    projectionReq.flush(PROJECTION);
+    fixture.detectChanges();
+
+    expect(root.querySelector('[data-testid="cashflow-projection-hint"]')).toBeNull();
+    const panel = root.querySelector('[data-testid="cashflow-projection"]');
+    expect(panel).toBeTruthy();
+    expect(panel?.textContent).toContain('Proiezione');
+    expect(panel?.querySelector('[data-testid="cashflow-opening"]')?.textContent).toContain('100');
+    expect(panel?.querySelector('[data-testid="cashflow-closing"]')?.textContent).toContain('240');
+  });
+
+  it('projects the dated items only (the aggregate row stays out)', () => {
+    const { fixture, root, internal } = render('cash-flow', { cashFlow: CF_FOLD });
+    internal.setAccountFilter(1);
+    fixture.detectChanges();
+    http.expectOne((r) => r.url === ACTIVITY_URL).flush(CF_FOLD);
+    http.expectOne((r) => r.url === PROJECTION_URL).flush(PROJECTION);
+    fixture.detectChanges();
+
+    const months = root.querySelectorAll('[data-testid="cashflow-projected-month"]');
+    expect(months.length).toBe(3);
+    expect((months[0] as HTMLElement).getAttribute('data-period')).toBe('2026-01');
+    expect((months[1] as HTMLElement).getAttribute('data-period')).toBe('2026-02');
+    expect((months[2] as HTMLElement).getAttribute('data-period')).toBe('2026-03');
+  });
+
+  it('badges the surplus and reconciles the exact calendar year', () => {
+    const { root, internal } = render('income-expense', { cashFlow: IE_FOLD });
+    expect(root.querySelector('[data-testid="incomeexpense-state"]')?.textContent).toContain(
+      'Avanzo',
+    );
+    const reconciliation = root.querySelector('[data-testid="incomeexpense-reconciliation"]');
+    expect(reconciliation?.textContent).toContain('Riconciliazione');
+    expect(reconciliation?.querySelector('[data-testid="incomeexpense-reconciled"]')?.textContent)
+      .toContain('2026');
+    expect(reconciliation?.querySelector('[data-testid="incomeexpense-mismatch"]')).toBeNull();
+    // The contributing entries' deep link carries the resolved window.
+    const link = root.querySelector('[data-testid="incomeexpense-open"]');
+    expect(link).toBeTruthy();
+    expect(internal.ieRegisterQuery()).toEqual({ from: '2026-01-01', to: '2026-12-31' });
+  });
+
+  it('reports the mismatch deltas when the totals drift', () => {
+    const { root } = render('income-expense', { cashFlow: IE_FOLD_DRIFT });
+    // Net 31000 > 0 → surplus; the deltas read in the note.
+    expect(root.querySelector('[data-testid="incomeexpense-state"]')?.textContent).toContain(
+      'Avanzo',
+    );
+    const mismatch = root.querySelector('[data-testid="incomeexpense-mismatch"]');
+    expect(mismatch).toBeTruthy();
+    expect(mismatch?.textContent).toContain('2026');
+    expect(mismatch?.textContent).toContain('350,24');
+    expect(mismatch?.textContent).toContain('571,33');
+    expect(mismatch?.textContent).toContain('221,09');
+  });
+
+  it('renders the budget summary with figures, the overrun and the manage link', () => {
+    const { root } = render('budget-personal');
+    expect(root.querySelector('[data-testid="budget-name"]')?.textContent).toContain(
+      'Budget 2026',
+    );
+    expect(root.querySelector('[data-testid="budget-period"]')).toBeTruthy();
+    expect(root.querySelector('[data-testid="budget-plan-only"]')).toBeNull();
+    const figures = root.querySelector('[data-testid="budget-figures"]');
+    expect(figures?.textContent).toContain('Risparmi disponibili');
+    expect(figures?.textContent).toContain('300');
+    // The overrun line: the shared table renders the variance cells.
+    const table = root.querySelector('[data-testid="budget-items-table"]');
+    expect(table).toBeTruthy();
+    expect(table?.querySelectorAll('[data-testid="budget-item-row"]').length).toBe(2);
+    expect(root.querySelector('[data-testid="budget-convention"]')).toBeTruthy();
+    expect(root.querySelector('[data-testid="budget-manage"]')).toBeTruthy();
+  });
+
+  it('falls back to the plan-only note without a bounded period', () => {
+    const { root } = render('budget-personal', { budgets: [BUDGET_OPEN], variance: VARIANCE_PLAN_ONLY });
+    expect(root.querySelector('[data-testid="budget-plan-only"]')).toBeTruthy();
+    expect(root.querySelector('[data-testid="budget-period"]')).toBeNull();
+    // The figures line disappears (no bounded variance) and the shared
+    // table renders its own plan-only period note.
+    expect(root.querySelector('[data-testid="budget-figures"]')).toBeNull();
+    // The shared table's own period note falls back to the plan-only
+    // wording (the `months: null` branch).
+    const note = root.querySelector('[data-testid="budget-period-note"]');
+    expect(note?.textContent).toContain('senza periodo definito');
+  });
+
+  it('shows the empty state when no budget exists', () => {
+    const { root } = render('budget-personal', { budgets: [] });
+    expect(root.querySelector('[data-testid="budget-empty"]')).toBeTruthy();
+  });
+
+  it('selects a budget in the variance view and reloads its variance', () => {
+    const { fixture, root, internal } = render('budget-variance', {
+      budgets: [BUDGET, BUDGET_OPEN],
+    });
+    expect(root.querySelector('[data-testid="budgetvariance-table"]')).toBeTruthy();
+    expect(root.querySelector('[data-testid="budgetvariance-convention"]')).toBeTruthy();
+
+    // The selector re-runs the variance service for the new budget.
+    internal.selectReportBudget(5);
+    fixture.detectChanges();
+    const reload = http.expectOne((r) => r.url.includes('/variance'));
+    expect(reload.request.url).toContain('/budgets/5/variance');
+    reload.flush(VARIANCE_PLAN_ONLY);
+    fixture.detectChanges();
+    const note = root.querySelector('[data-testid="budget-period-note"]');
+    expect(note?.textContent).toContain('senza periodo definito');
   });
 });

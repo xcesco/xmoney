@@ -2740,3 +2740,123 @@ in MiB and %) is measured in issue #12.
   rules went to `styles.scss`). Synthetic data only per the
   acceptance (the unit/component fixtures; the e2e keeps the
   real-source baseline with shape assertions, the #21 pattern).
+
+## ADR-045 — Cash flow and budget reports: a pure grid module, the annual-parity guards and the shared variance table (issue #23)
+
+- **Status**: accepted (2026-12-30, issue #23, wave 3 — EPIC
+  Reports #27)
+- **Context**: #23 («Monthly cash flow, income versus expenses
+  and budget reports», T06) completes the «Spese personali»
+  group with four entries: **Flusso di cassa mensile** (actual
+  inflows, outflows and net flow by month in a chart and table,
+  actuals distinguished from the existing scheduled projection,
+  inactive months shown and incomplete periods labelled),
+  **Incassi e spese** (period income vs expenses with surplus or
+  deficit, linked to the contributing entries, reconciled to T02
+  and the annual report for matching scope), **Budget personale**
+  (the selected budget, limits and available savings goals) and
+  **Scostamenti dal budget** (planned, actual and variance by
+  line and total — reusing the budget page's variance service
+  with its positive-within-budget convention and its plan-only
+  behaviour when no bounded period exists). Acceptance: test an
+  overrun, a missing budget, zero activity and a year boundary;
+  verify all four catalog links open the intended view; Web +
+  installed Windows, it/en, light/dark; synthetic data only.
+- **Decision**:
+  - **Frontend-only** (the #18/#24–#26 precedent): no new
+    endpoint, no migration, no schema bump, no desktop command —
+    the cash-flow fold reuses `ownedReportActivity`
+    (`group_by=month`, the same request the statement uses), the
+    projection reuses `ownedProjection` (the schedule's), and
+    the budget entries reuse `ownedBudgets` +
+    `ownedBudgetVariance`. Desktop commands stay **105**, schema
+    version **15**, cargo workspace **283**.
+  - **The catalogue grows from five to nine spending entries**
+    (17 total): `cash-flow` («Flusso di cassa mensile», view
+    `cashflow`, preset `last12m`), `income-expense` («Incassi e
+    spese», view `incomeexpense`, preset `last12m`),
+    `budget-personal` («Budget personale», view `budget`) and
+    `budget-variance` («Scostamenti dal budget», view
+    `budgetvariance`). The `ReportView` union grows with the
+    four view ids; the spending group id is unchanged.
+  - **One pure module carries the grid maths**
+    (`core/cash-flow.ts`, unit-tested without TestBed — the
+    #22/#26 precedent): `buildCashFlowGrid` gap-fills every
+    month between the fold's RESOLVED `from`/`to` (inactive
+    months carry `active: false` → the «Nessun movimento»
+    badge) and flags `partial` for clipped edges (a `from` not
+    on the 1st, a `to` past the month end) and the current month
+    (→ the «In corso» badge); `surplusState` classifies the net
+    (surplus/deficit/balanced); `findFullYear` accepts ONLY a
+    literal `YYYY-01-01`/`YYYY-12-31` window;
+    `reconcileAnnual` compares the fold's totals with the
+    annual report's at a 0.005 tolerance (the unconverted-sums
+    convention); `projectMonthly` folds the projection's items
+    by month and EXCLUDES the null-due-date aggregate row.
+  - **The cash-flow view** renders the three-series line chart
+    (inflows/outflows/net — typed `TranslationKey` labels, the
+    chart-1/2/3 colours) over the month grid, the month table
+    with the two badges, the fold's undated/transfers/incomplete
+    notes, and the **projection panel only when an account
+    filter is set** (the panel calls `ownedProjection` with the
+    fold's resolved window; a failed projection is a silent
+    null and the hint renders). Actuals vs projection is the
+    acceptance's distinction clause: the badge «Proiezione»
+    marks the panel, the aggregate row never reaches the grid.
+  - **The income/expense view** renders the totals table, the
+    surplus/deficit/balanced badge and — ONLY when the window
+    is a literal full year AND no entity filter is set AND no
+    base currency is selected (the annual report is an
+    unconverted sum) — the reconciliation note against the
+    annual report (matched: the year; mismatched: the three
+    deltas). The register deep link carries the fold's resolved
+    window; the annual button switches the view.
+  - **The budget entries share ONE extracted table component**
+    (`xm-budget-variance-table`, lifted verbatim from
+    `BudgetComponent` — testids preserved: `budget-items-table`,
+    `budget-item-row`, `budget-total-row`, `budget-period-note`;
+    the new `interactive` input gates the actions column, true
+    on the budget page, false on the reports views).
+    `Budget personale` renders the summary (the fallback name
+    for the nameless seeded budget, the period chip or the
+    plan-only note, the planned/actual/available figures ONLY
+    when `variance.months !== null`) over the read-only table
+    with the convention note and the «Gestisci budget» link;
+    `Scostamenti dal budget` renders a budget selector over the
+    same table. **Parity with the budget page**: the variance
+    endpoint is ALWAYS called (a period-less budget answers
+    `months: null` — the plan-only behaviour is the service's,
+    the shared table's period note falls back to
+    `budget.noPeriod`), `budgetRows` merges by `line.item_id`
+    (the budget page's key), variance stays
+    `actual + planned` (positive = within budget).
+  - **Honesty rules**: inactive months are gap-filled rows, not
+    dropped; the projection hint replaces the panel when no
+    account is selected; the reconciliation note hides itself
+    rather than comparing mismatched scopes; the empty budget
+    state («Nessun budget») replaces the summary; the overrun
+    line (a negative variance) renders with the shared table's
+    tone rules unchanged.
+- **Consequences**: new pure module spec (**19** tests);
+  reports spec 63 → **72** (+9: the gap month with its badges
+  and chart, the projection hint → account chain → dated-months
+  projection, the surplus + reconciled year with its register
+  query, the mismatch deltas, the budget summary with the
+  figures, the plan-only fallback, the empty budget state, the
+  variance-view selection reload); the catalog spec repinned
+  (17 entries; the nine spending entries' active-state table).
+  Vitest 569 → **597** (39 files). e2e 76 → **80** (the cash
+  flow fold + the projection chain, the income/expense totals +
+  the annual link, the budget summary + the manage link, the
+  variance table; the catalogue listing test renamed five →
+  nine). Smoke **128**, cargo workspace **283**, desktop **6**,
+  commands **105**, schema **15**, version 0.1.0 unchanged.
+  Initial bundle 754.19 → **758.15 kB** (warn-only against the
+  600 kB line — the 25×2 new i18n keys and the grid code; the
+  1 MB error budget holds); `reports.component.scss` stays
+  **frozen at 7.93 kB** (the new rules went to `styles.scss`);
+  `budget-variance-table.component.scss` stays under the 4 kB
+  line. Synthetic data only per the acceptance (the unit/
+  component fixtures; the e2e keeps the real-source baseline
+  with shape assertions and the REAL_SOURCE period gating, the
+  #21/#22 pattern).

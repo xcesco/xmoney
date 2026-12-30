@@ -1944,6 +1944,484 @@
               }
             </section>
           }
+
+          @case ('cashflow') {
+            <!-- --- Monthly cash flow (issue #23, ADR-045) ----------------------- -->
+            <section class="section">
+              <div class="controls-row" data-testid="cashflow-controls">
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('reports.presets.label') }}</mat-label>
+                  <mat-select
+                    [value]="preset()"
+                    (selectionChange)="setPreset($event.value)"
+                    data-testid="cf-preset"
+                  >
+                    @for (option of presetOptions; track option.key) {
+                      <mat-option [value]="option.key">{{ settings.t(option.label) }}</mat-option>
+                    }
+                  </mat-select>
+                </mat-form-field>
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('reports.activity.from') }}</mat-label>
+                  <input
+                    matInput
+                    type="date"
+                    [value]="activityFrom()"
+                    (change)="setCustomFrom($any($event.target).value)"
+                    data-testid="cf-from"
+                  />
+                </mat-form-field>
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('reports.activity.to') }}</mat-label>
+                  <input
+                    matInput
+                    type="date"
+                    [value]="activityTo()"
+                    (change)="setCustomTo($any($event.target).value)"
+                    data-testid="cf-to"
+                  />
+                </mat-form-field>
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('reports.account') }}</mat-label>
+                  <mat-select
+                    [value]="accountFilter()"
+                    (selectionChange)="setAccountFilter($event.value)"
+                    data-testid="cf-account"
+                  >
+                    <mat-option [value]="null">{{ settings.t('reports.filters.none') }}</mat-option>
+                    @for (account of accounts(); track account.id) {
+                      <mat-option [value]="account.id">{{ account.name }}</mat-option>
+                    }
+                  </mat-select>
+                </mat-form-field>
+              </div>
+
+              @if (cfLoading()) {
+                <div class="state-block" data-testid="cashflow-loading">
+                  <mat-progress-spinner mode="indeterminate" diameter="36" />
+                </div>
+              } @else if (cfError(); as message) {
+                <div class="section-error" data-testid="cashflow-error">
+                  <p class="section-error__detail">{{ message }}</p>
+                  <button mat-stroked-button type="button" (click)="applyCashFlow()">
+                    {{ settings.t('common.retry') }}
+                  </button>
+                </div>
+              } @else if (cashFlow(); as fold) {
+                @if (cashFlowMonths().length === 0) {
+                  <xm-empty-state
+                    icon="water"
+                    [title]="settings.t('reports.cashflow.empty.title')"
+                    data-testid="cashflow-empty"
+                  />
+                } @else {
+                  @if (cashFlowSeries().length > 0) {
+                    <xm-line-chart
+                      [series]="cashFlowSeries()"
+                      [currency]="baseIso()"
+                      data-testid="cashflow-chart"
+                    />
+                  }
+                  <div class="table-scroll">
+                    <table class="row-table" data-testid="cashflow-table">
+                      <tr class="head-row">
+                        <th>{{ settings.t('reports.statement.month') }}</th>
+                        <th class="num">{{ settings.t('reports.operations') }}</th>
+                        <th class="num">{{ settings.t('reports.income') }}</th>
+                        <th class="num">{{ settings.t('reports.expenses') }}</th>
+                        <th class="num">{{ settings.t('reports.net') }}</th>
+                      </tr>
+                      @for (month of cashFlowMonths(); track month.period) {
+                        <tr
+                          class="cashflow-row"
+                          data-testid="cashflow-row"
+                          [attr.data-period]="month.period"
+                        >
+                          <td>
+                            {{ monthLabel(month.period) }}
+                            @if (!month.active) {
+                              <xm-badge
+                                [label]="settings.t('reports.statement.noActivity')"
+                                tone="neutral"
+                              />
+                            }
+                            @if (month.partial) {
+                              <xm-badge
+                                [label]="settings.t('reports.statement.inCorso')"
+                                tone="info"
+                              />
+                            }
+                          </td>
+                          <td class="num">{{ month.operations }}</td>
+                          <td class="num">
+                            <xm-amount [value]="month.income" [currency]="baseIso()" />
+                          </td>
+                          <td class="num">
+                            <xm-amount [value]="month.expenses" [currency]="baseIso()" />
+                          </td>
+                          <td class="num">
+                            <xm-amount [value]="month.net" [currency]="baseIso()" />
+                          </td>
+                        </tr>
+                      }
+                    </table>
+                  </div>
+
+                  @if (fold.undated_operations > 0 || fold.transfer_operations > 0 || !fold.complete) {
+                    <p class="report-note" data-testid="cashflow-notes">
+                      @if (fold.undated_operations > 0) {
+                        {{
+                          settings.t('reports.activity.undated', {
+                            n: fold.undated_operations.toString()
+                          })
+                        }}
+                      }
+                      @if (fold.transfer_operations > 0) {
+                        {{
+                          settings.t('reports.activity.transfers', {
+                            n: fold.transfer_operations.toString()
+                          })
+                        }}
+                      }
+                      @if (!fold.complete) {
+                        <span class="report-note__incomplete" data-testid="cashflow-incomplete">
+                          {{ settings.t('reports.activity.incomplete') }}
+                        </span>
+                      }
+                    </p>
+                  }
+
+                  @if (projection(); as proj) {
+                    <div class="cashflow-projection" data-testid="cashflow-projection">
+                      <h3 class="subtotals-title">
+                        {{ settings.t('reports.cashflow.projection') }}
+                        <xm-badge
+                          [label]="settings.t('reports.cashflow.projected')"
+                          tone="info"
+                        />
+                      </h3>
+                      <table class="row-table" data-testid="cashflow-projection-table">
+                        <tr class="head-row">
+                          <th>{{ settings.t('reports.statement.month') }}</th>
+                          <th class="num">{{ proj.account_name }}</th>
+                        </tr>
+                        <tr class="total-row" data-testid="cashflow-opening">
+                          <td>{{ settings.t('reports.cashflow.opening') }}</td>
+                          <td class="num">
+                            <xm-amount [value]="proj.opening" [currency]="proj.currency_iso" />
+                          </td>
+                        </tr>
+                        @for (month of projectedMonths(); track month.period) {
+                          <tr
+                            class="cashflow-row"
+                            data-testid="cashflow-projected-month"
+                            [attr.data-period]="month.period"
+                          >
+                            <td>{{ monthLabel(month.period) }}</td>
+                            <td class="num">
+                              <xm-amount [value]="month.amount" [currency]="proj.currency_iso" />
+                            </td>
+                          </tr>
+                        }
+                        <tr class="total-row" data-testid="cashflow-closing">
+                          <td>{{ settings.t('reports.cashflow.closing') }}</td>
+                          <td class="num">
+                            <xm-amount [value]="proj.closing" [currency]="proj.currency_iso" />
+                          </td>
+                        </tr>
+                      </table>
+                    </div>
+                  } @else {
+                    <p class="report-note" data-testid="cashflow-projection-hint">
+                      {{ settings.t('reports.cashflow.projectionHint') }}
+                    </p>
+                  }
+                }
+              }
+            </section>
+          }
+
+          @case ('incomeexpense') {
+            <!-- --- Income versus expenses: the parity view (issue #23) ---------- -->
+            <section class="section">
+              <div class="controls-row" data-testid="incomeexpense-controls">
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('reports.presets.label') }}</mat-label>
+                  <mat-select
+                    [value]="preset()"
+                    (selectionChange)="setPreset($event.value)"
+                    data-testid="ie-preset"
+                  >
+                    @for (option of presetOptions; track option.key) {
+                      <mat-option [value]="option.key">{{ settings.t(option.label) }}</mat-option>
+                    }
+                  </mat-select>
+                </mat-form-field>
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('reports.activity.from') }}</mat-label>
+                  <input
+                    matInput
+                    type="date"
+                    [value]="activityFrom()"
+                    (change)="setCustomFrom($any($event.target).value)"
+                    data-testid="ie-from"
+                  />
+                </mat-form-field>
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('reports.activity.to') }}</mat-label>
+                  <input
+                    matInput
+                    type="date"
+                    [value]="activityTo()"
+                    (change)="setCustomTo($any($event.target).value)"
+                    data-testid="ie-to"
+                  />
+                </mat-form-field>
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('reports.account') }}</mat-label>
+                  <mat-select
+                    [value]="accountFilter()"
+                    (selectionChange)="setAccountFilter($event.value)"
+                    data-testid="ie-account"
+                  >
+                    <mat-option [value]="null">{{ settings.t('reports.filters.none') }}</mat-option>
+                    @for (account of accounts(); track account.id) {
+                      <mat-option [value]="account.id">{{ account.name }}</mat-option>
+                    }
+                  </mat-select>
+                </mat-form-field>
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('reports.filters.category') }}</mat-label>
+                  <mat-select
+                    [value]="categoryFilter()"
+                    (selectionChange)="setCategoryFilter($event.value)"
+                    data-testid="ie-category"
+                  >
+                    <mat-option [value]="null">{{ settings.t('reports.filters.none') }}</mat-option>
+                    @for (category of categories(); track category.id) {
+                      <mat-option [value]="category.id">{{ category.name }}</mat-option>
+                    }
+                  </mat-select>
+                </mat-form-field>
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('reports.filters.payee') }}</mat-label>
+                  <mat-select
+                    [value]="payeeFilter()"
+                    (selectionChange)="setPayeeFilter($event.value)"
+                    data-testid="ie-payee"
+                  >
+                    <mat-option [value]="null">{{ settings.t('reports.filters.none') }}</mat-option>
+                    @for (payee of payees(); track payee.id) {
+                      <mat-option [value]="payee.id">{{ payee.name }}</mat-option>
+                    }
+                  </mat-select>
+                </mat-form-field>
+              </div>
+
+              @if (ieLoading()) {
+                <div class="state-block" data-testid="incomeexpense-loading">
+                  <mat-progress-spinner mode="indeterminate" diameter="36" />
+                </div>
+              } @else if (ieError(); as message) {
+                <div class="section-error" data-testid="incomeexpense-error">
+                  <p class="section-error__detail">{{ message }}</p>
+                  <button mat-stroked-button type="button" (click)="applyIncomeExpense()">
+                    {{ settings.t('common.retry') }}
+                  </button>
+                </div>
+              } @else if (incomeExpense(); as fold) {
+                <table class="row-table" data-testid="incomeexpense-totals">
+                  <tr class="head-row">
+                    <th class="num">{{ settings.t('reports.income') }}</th>
+                    <th class="num">{{ settings.t('reports.expenses') }}</th>
+                    <th class="num">{{ settings.t('reports.net') }}</th>
+                  </tr>
+                  <tr class="total-row">
+                    <td class="num">
+                      <xm-amount [value]="fold.income" [currency]="baseIso()" />
+                    </td>
+                    <td class="num">
+                      <xm-amount [value]="fold.expenses" [currency]="baseIso()" />
+                    </td>
+                    <td class="num">
+                      <xm-amount [value]="fold.net" [currency]="baseIso()" />
+                    </td>
+                  </tr>
+                </table>
+                <p class="ie-state" data-testid="incomeexpense-state">
+                  @switch (ieState()) {
+                    @case ('surplus') {
+                      <xm-badge [label]="settings.t('reports.ie.surplus')" tone="positive" />
+                    }
+                    @case ('deficit') {
+                      <xm-badge [label]="settings.t('reports.ie.deficit')" tone="negative" />
+                    }
+                    @case ('balanced') {
+                      <xm-badge [label]="settings.t('reports.ie.balanced')" tone="neutral" />
+                    }
+                  }
+                </p>
+
+                @if (ieReconciliation(); as reconciliation) {
+                  <p class="report-note" data-testid="incomeexpense-reconciliation">
+                    {{ settings.t('reports.ie.reconciliation') }}
+                    @if (reconciliation.matches) {
+                      <span data-testid="incomeexpense-reconciled">
+                        {{
+                          settings.t('reports.ie.reconciled', {
+                            year: reconciliation.year.toString()
+                          })
+                        }}
+                      </span>
+                    } @else {
+                      <span data-testid="incomeexpense-mismatch">
+                        {{
+                          settings.t('reports.ie.mismatch', {
+                            year: reconciliation.year.toString(),
+                            income: fmtAmount(reconciliation.incomeDelta),
+                            expenses: fmtAmount(reconciliation.expensesDelta),
+                            net: fmtAmount(reconciliation.netDelta)
+                          })
+                        }}
+                      </span>
+                    }
+                  </p>
+                }
+
+                <div class="ie-links">
+                  <a
+                    mat-stroked-button
+                    [routerLink]="['/transactions']"
+                    [queryParams]="ieRegisterQuery()"
+                    data-testid="incomeexpense-open"
+                  >
+                    {{ settings.t('reports.acchist.openRegister') }}
+                  </a>
+                  <button
+                    mat-stroked-button
+                    type="button"
+                    (click)="select('annual')"
+                    data-testid="incomeexpense-annual"
+                  >
+                    {{ settings.t('reports.ie.openAnnual') }}
+                  </button>
+                </div>
+              }
+            </section>
+          }
+
+          @case ('budget') {
+            <!-- --- Personal budget: the read-only summary (issue #23) ----------- -->
+            <section class="section">
+              @if (budgetLoading()) {
+                <div class="state-block" data-testid="budget-loading">
+                  <mat-progress-spinner mode="indeterminate" diameter="36" />
+                </div>
+              } @else if (budgetError(); as message) {
+                <div class="section-error" data-testid="budget-error">
+                  <p class="section-error__detail">{{ message }}</p>
+                  <button mat-stroked-button type="button" (click)="applyBudget()">
+                    {{ settings.t('common.retry') }}
+                  </button>
+                </div>
+              } @else if (selectedBudget(); as budget) {
+                <div class="budget-summary" data-testid="budget-summary">
+                  <h3 class="budget-summary__name" data-testid="budget-name">
+                    {{ budgetLabel(budget) }}
+                  </h3>
+                  @if (budget.start_date !== null && budget.end_date !== null) {
+                    <p class="report-note" data-testid="budget-period">
+                      {{ settings.t('reports.activity.from') }} {{ budget.start_date }}
+                      — {{ settings.t('reports.activity.to') }} {{ budget.end_date }}
+                    </p>
+                  } @else {
+                    <p class="report-note" data-testid="budget-plan-only">
+                      {{ settings.t('reports.budget.planOnlyNote') }}
+                    </p>
+                  }
+                  @if (budgetVariance(); as variance) {
+                    @if (variance.months !== null) {
+                      <p class="report-note" data-testid="budget-figures">
+                        {{ settings.t('budget.col.planned') }}
+                        <xm-amount [value]="variance.planned_total" [currency]="null" />
+                        ·
+                        {{ settings.t('budget.col.actual') }}
+                        <xm-amount [value]="variance.actual_total" [currency]="null" />
+                        ·
+                        {{ settings.t('reports.budget.available') }}
+                        <xm-amount [value]="variance.variance_total" [currency]="null" />
+                      </p>
+                    }
+                  }
+                  <xm-budget-variance-table
+                    [rows]="budgetRows()"
+                    [report]="budgetVariance()"
+                    data-testid="budget-table"
+                  />
+                  <p class="report-note" data-testid="budget-convention">
+                    {{ settings.t('reports.budget.convention') }}
+                  </p>
+                  <a mat-stroked-button [routerLink]="['/budget']" data-testid="budget-manage">
+                    {{ settings.t('reports.budget.manage') }}
+                  </a>
+                </div>
+              } @else {
+                <xm-empty-state
+                  icon="wallet"
+                  [title]="settings.t('budget.empty.title')"
+                  data-testid="budget-empty"
+                />
+              }
+            </section>
+          }
+
+          @case ('budgetvariance') {
+            <!-- --- Budget variances: the shared plan-vs-actual table (issue #23) -->
+            <section class="section">
+              <div class="controls-row" data-testid="budgetvariance-controls">
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('budget.title') }}</mat-label>
+                  <mat-select
+                    [value]="selectedBudgetId()"
+                    (selectionChange)="selectReportBudget($event.value)"
+                    data-testid="budgetvariance-select"
+                  >
+                    @for (budget of budgets(); track budget.id) {
+                      <mat-option [value]="budget.id">{{ budgetLabel(budget) }}</mat-option>
+                    }
+                  </mat-select>
+                </mat-form-field>
+              </div>
+
+              @if (budgetLoading()) {
+                <div class="state-block" data-testid="budgetvariance-loading">
+                  <mat-progress-spinner mode="indeterminate" diameter="36" />
+                </div>
+              } @else if (budgetError(); as message) {
+                <div class="section-error" data-testid="budgetvariance-error">
+                  <p class="section-error__detail">{{ message }}</p>
+                  <button mat-stroked-button type="button" (click)="applyBudget()">
+                    {{ settings.t('common.retry') }}
+                  </button>
+                </div>
+              } @else if (budgetRows().length === 0) {
+                <xm-empty-state
+                  icon="wallet"
+                  [title]="settings.t('budget.empty.title')"
+                  data-testid="budgetvariance-empty"
+                />
+              } @else {
+                <xm-budget-variance-table
+                  [rows]="budgetRows()"
+                  [report]="budgetVariance()"
+                  data-testid="budgetvariance-table"
+                />
+                <p class="report-note" data-testid="budgetvariance-convention">
+                  {{ settings.t('reports.budget.convention') }}
+                </p>
+              }
+            </section>
+          }
         }
       </div>
     </div>
