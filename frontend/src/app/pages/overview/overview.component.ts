@@ -6,6 +6,7 @@ import {
   MatCardTitle,
 } from '@angular/material/card';
 import { MatButton } from '@angular/material/button';
+import { MatDialog } from '@angular/material/dialog';
 import { MatProgressSpinner } from '@angular/material/progress-spinner';
 import { MatTooltip } from '@angular/material/tooltip';
 import { RouterLink } from '@angular/router';
@@ -22,8 +23,16 @@ import {
 } from '../../core/models';
 import { SettingsService } from '../../core/settings.service';
 import { FavoriteAccountsService } from '../../core/favorite-accounts.service';
+import { UiPreferencesService } from '../../core/ui-preferences.service';
+import {
+  DEFAULT_QUICK_ACTION_IDS,
+  QUICK_ACTIONS,
+  QuickActionId,
+  isQuickActionList,
+} from '../../core/quick-actions';
 import { AmountComponent } from '../../ui/amount.component';
 import { XMoneyIconComponent } from '../../ui/xmoney-icon.component';
+import { QuickActionsDialogComponent } from './quick-actions-dialog.component';
 // The pure report helpers live with the reports page (single source of
 // truth); importing them here is fine — they are plain functions.
 import { latestReport, portfolioValue } from '../reports/reports.component';
@@ -68,6 +77,7 @@ export class OverviewComponent {
   protected readonly api = inject(ApiService);
   protected readonly settings = inject(SettingsService);
   protected readonly favorites = inject(FavoriteAccountsService);
+  private readonly dialog = inject(MatDialog);
 
   /** Entity-catalogue pictogram per health check result (Task 016). */
   protected checkIcon(ok: boolean): string {
@@ -98,6 +108,36 @@ export class OverviewComponent {
   });
 
   protected readonly formatBytes = formatBytes;
+
+  // -- Frequent operations (issue #13) ---------------------------------------
+
+  /**
+   * The user's selection, persisted (ADR-017): the default is every
+   * supported action; a corrupt or stale entry falls back to the
+   * default via the membership validator. Calling `persistedSignal`
+   * from a component is safe — the write-back effect anchors to the
+   * UiPreferencesService injector (the ADR-017 trap was a BARE
+   * component `effect()`).
+   */
+  protected readonly quickActions = inject(UiPreferencesService).persistedSignal<
+    QuickActionId[]
+  >('home.quickActions', [...DEFAULT_QUICK_ACTION_IDS], { validate: isQuickActionList });
+
+  /** The rendered shortcuts: registry order, filtered by the selection. */
+  protected readonly selectedQuickActions = computed(() =>
+    QUICK_ACTIONS.filter((action) => this.quickActions().includes(action.id)),
+  );
+
+  /** Opens the customize dialog; the save resolves with the new list. */
+  protected openQuickActionsCustomize(): void {
+    const ref = this.dialog.open(QuickActionsDialogComponent, {
+      width: 'min(420px, 92vw)',
+      data: { selected: this.quickActions() },
+    });
+    ref.afterClosed().subscribe((result: QuickActionId[] | undefined) => {
+      if (result) this.quickActions.set(result);
+    });
+  }
 
   constructor() {
     // Runs in the injection context, so `takeUntilDestroyed()` below binds

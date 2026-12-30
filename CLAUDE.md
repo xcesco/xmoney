@@ -2283,3 +2283,36 @@ stay deferred).
   figures mid-re-layout (the second failure of the run: curr read on
   prev's row). `expect.poll` on the geometry keeps the contract and
   absorbs the transient.
+
+## Frontend pitfalls (issue #13 — quick actions, ADR-047)
+
+- **`persistedSignal` called directly in a component IS safe** (its
+  write-back effect anchors to the UiPreferencesService injector —
+  the ADR-017 trap was a BARE component `effect()`). A shared root
+  service is only needed when TWO pages share the selection
+  (#14's favorites); the dashboard-only quick-actions selection
+  injects the signal itself.
+- **The `?new=1` auto-open fires inside the dropdown forkJoin's
+  `next`** (the entry dialog's account/category/payee lists are
+  populated by then) and is guarded by a flag so later reloads
+  never re-open it — the schedule prefill pattern verbatim. The
+  transactions spec's fake `ActivatedRoute` must expose the `new`
+  key or the field-init read silently gets null.
+- **Dialog-toggle specs need `TestBed.flushEffects()` +
+  `fixture.detectChanges()` INSIDE the `vi.waitFor` callback**:
+  afterClosed schedules the write (the D11 family) and the
+  write-back effect is anchored to the service's injector — a
+  bare poll of localStorage can spin to the timeout.
+- **mat-checkbox dead zone again**: specs and e2e click the
+  checkbox's `input`; `[attr.data-action]` on the host locates it
+  (`mat-checkbox[data-action="record-transaction"] input`).
+- **`.click()` on a `querySelector(...)!` result is TS2339 on
+  `Element`** — cast to `HTMLButtonElement`/`HTMLInputElement`
+  (the happy-dom cast family; the build caught it, not vitest).
+- Baselines after #13: vitest **616** (40 files — quick-actions
+  spec 6, overview spec 17, transactions spec 33) · e2e **82** ·
+  smoke **128** · cargo workspace **283** / desktop **6** /
+  commands **105** / schema **15** unchanged (frontend-only) ·
+  initial bundle **760.79 kB** (warn-only vs 600 kB — the 13×2
+  new i18n keys; the 1 MB error budget holds) ·
+  `overview.component.scss` under the 4 kB warn line.

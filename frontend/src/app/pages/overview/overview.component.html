@@ -120,6 +120,51 @@
         </mat-card-content>
       </mat-card>
 
+      <!-- Issue #13 (Operazioni frequenti): the shortcut card. Every
+           row deep-links to a flow (the register, the schedule, the
+           report) — a shortcut never posts anything by itself. -->
+      <mat-card data-testid="quick-actions-card">
+        <mat-card-header>
+          <mat-card-title>{{ settings.t('overview.quickActions.title') }}</mat-card-title>
+        </mat-card-header>
+        <mat-card-content>
+          @if (selectedQuickActions().length > 0) {
+            <ul class="quick-actions">
+              @for (action of selectedQuickActions(); track action.id) {
+                <li>
+                  <a
+                    class="quick-actions__row"
+                    [routerLink]="[action.route]"
+                    [queryParams]="action.queryParams"
+                    [attr.data-action]="action.id"
+                    data-testid="quick-action-row"
+                  >
+                    <span class="quick-actions__label">
+                      {{ settings.t(action.labelKey) }}
+                    </span>
+                    <span class="quick-actions__desc">
+                      {{ settings.t(action.descriptionKey) }}
+                    </span>
+                  </a>
+                </li>
+              }
+            </ul>
+          } @else {
+            <p class="quick-actions__empty" data-testid="quick-actions-empty">
+              {{ settings.t('overview.quickActions.empty') }}
+            </p>
+          }
+          <button
+            mat-stroked-button
+            type="button"
+            (click)="openQuickActionsCustomize()"
+            data-testid="quick-actions-customize"
+          >
+            {{ settings.t('overview.quickActions.customize') }}
+          </button>
+        </mat-card-content>
+      </mat-card>
+
       <mat-card>
         <mat-card-header>
           <mat-card-title>{{ settings.t('overview.backendStatus') }}</mat-card-title>

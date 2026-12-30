@@ -103,6 +103,25 @@ export const it = {
   'overview.favoritesPick': 'Scegli i conti',
   'overview.allAccounts': 'Tutti i conti',
 
+  'overview.quickActions.title': 'Operazioni frequenti',
+  'overview.quickActions.customize': 'Personalizza',
+  'overview.quickActions.empty':
+    'Nessuna operazione frequente: personalizza per scegliere quali azioni mostrare.',
+  'overview.quickActions.dialogTitle': 'Personalizza le operazioni frequenti',
+  'overview.quickActions.dialogSave': 'Salva',
+  'overview.quickActions.record.label': 'Registra una nuova operazione',
+  'overview.quickActions.record.desc':
+    'Apre il registro con il form per una nuova operazione — incassi e assegni si registrano come movimenti.',
+  'overview.quickActions.reconcile.label': 'Riconcilia un conto',
+  'overview.quickActions.reconcile.desc':
+    'Apre il registro del conto da riconciliare; la riconciliazione guidata arriva in una versione futura.',
+  'overview.quickActions.schedule.label': 'Pagamenti programmati',
+  'overview.quickActions.schedule.desc':
+    'Apre lo scadenzario: scadenze, ricorrenze e movimenti registrati.',
+  'overview.quickActions.report.label': 'Spese per categoria',
+  'overview.quickActions.report.desc':
+    'Apre il report delle spese suddivise per categoria.',
+
   'overview.sourceAbsent.title': 'Nessun file Money',
   'overview.sourceAbsent.message':
     'XMoney non ha ancora un database Microsoft Money: i conti e i movimenti si inseriscono a mano, e l’import di un file .mny resta disponibile in ogni momento.',
@@ -1393,6 +1412,25 @@ export const en: Record<TranslationKey, string> = {
     'No favorite accounts yet: choose which accounts to show on the dashboard.',
   'overview.favoritesPick': 'Choose accounts',
   'overview.allAccounts': 'All accounts',
+
+  'overview.quickActions.title': 'Frequent operations',
+  'overview.quickActions.customize': 'Customize',
+  'overview.quickActions.empty':
+    'No frequent operation selected: customize to choose which actions to show.',
+  'overview.quickActions.dialogTitle': 'Customize frequent operations',
+  'overview.quickActions.dialogSave': 'Save',
+  'overview.quickActions.record.label': 'Record a new transaction',
+  'overview.quickActions.record.desc':
+    'Opens the register with the new-transaction form — deposits and cheques are recorded as transactions.',
+  'overview.quickActions.reconcile.label': 'Reconcile an account',
+  'overview.quickActions.reconcile.desc':
+    'Opens the account register to reconcile; guided reconciliation arrives in a future version.',
+  'overview.quickActions.schedule.label': 'Scheduled payments',
+  'overview.quickActions.schedule.desc':
+    'Opens the schedule: due dates, recurrences and recorded payments.',
+  'overview.quickActions.report.label': 'Spending by category',
+  'overview.quickActions.report.desc':
+    'Opens the spending-by-category report.',
 
   'overview.sourceAbsent.title': 'No Money file',
   'overview.sourceAbsent.message':

@@ -177,19 +177,22 @@ describe('TransactionsComponent', () => {
     transfer: { transaction_id: 1, account_name: 'Test corrente' },
   });
 
-  // The accounts page deep-links here with `?account=<id>` and the
-  // account-history report with `?from=`/`?to=`; the fake route
-  // exposes whatever the current test sets before creating the
-  // component (null = no query param, the default for every other test).
+  // The accounts page deep-links here with `?account=<id>`, the
+  // account-history report with `?from=`/`?to=` and the dashboard's
+  // record shortcut with `?new=1` (issue #13); the fake route exposes
+  // whatever the current test sets before creating the component
+  // (null = no query param, the default for every other test).
   let queryAccount: string | null = null;
   let queryFrom: string | null = null;
   let queryTo: string | null = null;
+  let queryNew: string | null = null;
 
   beforeEach(() => {
     localStorage.clear();
     queryAccount = null;
     queryFrom = null;
     queryTo = null;
+    queryNew = null;
     TestBed.configureTestingModule({
       imports: [TransactionsComponent, HttpClientTestingModule],
       providers: [
@@ -206,7 +209,9 @@ describe('TransactionsComponent', () => {
                       ? queryFrom
                       : key === 'to'
                         ? queryTo
-                        : null,
+                        : key === 'new'
+                          ? queryNew
+                          : null,
               },
             },
           },
@@ -414,6 +419,25 @@ describe('TransactionsComponent', () => {
 
     const root = fixture.nativeElement as HTMLElement;
     expect(root.querySelectorAll('[data-testid="transaction-row"]').length).toBe(1);
+  });
+
+  it('auto-opens the entry dialog on ?new=1 (dashboard shortcut, issue #13)', async () => {
+    queryNew = '1';
+    const fixture = TestBed.createComponent(TransactionsComponent);
+    flushDropdowns();
+    http
+      .expectOne((candidate) => candidate.url === '/api/v1/owned/transactions')
+      .flush(pageOf([ROW_A], 1));
+    fixture.detectChanges();
+
+    // The dropdown forkJoin opened the standard entry form (its lists
+    // are populated — the dialog IS the form the shortcut promises).
+    await vi.waitFor(() => {
+      const title = document.querySelector('[data-testid="transaction-dialog-title"]');
+      expect(title).toBeTruthy();
+      expect(normalize(title!.textContent)).toBe('Nuovo movimento');
+      expect(document.querySelector('[data-testid="dialog-save"]')).toBeTruthy();
+    });
   });
 
   it('applies the memo search on Enter', () => {

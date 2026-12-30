@@ -161,6 +161,17 @@ export class TransactionsComponent {
   // injection context exists (NG0203 with the bare `takeUntilDestroyed()`).
   private readonly destroyRef = inject(DestroyRef);
 
+  /**
+   * Deep link from the dashboard's "Record a new transaction"
+   * shortcut (issue #13): `?new=1` auto-opens the entry dialog —
+   * read once at field init, opened by the dropdown forkJoin (the
+   * dialog's lists must be populated) and guarded so later reloads
+   * never re-open it (the schedule prefill pattern).
+   */
+  private readonly autoOpenEntry =
+    this.route.snapshot.queryParamMap.get('new') === '1';
+  private autoOpenDone = false;
+
   protected readonly statuses = TRANSACTION_STATUSES;
 
   /**
@@ -282,6 +293,13 @@ export class TransactionsComponent {
           this.payees.set(payees);
           this.classifications.set(classifications);
           this.classificationItems.set(classificationItems);
+          // Issue #13 (`?new=1`): open the entry dialog once the lists
+          // above are populated — the dialog IS the form the shortcut
+          // promises; its save/cancel steps stay the normal ones.
+          if (this.autoOpenEntry && !this.autoOpenDone) {
+            this.autoOpenDone = true;
+            this.openEntryDialog(null);
+          }
         },
         error: () => undefined,
       });

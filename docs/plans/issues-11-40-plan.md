@@ -1157,3 +1157,48 @@ schema version 15 · version 0.1.0 · initial bundle 758.69 kB
 (warn-only).
 
 Wave 4 continues: next **#13 — Quick actions on the home page**.
+
+### Wave 4 — #13 complete (2026-12-30); Operazioni frequenti is in (Home T03)
+
+- **Issue #13 — Quick actions on the home page, frontend-only
+  (ADR-047)**: the dashboard gains the «Operazioni frequenti»
+  card — four shortcuts over a PURE registry
+  (`core/quick-actions.ts`, the report-catalog precedent: typed
+  i18n keys + route/query-param destinations +
+  `isQuickActionList` membership/uniqueness validator). A
+  shortcut opens a flow, never posts by itself: record →
+  `/transactions?new=1` (the entry dialog auto-opens once the
+  dropdown lists are populated — the schedule prefill pattern,
+  guarded); reconcile → the register (the documented mapping
+  gap, REC-001 deferred, the row's description says so — the
+  acceptance's missing-destination clause); scheduled payments →
+  `/schedule`; spending report → `/reports?report=spending-category`
+  (the #18/#22 catalogue entry — wave 4 follows wave 3 so the
+  deep link is real).
+- **The selection persists** (`persistedSignal` called directly
+  in the component — safe, the write-back anchors to the
+  UiPreferencesService injector; no root service needed, unlike
+  #14's two-page favorites). Default: all four. The «Personalizza»
+  dialog (mat-checkbox over a working copy) commits on save,
+  leaves storage untouched on cancel (the D11 dialog-edited
+  family); an empty selection shows the empty state with the
+  customize button still visible.
+
+Tests: vitest 604 → **616** (40 files — new quick-actions spec
+6, overview spec 12 → 17, transactions spec 32 → 33) · e2e 81 →
+**82** (clean volumes, 4.6 m: the card's four rows, the record
+deep link opening the register dialog, the spending-report href,
+customize → three rows → storage poll → reload persistence) ·
+smoke **128** · cargo workspace **283** · desktop **6** ·
+commands **105** · schema version **15** — unchanged
+(frontend-only) · version 0.1.0 · initial bundle **760.79 kB**
+(warn-only — the 13×2 new i18n keys; the 1 MB error budget
+holds) · `overview.component.scss` under the 4 kB warn line.
+Synthetic data only per the acceptance.
+
+**Post-#13 baseline**: cargo workspace 283 · desktop 6 · vitest
+616 (40 files) · e2e 82 · smoke 128 · desktop commands 105 ·
+schema version 15 · version 0.1.0 · initial bundle 760.79 kB
+(warn-only).
+
+Wave 4 continues: next **#15 — Reminders**.

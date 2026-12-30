@@ -171,6 +171,43 @@ test.describe('Dashboard', () => {
       page.getByTestId('favorite-accounts-card').getByTestId('favorite-account-row'),
     ).toHaveCount(0);
   });
+
+  test('frequent operations card shortcuts and customizes (issue #13)', async ({
+    page,
+  }) => {
+    // The Dashboard describe runs FIRST on a wiped volume: seed the ETL
+    // like every other describe (the card itself is source-independent).
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+    await page.goto('/dashboard');
+    await expect(page.getByTestId('quick-action-row')).toHaveCount(4);
+    // The spending-report row deep-links the catalog entry.
+    await expect(
+      page.locator('[data-testid="quick-action-row"][data-action="spending-report"]'),
+    ).toHaveAttribute('href', /report=spending-category/);
+    // The record row opens the register with the entry dialog already
+    // open (?new=1 auto-open) — the shortcut never posts by itself.
+    await page
+      .locator('[data-testid="quick-action-row"][data-action="record-transaction"]')
+      .click();
+    await expect(page).toHaveURL(/\/transactions\?new=1/);
+    await expect(page.getByTestId('transaction-dialog-title')).toBeVisible();
+    await page.getByTestId('dialog-cancel').click();
+    await expect(page.getByTestId('transaction-dialog-title')).toBeHidden();
+    // Customize: uncheck one shortcut, save — the card drops to three
+    // rows and the choice survives a reload.
+    await page.goto('/dashboard');
+    await page.getByTestId('quick-actions-customize').click();
+    await expect(page.getByTestId('quick-actions-dialog-title')).toBeVisible();
+    await page.locator('mat-checkbox[data-action="record-transaction"] input').click();
+    await page.getByTestId('quick-actions-save').click();
+    await expect(page.getByTestId('quick-action-row')).toHaveCount(3);
+    await expect
+      .poll(() => page.evaluate(() => localStorage.getItem('home.quickActions')))
+      .toBe('["reconcile-account","scheduled-payments","spending-report"]');
+    await page.reload();
+    await expect(page.getByTestId('quick-action-row')).toHaveCount(3);
+  });
 });
 
 test.describe('Database Explorer', () => {

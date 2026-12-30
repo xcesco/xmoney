@@ -259,4 +259,110 @@ describe('OverviewComponent', () => {
     expect(rows[0].textContent).toContain('0,00');
     expect(rows[1].textContent).toContain('250,50');
   });
+
+  // --- Issue #13: Operazioni frequenti --------------------------------------
+
+  it('renders all four frequent-operation shortcuts by default', () => {
+    const root = render(ANNUAL, ACCOUNTS);
+    const rows = root.querySelectorAll('[data-testid="quick-action-row"]');
+    expect(rows.length).toBe(4);
+    // Registry order: the record shortcut comes first and deep-links
+    // the register with `?new=1` (the dialog auto-open contract).
+    expect(rows[0].getAttribute('data-action')).toBe('record-transaction');
+    expect(rows[0].getAttribute('href')).toContain('new=1');
+    // The spending report deep-links the catalog entry.
+    const report = root.querySelector('[data-action="spending-report"]');
+    expect(report?.getAttribute('href')).toContain('report=spending-category');
+    // Each row carries its description (the missing-destination
+    // disclosure lives there for the reconcile mapping).
+    expect(root.querySelector('[data-action="reconcile-account"]')?.textContent).toContain(
+      'riconciliazione',
+    );
+  });
+
+  it('shows the empty state — and keeps the customize button — when nothing is selected', () => {
+    localStorage.setItem('home.quickActions', '[]');
+    const root = render(ANNUAL, ACCOUNTS);
+    expect(root.querySelector('[data-testid="quick-actions-empty"]')).toBeTruthy();
+    expect(root.querySelector('[data-testid="quick-action-row"]')).toBeNull();
+    expect(root.querySelector('[data-testid="quick-actions-customize"]')).toBeTruthy();
+  });
+
+  it('falls back to the full default on a corrupt entry', () => {
+    localStorage.setItem('home.quickActions', '{"x":1}');
+    const root = render(ANNUAL, ACCOUNTS);
+    expect(root.querySelectorAll('[data-testid="quick-action-row"]').length).toBe(4);
+  });
+
+  it('customizes the selection through the dialog and persists it', async () => {
+    const fixture = TestBed.createComponent(OverviewComponent);
+    flushAll(ANNUAL, ACCOUNTS);
+    fixture.detectChanges();
+    (fixture.nativeElement as HTMLElement)
+      .querySelector<HTMLButtonElement>('[data-testid="quick-actions-customize"]')!
+      .click();
+    fixture.detectChanges();
+    // The dialog renders into the overlay (document.body); a closed
+    // dialog from an earlier test may still be attached — take the last.
+    const dialogs = document.querySelectorAll('xm-quick-actions-dialog');
+    const dialog = dialogs[dialogs.length - 1] as HTMLElement;
+    expect(dialog).toBeTruthy();
+    expect(dialog.querySelector('[data-testid="quick-actions-dialog-title"]')).toBeTruthy();
+    // Uncheck the record shortcut (the checkbox input: the host's
+    // dead zone), then save.
+    const checkbox = dialog.querySelector(
+      'mat-checkbox[data-action="record-transaction"] input',
+    ) as HTMLInputElement;
+    expect(checkbox).toBeTruthy();
+    checkbox.click();
+    (dialog.querySelector('[data-testid="quick-actions-save"]') as HTMLButtonElement).click();
+    // afterClosed schedules the write (the D11 family) and the
+    // write-back effect is anchored to the service's injector: poll
+    // with an explicit flush + change-detection tick.
+    await vi.waitFor(() => {
+      TestBed.flushEffects();
+      fixture.detectChanges();
+      const raw = localStorage.getItem('home.quickActions');
+      expect(raw).not.toBeNull();
+      const parsed = JSON.parse(raw!) as string[];
+      expect(parsed).toHaveLength(3);
+      expect(parsed).not.toContain('record-transaction');
+      expect(
+        fixture.nativeElement.querySelectorAll('[data-testid="quick-action-row"]').length,
+      ).toBe(3);
+      expect(
+        fixture.nativeElement.querySelector('[data-action="record-transaction"]'),
+      ).toBeNull();
+    });
+  });
+
+  it('cancel leaves the persisted selection untouched', async () => {
+    localStorage.setItem(
+      'home.quickActions',
+      '["record-transaction","scheduled-payments"]',
+    );
+    const fixture = TestBed.createComponent(OverviewComponent);
+    flushAll(ANNUAL, ACCOUNTS);
+    fixture.detectChanges();
+    (fixture.nativeElement as HTMLElement)
+      .querySelector<HTMLButtonElement>('[data-testid="quick-actions-customize"]')!
+      .click();
+    fixture.detectChanges();
+    const dialogs = document.querySelectorAll('xm-quick-actions-dialog');
+    const dialog = dialogs[dialogs.length - 1] as HTMLElement;
+    const checkbox = dialog.querySelector(
+      'mat-checkbox[data-action="scheduled-payments"] input',
+    ) as HTMLInputElement;
+    checkbox.click();
+    (dialog.querySelector('[data-testid="quick-actions-cancel"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    // Cancel never writes: the seeded selection survives verbatim and
+    // the card keeps its two rows.
+    expect(localStorage.getItem('home.quickActions')).toBe(
+      '["record-transaction","scheduled-payments"]',
+    );
+    expect(
+      fixture.nativeElement.querySelectorAll('[data-testid="quick-action-row"]').length,
+    ).toBe(2);
+  });
 });

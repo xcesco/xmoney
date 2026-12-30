@@ -2939,3 +2939,87 @@ in MiB and %) is measured in issue #12.
   acceptance (the component fixtures; the e2e acts on the first
   accumulated row and reads its name from the same row, shape
   assertions only).
+
+## ADR-047 — Frequent operations: a pure shortcut registry, a persisted partial selection and the `?new=1` register auto-open (issue #13)
+
+- **Status**: accepted (2026-12-30, issue #13, wave 4 — EPIC
+  Home #17)
+- **Context**: #13 (**Operazioni frequenti**, Home T03) adds a
+  dashboard card whose shortcuts open the flows a daily user
+  repeats: record a transaction (including a deposit or cheque),
+  reconcile an account, view or process a scheduled payment, open
+  the spending-by-category report. A shortcut opens the relevant
+  form or filtered view preserving the normal confirmation and
+  validation steps — it never posts a transaction by itself. The
+  user adds or removes shortcuts from the supported actions and
+  the choice persists; missing destination flows are identified
+  explicitly (no dead links); the empty-ledger case is verified
+  and the Home totals refresh after saving. Web + Windows, it/en,
+  light/dark, synthetic data only.
+- **Decision**:
+  - **Frontend-only**: no endpoint, no migration, no schema bump,
+    no desktop command (commands stay **105**, schema **15**).
+  - **Pure registry** (`core/quick-actions.ts`, the
+    report-catalog precedent): the `QuickActionId` union of the
+    four supported actions, `QUICK_ACTIONS` carrying typed i18n
+    label/description keys and route + query-param destinations,
+    `DEFAULT_QUICK_ACTION_IDS` (the default selection is the full
+    registry, in order) and `isQuickActionList` — shape +
+    membership + uniqueness, so a hand-edited or stale entry
+    falls back to the default; a **partial** selection and the
+    empty list are valid.
+  - **Destinations are flows, never actions**: record →
+    `/transactions?new=1`; reconcile → `/transactions` (the
+    register — the documented mapping gap: the guided
+    reconciliation sessions are deferred, REC-001, and the row's
+    description says so explicitly — the acceptance's "identify
+    missing destination flows" clause); scheduled payments →
+    `/schedule`; spending report →
+    `/reports?report=spending-category` (the #18/#22 catalogue
+    entry — wave 4 deliberately follows wave 3 so the deep link
+    is real). A deposit or a cheque is Money's sign convention
+    (`TransactionInput` has no cheque field) and the record
+    description states it. «Refresh Home totals after saving»
+    comes free: the dashboard is a lazy route, every navigation
+    remounts it and re-runs its forkJoin (the #14 clause).
+  - **Persistence**: the dashboard component calls
+    `persistedSignal<QuickActionId[]>('home.quickActions', ALL,
+    { validate: isQuickActionList })` directly — safe because the
+    write-back effect anchors to the UiPreferencesService
+    injector (the ADR-017 trap was a **bare** component
+    `effect()`). No shared root service is needed here: unlike
+    #14's favorites (two pages, one selection), only the
+    dashboard reads and writes this one.
+  - **The card** (`quick-actions-card`) renders one
+    `routerLink` row per selected action in registry order, label
+    + description, plus the «Personalizza» button; an empty
+    selection shows the empty state with the customize button
+    still visible. The customize dialog (MatDialog +
+    mat-checkbox over a working copy) **commits on save and
+    leaves the storage untouched on cancel** — the D11 scope
+    reading: a dialog-edited preference, not a direct row-level
+    action (contrast #31's tax toggle).
+  - **The `?new=1` auto-open** follows the schedule prefill
+    pattern exactly: read once at field init
+    (`route.snapshot.queryParamMap.get('new') === '1'`), open
+    `openEntryDialog(null)` inside the dropdown forkJoin's
+    `next` callback (the dialog's account/category/payee lists
+    are populated by then), guarded by a flag so later reloads
+    never re-open it.
+- **Consequences**: vitest 604 → **616** (40 files — new
+  quick-actions spec **6**, overview spec 12 → **17**: the
+  default four rows with the deep-link hrefs and the reconcile
+  disclosure, the empty state keeping the customize button, the
+  corrupt-entry fallback, the dialog toggle persisted through the
+  write-back lag, the cancel-untouched contract; transactions
+  spec 32 → **33**: the `?new=1` auto-open). e2e 81 → **82** (the
+  card with four rows, the record deep link opening the register
+  with its dialog, the spending-report href, customize → three
+  rows → storage poll → reload persistence). Smoke **128**, cargo
+  workspace **283**, desktop **6**, commands **105**, schema
+  **15**, version 0.1.0 unchanged. Initial bundle 758.69 →
+  **760.79 kB** (warn-only against the 600 kB line — the 13×2
+  new i18n keys and the card code; the 1 MB error budget holds);
+  `overview.component.scss` stays under the 4 kB warn line.
+  Synthetic data only per the acceptance (the component fixtures;
+  the e2e asserts shapes, never figures).
