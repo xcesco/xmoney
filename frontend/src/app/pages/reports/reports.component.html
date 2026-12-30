@@ -19,367 +19,562 @@
       </mat-card-content>
     </mat-card>
   } @else {
-    <!-- --- Base currency (shared by both reports) --------------------------- -->
-    <div class="base-bar" data-testid="base-currency-bar">
-      <mat-form-field subscriptSizing="dynamic">
-        <mat-label>{{ settings.t('reports.baseCurrency') }}</mat-label>
-        <mat-select
-          [value]="baseCurrency()"
-          (selectionChange)="setBaseCurrency($event.value)"
-          data-testid="base-currency"
-        >
-          <mat-option [value]="null">{{ settings.t('reports.baseCurrency.none') }}</mat-option>
-          @for (currency of currencies(); track currency.id) {
-            <mat-option [value]="currency.id">{{ currencyLabel(currency) }}</mat-option>
-          }
-        </mat-select>
-      </mat-form-field>
-    </div>
-
-    <!-- --- Annual result (v_RENDCONTO_ANNUALE parity) ----------------------- -->
-    <section class="section">
-      <div class="section__header">
-        <h2>{{ settings.t('reports.annual.title') }}</h2>
-      </div>
-      <p class="section__subtitle">{{ settings.t('reports.annual.subtitle') }}</p>
-      @if (reports().length === 0) {
-        <xm-empty-state
-          icon="assessment"
-          [title]="settings.t('reports.annual.empty.title')"
-          [message]="settings.t('reports.annual.empty.message')"
-          data-testid="reports-annual-empty"
-        />
-      } @else {
-        <div class="table-scroll">
-          <table class="row-table" data-testid="annual-table">
-            <tr class="head-row">
-              <th>{{ settings.t('reports.year') }}</th>
-              <th class="num">{{ settings.t('reports.operations') }}</th>
-              <th class="num">{{ settings.t('reports.income') }}</th>
-              <th class="num">{{ settings.t('reports.expenses') }}</th>
-              <th class="num">{{ settings.t('reports.net') }}</th>
-            </tr>
-            @for (report of reports(); track report.year) {
-              <tr class="annual-row" data-testid="annual-row" [attr.data-year]="report.year">
-                <td class="year-cell">{{ report.year }}</td>
-                <td class="num">{{ report.operations }}</td>
-                <td class="num">
-                  <xm-amount [value]="report.income" [currency]="null" />
-                </td>
-                <td class="num">
-                  <xm-amount [value]="report.expenses" [currency]="null" />
-                </td>
-                <td class="num">
-                  <xm-amount [value]="report.net" [currency]="null" />
-                </td>
-              </tr>
-            }
-          </table>
-        </div>
-      }
-    </section>
-
-    <!-- --- Flow report: period activity (issue #19) -------------------------- -->
-    <section class="section">
-      <div class="section__header">
-        <h2>{{ settings.t('reports.activity.title') }}</h2>
-      </div>
-      <p class="section__subtitle">{{ settings.t('reports.activity.subtitle') }}</p>
-
-      <div class="controls-row" data-testid="activity-controls">
-        <mat-form-field subscriptSizing="dynamic">
-          <mat-label>{{ settings.t('reports.activity.from') }}</mat-label>
-          <input
-            matInput
-            type="date"
-            [value]="activityFrom()"
-            (change)="activityFrom.set($any($event.target).value); applyActivity()"
-            data-testid="activity-from"
-          />
-        </mat-form-field>
-        <mat-form-field subscriptSizing="dynamic">
-          <mat-label>{{ settings.t('reports.activity.to') }}</mat-label>
-          <input
-            matInput
-            type="date"
-            [value]="activityTo()"
-            (change)="activityTo.set($any($event.target).value); applyActivity()"
-            data-testid="activity-to"
-          />
-        </mat-form-field>
-        <mat-form-field subscriptSizing="dynamic">
-          <mat-label>{{ settings.t('reports.activity.groupBy') }}</mat-label>
-          <mat-select
-            [value]="groupBy()"
-            (selectionChange)="groupBy.set($event.value); applyActivity()"
-            data-testid="activity-groupby"
-          >
-            @for (option of groupByOptions; track option.key) {
-              <mat-option [value]="option.key">{{ settings.t(option.label) }}</mat-option>
-            }
-          </mat-select>
-        </mat-form-field>
-      </div>
-
-      @if (activityLoading()) {
-        <div class="state-block" data-testid="activity-loading">
-          <mat-progress-spinner mode="indeterminate" diameter="36" />
-        </div>
-      } @else if (activityError(); as message) {
-        <div class="section-error" data-testid="activity-error">
-          <p class="section-error__detail">{{ message }}</p>
-          <button mat-stroked-button type="button" (click)="applyActivity()">
-            {{ settings.t('common.retry') }}
-          </button>
-        </div>
-      } @else if (activity(); as report) {
-        @if (report.rows.length === 0) {
-          <xm-empty-state
-            icon="assessment"
-            [title]="settings.t('reports.activity.empty.title')"
-            data-testid="activity-empty"
-          />
-        } @else {
-          <div class="table-scroll">
-            <table class="row-table" data-testid="activity-table">
-              <tr class="head-row">
-                <th>{{ axisLabel() }}</th>
-                <th class="num">{{ settings.t('reports.operations') }}</th>
-                <th class="num">{{ settings.t('reports.income') }}</th>
-                <th class="num">{{ settings.t('reports.expenses') }}</th>
-                <th class="num">{{ settings.t('reports.net') }}</th>
-              </tr>
-              @for (row of report.rows; track $index) {
-                <tr class="activity-row" data-testid="activity-row">
-                  <td>{{ groupLabel(row) }}</td>
-                  <td class="num">{{ row.operations }}</td>
-                  <td class="num">
-                    <xm-amount [value]="row.income" [currency]="baseIso()" />
-                  </td>
-                  <td class="num">
-                    <xm-amount [value]="row.expenses" [currency]="baseIso()" />
-                  </td>
-                  <td class="num">
-                    <xm-amount [value]="row.net" [currency]="baseIso()" />
-                  </td>
-                </tr>
+    <div class="reports-body">
+      <!-- --- The catalog menu (issue #18): one selection at a time ----------- -->
+      <nav
+        class="catalog"
+        data-testid="report-catalog"
+        [attr.aria-label]="settings.t('reports.title')"
+      >
+        @for (group of catalogGroups(); track group.id) {
+          <section class="catalog__group" [attr.data-group]="group.id">
+            <h3>{{ settings.t(group.titleKey) }}</h3>
+            <ul class="catalog__list">
+              @for (item of group.items; track item.id) {
+                <li class="catalog__row">
+                  <button
+                    type="button"
+                    class="catalog__item"
+                    [class.catalog__item--active]="item.active"
+                    [attr.data-entry]="item.id"
+                    (click)="select(item.id)"
+                  >
+                    <span class="material-symbols-outlined catalog__icon" aria-hidden="true">
+                      {{ item.icon }}
+                    </span>
+                    <span class="catalog__text">
+                      <span class="catalog__title">{{ item.title }}</span>
+                      <span class="catalog__desc">{{ item.description }}</span>
+                    </span>
+                  </button>
+                  @if (item.favorite; as favorite) {
+                    <button
+                      mat-icon-button
+                      type="button"
+                      class="catalog__remove"
+                      [matTooltip]="settings.t('reports.favorites.removeLabel')"
+                      data-testid="fav-remove"
+                      (click)="removeFavorite(favorite)"
+                    >
+                      <span class="material-symbols-outlined" aria-hidden="true">delete</span>
+                    </button>
+                  }
+                </li>
               }
-              <tr class="total-row" data-testid="activity-total">
-                <td>{{ settings.t('reports.activity.total') }}</td>
-                <td class="num">{{ report.operations }}</td>
-                <td class="num">
-                  <xm-amount [value]="report.income" [currency]="baseIso()" />
-                </td>
-                <td class="num">
-                  <xm-amount [value]="report.expenses" [currency]="baseIso()" />
-                </td>
-                <td class="num">
-                  <xm-amount [value]="report.net" [currency]="baseIso()" />
-                </td>
-              </tr>
-            </table>
+            </ul>
+          </section>
+        }
+      </nav>
+
+      <!-- --- The active view -------------------------------------------------- -->
+      <div class="view-pane">
+        <div class="view-head" data-testid="view-head">
+          <div class="view-head__text">
+            <h2 data-testid="view-title">{{ activeTitle() }}</h2>
+            <p class="view-head__desc">{{ activeDescription() }}</p>
           </div>
-
-          @if (
-            report.undated_operations > 0 ||
-            report.transfer_operations > 0 ||
-            !report.complete
-          ) {
-            <p class="report-note" data-testid="activity-notes">
-              @if (report.undated_operations > 0) {
-                {{
-                  settings.t('reports.activity.undated', {
-                    n: report.undated_operations.toString()
-                  })
-                }}
+          @if (!saveOpen()) {
+            <button
+              mat-stroked-button
+              type="button"
+              (click)="openSave()"
+              data-testid="fav-save-open"
+            >
+              <span class="material-symbols-outlined" aria-hidden="true">star</span>
+              {{ settings.t('reports.favorites.save') }}
+            </button>
+          } @else {
+            <div class="save-form" data-testid="fav-form">
+              <mat-form-field subscriptSizing="dynamic">
+                <mat-label>{{ settings.t('reports.favorites.nameLabel') }}</mat-label>
+                <input
+                  matInput
+                  type="text"
+                  [value]="saveName()"
+                  (input)="saveName.set($any($event.target).value)"
+                  data-testid="fav-name"
+                />
+              </mat-form-field>
+              @if (saveError(); as error) {
+                <p class="save-form__error" data-testid="fav-error">{{ error }}</p>
               }
-              @if (report.transfer_operations > 0) {
-                {{
-                  settings.t('reports.activity.transfers', {
-                    n: report.transfer_operations.toString()
-                  })
-                }}
-              }
-              @if (!report.complete) {
-                <span class="report-note__incomplete" data-testid="activity-incomplete">
-                  {{ settings.t('reports.activity.incomplete') }}
-                </span>
-              }
-            </p>
-          }
-
-          @if (report.currency_subtotals.length > 0) {
-            <h3 class="subtotals-title">{{ settings.t('reports.activity.subtotals') }}</h3>
-            <div class="table-scroll">
-              <table class="row-table" data-testid="activity-subtotals">
-                <tr class="head-row">
-                  <th>{{ settings.t('reports.currency') }}</th>
-                  <th class="num">{{ settings.t('reports.operations') }}</th>
-                  <th class="num">{{ settings.t('reports.income') }}</th>
-                  <th class="num">{{ settings.t('reports.expenses') }}</th>
-                  <th class="num">{{ settings.t('reports.net') }}</th>
-                </tr>
-                @for (subtotal of report.currency_subtotals; track $index) {
-                  <tr class="subtotal-row" data-testid="subtotal-row">
-                    <td>{{ subtotal.currency_iso ?? '—' }}</td>
-                    <td class="num">{{ subtotal.operations }}</td>
-                    <td class="num">
-                      <xm-amount [value]="subtotal.income" [currency]="subtotal.currency_iso" />
-                    </td>
-                    <td class="num">
-                      <xm-amount [value]="subtotal.expenses" [currency]="subtotal.currency_iso" />
-                    </td>
-                    <td class="num">
-                      <xm-amount [value]="subtotal.net" [currency]="subtotal.currency_iso" />
-                    </td>
-                  </tr>
-                }
-              </table>
+              <button mat-flat-button type="button" (click)="saveFavorite()" data-testid="fav-save">
+                {{ settings.t('reports.favorites.saveAction') }}
+              </button>
+              <button mat-button type="button" (click)="closeSave()" data-testid="fav-cancel">
+                {{ settings.t('common.cancel') }}
+              </button>
             </div>
           }
-        }
-      } @else {
-        <xm-empty-state
-          icon="assessment"
-          [title]="settings.t('reports.activity.empty.title')"
-          data-testid="activity-empty"
-        />
-      }
-    </section>
-
-    <!-- --- Position report: balances as of a date (issue #19) ----------------- -->
-    <section class="section">
-      <div class="section__header">
-        <h2>{{ settings.t('reports.position.title') }}</h2>
-      </div>
-      <p class="section__subtitle">{{ settings.t('reports.position.subtitle') }}</p>
-
-      <div class="controls-row" data-testid="position-controls">
-        <mat-form-field subscriptSizing="dynamic">
-          <mat-label>{{ settings.t('reports.asof') }}</mat-label>
-          <input
-            matInput
-            type="date"
-            [value]="asOf()"
-            (change)="asOf.set($any($event.target).value); applyBalances()"
-            data-testid="position-asof"
-          />
-        </mat-form-field>
-      </div>
-
-      @if (balancesLoading()) {
-        <div class="state-block" data-testid="balances-loading">
-          <mat-progress-spinner mode="indeterminate" diameter="36" />
         </div>
-      } @else if (balancesError(); as message) {
-        <div class="section-error" data-testid="balances-error">
-          <p class="section-error__detail">{{ message }}</p>
-          <button mat-stroked-button type="button" (click)="applyBalances()">
-            {{ settings.t('common.retry') }}
-          </button>
-        </div>
-      } @else if (balances(); as report) {
-        @if (report.rows.length === 0) {
-          <xm-empty-state
-            icon="account_balance"
-            [title]="settings.t('reports.position.empty.title')"
-            data-testid="position-empty"
-          />
-        } @else {
-          <div class="table-scroll">
-            <table class="row-table" data-testid="position-table">
-              <tr class="head-row">
-                <th>{{ settings.t('reports.account') }}</th>
-                <th>{{ settings.t('reports.kind') }}</th>
-                <th class="num">{{ settings.t('reports.balance') }}</th>
-                @if (baseCurrency() !== null) {
-                  <th class="num">{{ settings.t('reports.baseCurrency') }}</th>
-                }
-              </tr>
-              @for (row of report.rows; track row.account_id) {
-                <tr class="position-row" data-testid="position-row" [attr.data-id]="row.account_id">
-                  <td>
-                    {{ row.account_name }}
-                    @if (row.closed) {
-                      <xm-badge
-                        [label]="settings.t('accounts.status.closed')"
-                        tone="neutral"
-                      />
-                    }
-                  </td>
-                  <td>{{ kindLabel(row.account_kind) }}</td>
-                  <td class="num">
-                    <xm-amount [value]="row.balance" [currency]="row.currency_iso" />
-                  </td>
-                  @if (baseCurrency() !== null) {
-                    <td class="num" data-testid="position-base">
-                      <xm-amount [value]="row.balance_base" [currency]="baseIso()" />
-                    </td>
-                  }
-                </tr>
+
+        <!-- Base currency (shared by the converting views) -->
+        <div class="base-bar" data-testid="base-currency-bar">
+          <mat-form-field subscriptSizing="dynamic">
+            <mat-label>{{ settings.t('reports.baseCurrency') }}</mat-label>
+            <mat-select
+              [value]="baseCurrency()"
+              (selectionChange)="setBaseCurrency($event.value)"
+              data-testid="base-currency"
+            >
+              <mat-option [value]="null">{{ settings.t('reports.baseCurrency.none') }}</mat-option>
+              @for (currency of currencies(); track currency.id) {
+                <mat-option [value]="currency.id">{{ currencyLabel(currency) }}</mat-option>
               }
-            </table>
+            </mat-select>
+          </mat-form-field>
+        </div>
+
+        <!-- The active filters (issue #18: show them, clear them) -->
+        @if (filterChips().length > 0) {
+          <div class="chips" data-testid="filter-chips">
+            <span class="chips__label">{{ settings.t('reports.filters.active') }}</span>
+            @for (chip of filterChips(); track chip.key) {
+              <span
+                class="chip"
+                [class.chip--missing]="chip.missing"
+                [attr.data-chip]="chip.key"
+              >
+                {{ chip.label }}
+                @if (chip.clearable) {
+                  <button
+                    type="button"
+                    class="chip__clear"
+                    [attr.aria-label]="settings.t('reports.filters.clear')"
+                    data-testid="chip-clear"
+                    (click)="clearChip(chip.key)"
+                  >
+                    <span class="material-symbols-outlined" aria-hidden="true">close</span>
+                  </button>
+                }
+              </span>
+            }
+            <button
+              mat-button
+              type="button"
+              (click)="clearFilters()"
+              data-testid="filters-clear"
+            >
+              {{ settings.t('reports.filters.clear') }}
+            </button>
           </div>
-          @if (!report.complete) {
-            <p class="report-note" data-testid="position-incomplete">
-              {{ settings.t('reports.position.incomplete') }}
+          @if (missingFilter()) {
+            <p class="filters-gone" data-testid="filters-gone">
+              {{ settings.t('reports.filters.gone') }}
             </p>
           }
         }
-      } @else {
-        <xm-empty-state
-          icon="account_balance"
-          [title]="settings.t('reports.position.empty.title')"
-          data-testid="position-empty"
-        />
-      }
-    </section>
 
-    <!-- --- Balances & best-effort portfolio ---------------------------------- -->
-    <section class="section">
-      <div class="section__header">
-        <h2>{{ settings.t('reports.balances.title') }}</h2>
-      </div>
-
-      <mat-card class="portfolio-card" data-testid="portfolio-card">
-        <mat-card-content>
-          <h3>{{ settings.t('reports.portfolio.title') }}</h3>
-          <p class="portfolio-card__value" data-testid="portfolio-value">
-            <xm-amount [value]="portfolio()" [currency]="null" />
-          </p>
-          <p class="portfolio-card__note">{{ settings.t('reports.portfolio.note') }}</p>
-        </mat-card-content>
-      </mat-card>
-
-      @if (accounts().length === 0) {
-        <xm-empty-state
-          icon="account_balance"
-          [title]="settings.t('reports.balances.empty.title')"
-          data-testid="reports-accounts-empty"
-        />
-      } @else {
-        <div class="table-scroll">
-          <table class="row-table" data-testid="balance-table">
-            <tr class="head-row">
-              <th>{{ settings.t('reports.account') }}</th>
-              <th>{{ settings.t('reports.kind') }}</th>
-              <th class="num">{{ settings.t('reports.balance') }}</th>
-            </tr>
-            @for (account of accounts(); track account.id) {
-              <tr class="balance-row" data-testid="balance-row" [attr.data-id]="account.id">
-                <td>{{ account.name }}</td>
-                <td>{{ kindLabel(account.account_kind) }}</td>
-                <td class="num">
-                  <xm-amount
-                    [value]="account.balance"
-                    [currency]="account.currency_iso"
+        @switch (activeView()) {
+          @case ('annual') {
+            <!-- --- Annual result (v_RENDCONTO_ANNUALE parity) ----------------- -->
+            <section class="section">
+              @if (reports().length === 0) {
+                <xm-empty-state
+                  icon="assessment"
+                  [title]="settings.t('reports.annual.empty.title')"
+                  [message]="settings.t('reports.annual.empty.message')"
+                  data-testid="reports-annual-empty"
+                />
+              } @else {
+                <div class="table-scroll">
+                  <table class="row-table" data-testid="annual-table">
+                    <tr class="head-row">
+                      <th>{{ settings.t('reports.year') }}</th>
+                      <th class="num">{{ settings.t('reports.operations') }}</th>
+                      <th class="num">{{ settings.t('reports.income') }}</th>
+                      <th class="num">{{ settings.t('reports.expenses') }}</th>
+                      <th class="num">{{ settings.t('reports.net') }}</th>
+                    </tr>
+                    @for (report of reports(); track report.year) {
+                      <tr
+                        class="annual-row"
+                        data-testid="annual-row"
+                        [attr.data-year]="report.year"
+                      >
+                        <td class="year-cell">{{ report.year }}</td>
+                        <td class="num">{{ report.operations }}</td>
+                        <td class="num">
+                          <xm-amount [value]="report.income" [currency]="null" />
+                        </td>
+                        <td class="num">
+                          <xm-amount [value]="report.expenses" [currency]="null" />
+                        </td>
+                        <td class="num">
+                          <xm-amount [value]="report.net" [currency]="null" />
+                        </td>
+                      </tr>
+                    }
+                  </table>
+                </div>
+              }
+            </section>
+          }
+          @case ('activity') {
+            <!-- --- Flow report: period activity (issue #19) -------------------- -->
+            <section class="section">
+              <div class="controls-row" data-testid="activity-controls">
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('reports.presets.label') }}</mat-label>
+                  <mat-select
+                    [value]="preset()"
+                    (selectionChange)="setPreset($event.value)"
+                    data-testid="report-preset"
+                  >
+                    @for (option of presetOptions; track option.key) {
+                      <mat-option [value]="option.key">{{ settings.t(option.label) }}</mat-option>
+                    }
+                  </mat-select>
+                </mat-form-field>
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('reports.activity.from') }}</mat-label>
+                  <input
+                    matInput
+                    type="date"
+                    [value]="activityFrom()"
+                    (change)="setCustomFrom($any($event.target).value)"
+                    data-testid="activity-from"
                   />
-                </td>
-              </tr>
-            }
-          </table>
-        </div>
-      }
-    </section>
+                </mat-form-field>
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('reports.activity.to') }}</mat-label>
+                  <input
+                    matInput
+                    type="date"
+                    [value]="activityTo()"
+                    (change)="setCustomTo($any($event.target).value)"
+                    data-testid="activity-to"
+                  />
+                </mat-form-field>
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('reports.activity.groupBy') }}</mat-label>
+                  <mat-select
+                    [value]="groupBy()"
+                    (selectionChange)="setGroupBy($event.value)"
+                    data-testid="activity-groupby"
+                  >
+                    @for (option of groupByOptions; track option.key) {
+                      <mat-option [value]="option.key">{{ settings.t(option.label) }}</mat-option>
+                    }
+                  </mat-select>
+                </mat-form-field>
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('reports.account') }}</mat-label>
+                  <mat-select
+                    [value]="accountFilter()"
+                    (selectionChange)="setAccountFilter($event.value)"
+                    data-testid="report-account"
+                  >
+                    <mat-option [value]="null">{{ settings.t('reports.filters.none') }}</mat-option>
+                    @for (account of accounts(); track account.id) {
+                      <mat-option [value]="account.id">{{ account.name }}</mat-option>
+                    }
+                  </mat-select>
+                </mat-form-field>
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('reports.filters.category') }}</mat-label>
+                  <mat-select
+                    [value]="categoryFilter()"
+                    (selectionChange)="setCategoryFilter($event.value)"
+                    data-testid="report-category"
+                  >
+                    <mat-option [value]="null">{{ settings.t('reports.filters.none') }}</mat-option>
+                    @for (category of categories(); track category.id) {
+                      <mat-option [value]="category.id">{{ category.name }}</mat-option>
+                    }
+                  </mat-select>
+                </mat-form-field>
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('reports.filters.payee') }}</mat-label>
+                  <mat-select
+                    [value]="payeeFilter()"
+                    (selectionChange)="setPayeeFilter($event.value)"
+                    data-testid="report-payee"
+                  >
+                    <mat-option [value]="null">{{ settings.t('reports.filters.none') }}</mat-option>
+                    @for (payee of payees(); track payee.id) {
+                      <mat-option [value]="payee.id">{{ payee.name }}</mat-option>
+                    }
+                  </mat-select>
+                </mat-form-field>
+              </div>
+
+              @if (activityLoading()) {
+                <div class="state-block" data-testid="activity-loading">
+                  <mat-progress-spinner mode="indeterminate" diameter="36" />
+                </div>
+              } @else if (activityError(); as message) {
+                <div class="section-error" data-testid="activity-error">
+                  <p class="section-error__detail">{{ message }}</p>
+                  <button mat-stroked-button type="button" (click)="applyActivity()">
+                    {{ settings.t('common.retry') }}
+                  </button>
+                </div>
+              } @else if (activity(); as report) {
+                @if (report.rows.length === 0) {
+                  <xm-empty-state
+                    icon="assessment"
+                    [title]="settings.t('reports.activity.empty.title')"
+                    data-testid="activity-empty"
+                  />
+                } @else {
+                  @if (chartSeries().length > 0) {
+                    <xm-line-chart
+                      [series]="chartSeries()"
+                      [currency]="baseIso()"
+                      data-testid="activity-chart"
+                    />
+                  }
+                  <div class="table-scroll">
+                    <table class="row-table" data-testid="activity-table">
+                      <tr class="head-row">
+                        <th>{{ axisLabel() }}</th>
+                        <th class="num">{{ settings.t('reports.operations') }}</th>
+                        <th class="num">{{ settings.t('reports.income') }}</th>
+                        <th class="num">{{ settings.t('reports.expenses') }}</th>
+                        <th class="num">{{ settings.t('reports.net') }}</th>
+                      </tr>
+                      @for (row of report.rows; track $index) {
+                        <tr class="activity-row" data-testid="activity-row">
+                          <td>{{ groupLabel(row) }}</td>
+                          <td class="num">{{ row.operations }}</td>
+                          <td class="num">
+                            <xm-amount [value]="row.income" [currency]="baseIso()" />
+                          </td>
+                          <td class="num">
+                            <xm-amount [value]="row.expenses" [currency]="baseIso()" />
+                          </td>
+                          <td class="num">
+                            <xm-amount [value]="row.net" [currency]="baseIso()" />
+                          </td>
+                        </tr>
+                      }
+                      <tr class="total-row" data-testid="activity-total">
+                        <td>{{ settings.t('reports.activity.total') }}</td>
+                        <td class="num">{{ report.operations }}</td>
+                        <td class="num">
+                          <xm-amount [value]="report.income" [currency]="baseIso()" />
+                        </td>
+                        <td class="num">
+                          <xm-amount [value]="report.expenses" [currency]="baseIso()" />
+                        </td>
+                        <td class="num">
+                          <xm-amount [value]="report.net" [currency]="baseIso()" />
+                        </td>
+                      </tr>
+                    </table>
+                  </div>
+
+                  @if (
+                    report.undated_operations > 0 ||
+                    report.transfer_operations > 0 ||
+                    !report.complete
+                  ) {
+                    <p class="report-note" data-testid="activity-notes">
+                      @if (report.undated_operations > 0) {
+                        {{
+                          settings.t('reports.activity.undated', {
+                            n: report.undated_operations.toString()
+                          })
+                        }}
+                      }
+                      @if (report.transfer_operations > 0) {
+                        {{
+                          settings.t('reports.activity.transfers', {
+                            n: report.transfer_operations.toString()
+                          })
+                        }}
+                      }
+                      @if (!report.complete) {
+                        <span class="report-note__incomplete" data-testid="activity-incomplete">
+                          {{ settings.t('reports.activity.incomplete') }}
+                        </span>
+                      }
+                    </p>
+                  }
+
+                  @if (report.currency_subtotals.length > 0) {
+                    <h3 class="subtotals-title">{{ settings.t('reports.activity.subtotals') }}</h3>
+                    <div class="table-scroll">
+                      <table class="row-table" data-testid="activity-subtotals">
+                        <tr class="head-row">
+                          <th>{{ settings.t('reports.currency') }}</th>
+                          <th class="num">{{ settings.t('reports.operations') }}</th>
+                          <th class="num">{{ settings.t('reports.income') }}</th>
+                          <th class="num">{{ settings.t('reports.expenses') }}</th>
+                          <th class="num">{{ settings.t('reports.net') }}</th>
+                        </tr>
+                        @for (subtotal of report.currency_subtotals; track $index) {
+                          <tr class="subtotal-row" data-testid="subtotal-row">
+                            <td>{{ subtotal.currency_iso ?? '—' }}</td>
+                            <td class="num">{{ subtotal.operations }}</td>
+                            <td class="num">
+                              <xm-amount
+                                [value]="subtotal.income"
+                                [currency]="subtotal.currency_iso"
+                              />
+                            </td>
+                            <td class="num">
+                              <xm-amount
+                                [value]="subtotal.expenses"
+                                [currency]="subtotal.currency_iso"
+                              />
+                            </td>
+                            <td class="num">
+                              <xm-amount
+                                [value]="subtotal.net"
+                                [currency]="subtotal.currency_iso"
+                              />
+                            </td>
+                          </tr>
+                        }
+                      </table>
+                    </div>
+                  }
+                }
+              } @else {
+                <xm-empty-state
+                  icon="assessment"
+                  [title]="settings.t('reports.activity.empty.title')"
+                  data-testid="activity-empty"
+                />
+              }
+            </section>
+          }
+          @case ('position') {
+            <!-- --- Position report: balances as of a date (issue #19) ---------- -->
+            <section class="section">
+              <div class="controls-row" data-testid="position-controls">
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('reports.asof') }}</mat-label>
+                  <input
+                    matInput
+                    type="date"
+                    [value]="asOf()"
+                    (change)="setAsOf($any($event.target).value)"
+                    data-testid="position-asof"
+                  />
+                </mat-form-field>
+              </div>
+
+              @if (balancesLoading()) {
+                <div class="state-block" data-testid="balances-loading">
+                  <mat-progress-spinner mode="indeterminate" diameter="36" />
+                </div>
+              } @else if (balancesError(); as message) {
+                <div class="section-error" data-testid="balances-error">
+                  <p class="section-error__detail">{{ message }}</p>
+                  <button mat-stroked-button type="button" (click)="applyBalances()">
+                    {{ settings.t('common.retry') }}
+                  </button>
+                </div>
+              } @else if (balances(); as report) {
+                @if (report.rows.length === 0) {
+                  <xm-empty-state
+                    icon="account_balance"
+                    [title]="settings.t('reports.position.empty.title')"
+                    data-testid="position-empty"
+                  />
+                } @else {
+                  <div class="table-scroll">
+                    <table class="row-table" data-testid="position-table">
+                      <tr class="head-row">
+                        <th>{{ settings.t('reports.account') }}</th>
+                        <th>{{ settings.t('reports.kind') }}</th>
+                        <th class="num">{{ settings.t('reports.balance') }}</th>
+                        @if (baseCurrency() !== null) {
+                          <th class="num">{{ settings.t('reports.baseCurrency') }}</th>
+                        }
+                      </tr>
+                      @for (row of report.rows; track row.account_id) {
+                        <tr
+                          class="position-row"
+                          data-testid="position-row"
+                          [attr.data-id]="row.account_id"
+                        >
+                          <td>
+                            {{ row.account_name }}
+                            @if (row.closed) {
+                              <xm-badge
+                                [label]="settings.t('accounts.status.closed')"
+                                tone="neutral"
+                              />
+                            }
+                          </td>
+                          <td>{{ kindLabel(row.account_kind) }}</td>
+                          <td class="num">
+                            <xm-amount [value]="row.balance" [currency]="row.currency_iso" />
+                          </td>
+                          @if (baseCurrency() !== null) {
+                            <td class="num" data-testid="position-base">
+                              <xm-amount [value]="row.balance_base" [currency]="baseIso()" />
+                            </td>
+                          }
+                        </tr>
+                      }
+                    </table>
+                  </div>
+                  @if (!report.complete) {
+                    <p class="report-note" data-testid="position-incomplete">
+                      {{ settings.t('reports.position.incomplete') }}
+                    </p>
+                  }
+                }
+              } @else {
+                <xm-empty-state
+                  icon="account_balance"
+                  [title]="settings.t('reports.position.empty.title')"
+                  data-testid="position-empty"
+                />
+              }
+            </section>
+
+            <!-- --- Balances & best-effort portfolio ---------------------------- -->
+            <section class="section">
+              <div class="section__header">
+                <h3>{{ settings.t('reports.balances.title') }}</h3>
+              </div>
+
+              <mat-card class="portfolio-card" data-testid="portfolio-card">
+                <mat-card-content>
+                  <h3>{{ settings.t('reports.portfolio.title') }}</h3>
+                  <p class="portfolio-card__value" data-testid="portfolio-value">
+                    <xm-amount [value]="portfolio()" [currency]="null" />
+                  </p>
+                  <p class="portfolio-card__note">{{ settings.t('reports.portfolio.note') }}</p>
+                </mat-card-content>
+              </mat-card>
+
+              @if (accounts().length === 0) {
+                <xm-empty-state
+                  icon="account_balance"
+                  [title]="settings.t('reports.balances.empty.title')"
+                  data-testid="reports-accounts-empty"
+                />
+              } @else {
+                <div class="table-scroll">
+                  <table class="row-table" data-testid="balance-table">
+                    <tr class="head-row">
+                      <th>{{ settings.t('reports.account') }}</th>
+                      <th>{{ settings.t('reports.kind') }}</th>
+                      <th class="num">{{ settings.t('reports.balance') }}</th>
+                    </tr>
+                    @for (account of accounts(); track account.id) {
+                      <tr class="balance-row" data-testid="balance-row" [attr.data-id]="account.id">
+                        <td>{{ account.name }}</td>
+                        <td>{{ kindLabel(account.account_kind) }}</td>
+                        <td class="num">
+                          <xm-amount [value]="account.balance" [currency]="account.currency_iso" />
+                        </td>
+                      </tr>
+                    }
+                  </table>
+                </div>
+              }
+            </section>
+          }
+        }
+      </div>
+    </div>
   }
 </div>

@@ -660,3 +660,51 @@ Next: **#18** (the report catalog — the same ReportsComponent gains
 the «Spese personali / Disponibilità / Rendiconti mensili /
 Preferiti» grouping, per-report controls and the persisted favorites;
 it deep-links from #13/#16).
+
+### Wave 3 — #18 complete (2026-12-30); the report catalog is in
+
+**#18 (report catalog, period controls & favorites, ADR-038)** —
+`/reports` restructured from an all-sections page into a **catalog
+menu + one active view**, frontend-only (no endpoint, no migration,
+no desktop command):
+
+- `core/report-catalog.ts` (new, pure): the five-entry `CATALOG`
+  mapped onto the three existing views (annual/activity/position),
+  the four group headings (Spese personali / Disponibilità /
+  Rendiconti mensili / Preferiti — empty groups dropped), the
+  favorite snapshot type and every resolver (deep-link fallback,
+  preset roll-forward over `periodRange`, chart points, validators).
+  31 unit tests.
+- The page: `?report=<id>` deep links win at construction (the
+  #13/#16 targets); the selection persists
+  (`persistedSignal('reports.lastEntry')` — «return to the same
+  selection»); per-view controls (presets last12m/ytd/custom,
+  manual dates flipping to custom, the grouping axis, the
+  account/category/payee filters, as-of, the shared base-currency
+  bar re-running the **active** view); active-filter chips with
+  per-chip clear and the missing-row treatment (a filter whose
+  account vanished on a ledger switch is dropped from the request,
+  flagged `#id` + banner); the month-axis chart through
+  `xm-line-chart` (its built-in chart/table toggle and keyboard
+  crosshair satisfy the acceptance's switching clause).
+- Favorites: named control snapshots persisted through the ADR-017
+  port; the **preset** is saved (relative windows roll forward on
+  reopen), `custom` saves absolute dates; case-insensitive duplicate
+  guard (#37 pattern); D11 removal with the active-favorite fallback
+  to the default entry; the emptied group disappears.
+- i18n: ~36 keys × 2 dictionaries; the six per-section heading keys
+  deleted (the typed union proves no stale reference).
+
+Tests: vitest 376 → **418** (32 files; the reports spec 11 → 22) ·
+e2e 65 → **67** (+2: favorites across restarts, deep link; the two
+existing reports tests re-pointed at the catalog entries) · smoke
+**117** · cargo workspace **269** and desktop **6** unchanged ·
+schema version **14** · version 0.1.0 · initial bundle **731.72 kB**
+(warn-only; the ~36×2 new i18n keys — the 1 MB error budget holds).
+
+**Post-#18 baseline**: cargo workspace 269 · desktop 6 · vitest 418
+(32 files) · e2e 67 · smoke 117 · desktop commands 101 · schema
+version 14 · version 0.1.0 · initial bundle 731.72 kB (warn-only).
+
+Next: **#20** (the spending reports — five entries over #19 + #18's
+registry), then #21 → #24 → #25 → #26 → #22 → #23.

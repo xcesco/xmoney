@@ -828,10 +828,7 @@ export const it = {
 
   'reports.title': 'Report',
   'reports.subtitle':
-    'Risultato annuale del registro XMoney e saldi dei conti migrati.',
-  'reports.annual.title': 'Risultato annuale',
-  'reports.annual.subtitle':
-    'Entrate, uscite e netto per anno — stesse esclusioni della vista origine (date vuote, coppie di trasferimento, categorie «Trasf.»); importi non convertiti tra valute.',
+    'Catalogo dei report: risultato annuale, flussi di periodo, saldi e preferiti.',
   'reports.year': 'Anno',
   'reports.operations': 'Operazioni',
   'reports.income': 'Entrate',
@@ -855,9 +852,6 @@ export const it = {
   'reports.baseCurrency': 'Valuta di riferimento',
   'reports.baseCurrency.none': 'Nessuna (somme non convertite)',
   'reports.currency': 'Valuta',
-  'reports.activity.title': 'Attività di periodo',
-  'reports.activity.subtitle':
-    'Flussi di cassa su intervallo inclusivo, ripiegati dal server (nessun download del registro completo). I trasferimenti restano esclusi; le operazioni senza data restano fuori da gruppi e totali — il contatore le segnala.',
   'reports.activity.from': 'Dal',
   'reports.activity.to': 'Al',
   'reports.activity.groupBy': 'Raggruppa per',
@@ -878,12 +872,52 @@ export const it = {
   'reports.activity.subtotals': 'Subtotali per valuta (non convertiti)',
   'reports.activity.empty.title': 'Nessun movimento nel periodo',
   'reports.asof': 'Al data',
-  'reports.position.title': 'Saldi a una data',
-  'reports.position.subtitle':
-    'Il saldo di ogni conto riprodotto dal registro alla data indicata, convertito al cambio più recente efficace a quella data (mai un cambio futuro).',
   'reports.position.incomplete':
     'Cambio non disponibile alla data richiesta per almeno un conto: i saldi convertiti sono parziali.',
   'reports.position.empty.title': 'Nessun saldo da mostrare',
+
+  // -- Reports catalog & favorites (issue #18) --------------------------------
+
+  'reports.group.spending': 'Spese personali',
+  'reports.group.availability': 'Disponibilità',
+  'reports.group.monthly': 'Rendiconti mensili',
+  'reports.group.favorites': 'Preferiti',
+  'reports.catalog.spendingCategory.title': 'Spese per categoria',
+  'reports.catalog.spendingCategory.description':
+    'Flussi degli ultimi 12 mesi ripiegati per categoria.',
+  'reports.catalog.spendingPayee.title': 'Spese per controparte',
+  'reports.catalog.spendingPayee.description':
+    'Flussi degli ultimi 12 mesi ripiegati per controparte.',
+  'reports.catalog.balances.title': 'Saldi e disponibilità',
+  'reports.catalog.balances.description':
+    'Saldo dei conti e valore del portafoglio a una data.',
+  'reports.catalog.monthly.title': 'Rendiconto mensile',
+  'reports.catalog.monthly.description':
+    'Flussi di cassa su intervallo personalizzato, ripiegati per mese.',
+  'reports.catalog.annual.title': 'Risultato annuale',
+  'reports.catalog.annual.description':
+    'Entrate, uscite e netto per anno.',
+  'reports.presets.label': 'Periodo',
+  'reports.presets.custom': 'Date personalizzate',
+  'reports.presets.last12m': 'Ultimi 12 mesi',
+  'reports.presets.ytd': 'Anno in corso',
+  'reports.filters.none': 'Tutti',
+  'reports.filters.category': 'Categoria',
+  'reports.filters.payee': 'Controparte',
+  'reports.filters.active': 'Filtri attivi',
+  'reports.filters.gone': 'Un filtro non esiste più nel database ed è stato ignorato.',
+  'reports.filters.clear': 'Azzera filtri',
+  'reports.favorites.save': 'Salva nei preferiti',
+  'reports.favorites.nameLabel': 'Nome',
+  'reports.favorites.saveAction': 'Salva',
+  'reports.favorites.duplicate': 'Esiste già un preferito con questo nome.',
+  'reports.favorites.emptyName': 'Inserisci un nome per il preferito.',
+  'reports.favorites.saved': 'Preferito salvato.',
+  'reports.favorites.removed': 'Preferito rimosso.',
+  'reports.favorites.removeTitle': 'Rimuovere il preferito?',
+  'reports.favorites.removeMessage': '«{name}» verrà rimosso dal catalogo dei preferiti.',
+  'reports.favorites.removeLabel': 'Rimuovi',
+  'reports.favorites.entryHint': 'Vista: {title}',
 
   'transactions.title': 'Movimenti',
   'transactions.subtitle':
@@ -1909,10 +1943,7 @@ export const en: Record<TranslationKey, string> = {
 
   'reports.title': 'Reports',
   'reports.subtitle':
-    'Annual result of the XMoney ledger and the migrated account balances.',
-  'reports.annual.title': 'Annual result',
-  'reports.annual.subtitle':
-    'Income, expenses and net per year — the same exclusions as the source view (NULL dates, transfer pairs, «Trasf.» categories); amounts are not converted between currencies.',
+    'The report catalog: annual result, period flows, balances and favorites.',
   'reports.year': 'Year',
   'reports.operations': 'Operations',
   'reports.income': 'Income',
@@ -1936,9 +1967,6 @@ export const en: Record<TranslationKey, string> = {
   'reports.baseCurrency': 'Base currency',
   'reports.baseCurrency.none': 'None (unconverted sums)',
   'reports.currency': 'Currency',
-  'reports.activity.title': 'Period activity',
-  'reports.activity.subtitle':
-    'Cash flows over an inclusive range, folded server-side (no full-ledger download). Transfers stay excluded; undated operations stay out of groups and totals — the counter reports them.',
   'reports.activity.from': 'From',
   'reports.activity.to': 'To',
   'reports.activity.groupBy': 'Group by',
@@ -1959,12 +1987,52 @@ export const en: Record<TranslationKey, string> = {
   'reports.activity.subtotals': 'Currency subtotals (unconverted)',
   'reports.activity.empty.title': 'No activity in the period',
   'reports.asof': 'As of',
-  'reports.position.title': 'Balances at a date',
-  'reports.position.subtitle':
-    'Each account balance replayed from the ledger at the given date, converted at the newest rate effective on it (never a future quote).',
   'reports.position.incomplete':
     'No rate on the requested date for at least one account: the converted balances are partial.',
   'reports.position.empty.title': 'No balances to show',
+
+  // -- Reports catalog & favorites (issue #18) --------------------------------
+
+  'reports.group.spending': 'Personal spending',
+  'reports.group.availability': 'Availability',
+  'reports.group.monthly': 'Monthly statements',
+  'reports.group.favorites': 'Favorites',
+  'reports.catalog.spendingCategory.title': 'Spending by category',
+  'reports.catalog.spendingCategory.description':
+    'Last-12-month flows folded by category.',
+  'reports.catalog.spendingPayee.title': 'Spending by payee',
+  'reports.catalog.spendingPayee.description':
+    'Last-12-month flows folded by payee.',
+  'reports.catalog.balances.title': 'Balances & availability',
+  'reports.catalog.balances.description':
+    'Account balances and portfolio value at a date.',
+  'reports.catalog.monthly.title': 'Monthly statement',
+  'reports.catalog.monthly.description':
+    'Cash flows over a custom range, folded by month.',
+  'reports.catalog.annual.title': 'Annual result',
+  'reports.catalog.annual.description':
+    'Income, expenses and net per year.',
+  'reports.presets.label': 'Period',
+  'reports.presets.custom': 'Custom dates',
+  'reports.presets.last12m': 'Last 12 months',
+  'reports.presets.ytd': 'Year to date',
+  'reports.filters.none': 'All',
+  'reports.filters.category': 'Category',
+  'reports.filters.payee': 'Payee',
+  'reports.filters.active': 'Active filters',
+  'reports.filters.gone': 'A filter no longer exists in the database and was ignored.',
+  'reports.filters.clear': 'Clear filters',
+  'reports.favorites.save': 'Save to favorites',
+  'reports.favorites.nameLabel': 'Name',
+  'reports.favorites.saveAction': 'Save',
+  'reports.favorites.duplicate': 'A favorite with this name already exists.',
+  'reports.favorites.emptyName': 'Enter a name for the favorite.',
+  'reports.favorites.saved': 'Favorite saved.',
+  'reports.favorites.removed': 'Favorite removed.',
+  'reports.favorites.removeTitle': 'Remove this favorite?',
+  'reports.favorites.removeMessage': '«{name}» will be removed from the favorites catalog.',
+  'reports.favorites.removeLabel': 'Remove',
+  'reports.favorites.entryHint': 'View: {title}',
 
   'transactions.title': 'Transactions',
   'transactions.subtitle':

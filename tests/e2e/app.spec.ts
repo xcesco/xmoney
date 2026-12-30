@@ -21,9 +21,11 @@ import { test, expect, type Locator, type Page } from '@playwright/test';
  * 11. the Task 008 categories & payees page expands its tree, filters,
  *     creates, hides (with the persisted toggle) and deletes through
  *     the confirmation dialog, and shows the read-only SIC mappings;
- * 12. the Task 009 reports page renders the annual result, the account
- *     balances and the best-effort portfolio, and the dashboard's
- *     financial card summarises the latest year and links to it.
+ * 12. the Task 009 reports page (restructured by issue #18) renders
+ *     its report catalog — the annual result, the account balances and
+ *     the best-effort portfolio behind named entries — with deep
+ *     links, named favorites (saved/reopened/removed across restarts)
+ *     and the dashboard's financial card linking to it.
  * * 13. the Task 010 schedule page backfills the source's recurring
  *     families, pauses/resumes rules, records and skips due dates,
  *     receives the register's `?recurrenceFrom=` deep link and
@@ -1670,7 +1672,7 @@ test.describe('Tax category review (issue #31)', () => {
   });
 });
 
-test.describe('Reports (Task 009)', () => {
+test.describe('Reports (Task 009, issue #18)', () => {
   test('shows the annual result, the account balances and the portfolio', async ({
     page,
   }) => {
@@ -1679,6 +1681,7 @@ test.describe('Reports (Task 009)', () => {
     const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
     expect(etl.ok()).toBeTruthy();
 
+    // The default selection is the annual result (issue #18's catalog).
     await page.goto('/reports');
     const annual = page.getByTestId('annual-table');
     await expect(annual).toBeVisible();
@@ -1688,9 +1691,14 @@ test.describe('Reports (Task 009)', () => {
     await expect(annual).toContainText('2026');
     await expect(page.getByTestId('annual-row').first()).toContainText(/20\d\d/);
 
-    // Balances + the best-effort investment portfolio.
+    // The catalog menu switches the view: balances + the best-effort
+    // investment portfolio live under their own entry.
+    await page.locator('[data-entry="balances"]').click();
+    await expect(page.getByTestId('position-table')).toBeVisible();
     await expect(page.getByTestId('balance-table')).toBeVisible();
-    expect(await page.getByTestId('balance-row').count()).toBeGreaterThan(0);
+    await expect
+      .poll(() => page.getByTestId('balance-row').count())
+      .toBeGreaterThan(0);
     await expect(page.getByTestId('portfolio-value')).toContainText(/\d/);
   });
 
@@ -1700,7 +1708,9 @@ test.describe('Reports (Task 009)', () => {
     const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
     expect(etl.ok()).toBeTruthy();
 
+    // The flow report lives under the monthly entry now.
     await page.goto('/reports');
+    await page.locator('[data-entry="monthly"]').click();
     // The flow report folds the ledger server-side (no full-ledger
     // download): grouped rows + the totals row. Shape-based — the
     // e2e volume accumulates.
@@ -1708,10 +1718,6 @@ test.describe('Reports (Task 009)', () => {
     await expect(activity).toBeVisible();
     expect(await page.getByTestId('activity-row').count()).toBeGreaterThan(0);
     await expect(page.getByTestId('activity-total')).toBeVisible();
-    // The position report replays the balances at today.
-    const position = page.getByTestId('position-table');
-    await expect(position).toBeVisible();
-    expect(await page.getByTestId('position-row').count()).toBeGreaterThan(0);
 
     // Regroup by category: the axis label follows the selection and
     // the rows reload (poll — the spinner branch replaces the table
@@ -1725,14 +1731,82 @@ test.describe('Reports (Task 009)', () => {
       .poll(() => page.getByTestId('activity-row').count())
       .toBeGreaterThan(0);
 
-    // The shared base currency reloads BOTH reports: the position
-    // table grows the converted column.
+    // The shared base currency reloads the ACTIVE view; the position
+    // table (another entry) grows the converted column.
     await page.getByTestId('base-currency').click();
     const eurOption = page.locator('mat-option').filter({ hasText: 'EUR' }).first();
     await eurOption.click();
     await expect(eurOption).toBeHidden();
-    await expect(page.getByTestId('position-base').first()).toBeVisible();
     await expect(activity).toBeVisible();
+    await page.locator('[data-entry="balances"]').click();
+    await expect(page.getByTestId('position-table')).toBeVisible();
+    expect(await page.getByTestId('position-row').count()).toBeGreaterThan(0);
+    await expect(page.getByTestId('position-base').first()).toBeVisible();
+  });
+
+  test('saves, reopens and removes a favorite report across restarts', async ({
+    page,
+  }) => {
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/reports');
+    // A unique name per run: the favorites volume accumulates.
+    const name = `E2E fav ${Date.now()}`;
+    await page.locator('[data-entry="monthly"]').click();
+    await expect(page.getByTestId('activity-table')).toBeVisible();
+
+    // Save the current controls under a name.
+    await page.getByTestId('fav-save-open').click();
+    await page.getByTestId('fav-name').fill(name);
+    await page.getByTestId('fav-save').click();
+    const favorites = page.locator('[data-group="favorites"]');
+    await expect(favorites).toContainText(name);
+
+    // A case-insensitive duplicate is rejected inline (#37 pattern).
+    await page.getByTestId('fav-save-open').click();
+    await page.getByTestId('fav-name').fill(name.toUpperCase());
+    await page.getByTestId('fav-save').click();
+    await expect(page.getByTestId('fav-error')).toContainText(/già|already/i);
+    await page.getByTestId('fav-cancel').click();
+
+    // Reopen: the favorite re-selects its entry's controls and is
+    // marked active.
+    const favItem = favorites.locator('[data-entry]', { hasText: name });
+    await favItem.click();
+    await expect(favItem).toHaveClass(/catalog__item--active/);
+
+    // The selection survives a reload (return to the same selection).
+    await page.reload();
+    await expect(
+      page.locator('[data-group="favorites"] [data-entry]', { hasText: name }),
+    ).toHaveClass(/catalog__item--active/);
+
+    // Remove through D11 — and the emptied group disappears.
+    await page.getByTestId('fav-remove').click();
+    const confirm = page.getByTestId('confirm-dialog');
+    await expect(confirm).toContainText(name);
+    await confirm.getByTestId('confirm-accept').click();
+    await expect(page.locator('[data-group="favorites"]')).toHaveCount(0);
+    // The removed favorite was the active selection: the default
+    // (annual) entry takes over.
+    await expect(page.getByTestId('annual-table')).toBeVisible();
+  });
+
+  test('opens a specific report through its deep link', async ({ page }) => {
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    // The Home deep links (#13/#16) open a specific report directly.
+    await page.goto('/reports?report=spending-category');
+    await expect(page.getByTestId('view-title')).toContainText('Spese per categoria');
+    await expect(page.locator('[data-entry="spending-category"]')).toHaveClass(
+      /catalog__item--active/,
+    );
+    await expect(page.getByTestId('activity-table')).toBeVisible();
+    await expect
+      .poll(() => page.getByTestId('activity-row').count())
+      .toBeGreaterThan(0);
   });
 
   test('the dashboard financial card summarises the latest year and links to the reports', async ({

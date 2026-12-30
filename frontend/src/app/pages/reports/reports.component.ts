@@ -1,3 +1,4 @@
+import { ActivatedRoute } from '@angular/router';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -7,12 +8,14 @@ import {
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { MatButton } from '@angular/material/button';
+import { MatButton, MatIconButton } from '@angular/material/button';
 import { MatCard, MatCardContent } from '@angular/material/card';
 import { MatFormField, MatLabel } from '@angular/material/form-field';
 import { MatInput } from '@angular/material/input';
 import { MatOption, MatSelect } from '@angular/material/select';
 import { MatProgressSpinner } from '@angular/material/progress-spinner';
+import { MatSnackBar } from '@angular/material/snack-bar';
+import { MatTooltip } from '@angular/material/tooltip';
 import { forkJoin } from 'rxjs';
 
 import { ApiService, apiErrorMessage } from '../../core/api.service';
@@ -21,7 +24,9 @@ import {
   AccountKind,
   AnnualReport,
   OwnedAccount,
+  OwnedCategory,
   OwnedCurrency,
+  OwnedPayee,
   ReportActivity,
   ReportActivityParams,
   ReportActivityRow,
@@ -29,10 +34,27 @@ import {
   ReportBalancesParams,
   ReportGroupBy,
 } from '../../core/models';
+import {
+  DEFAULT_ENTRY_ID,
+  buildCatalogGroups,
+  entryOf,
+  isFavoriteList,
+  isKnownId,
+  monthChartPoints,
+  newFavoriteId,
+  resolvePresetWindow,
+  resolveViewState,
+  type FavoriteReport,
+  type PeriodPreset,
+  type ViewState,
+} from '../../core/report-catalog';
 import { SettingsService } from '../../core/settings.service';
+import { UiPreferencesService } from '../../core/ui-preferences.service';
 import { AmountComponent } from '../../ui/amount.component';
 import { BadgeComponent } from '../../ui/badge.component';
+import { ConfirmService } from '../../ui/confirm.service';
 import { EmptyStateComponent } from '../../ui/empty-state.component';
+import { ChartSeries, LineChartComponent } from '../../ui/line-chart.component';
 
 /**
  * Best-effort portfolio value (Task 009): the sum of the investment-kind
@@ -69,20 +91,39 @@ const GROUP_BY_OPTIONS: ReadonlyArray<{ key: ReportGroupBy; label: TranslationKe
   { key: 'group', label: 'reports.activity.groupBy.group' },
 ];
 
+/** The period presets with their i18n labels (the same typed-const
+ * pattern; `custom` is the manual-range option and sits last). */
+const PRESET_OPTIONS: ReadonlyArray<{ key: PeriodPreset; label: TranslationKey }> = [
+  { key: 'last12m', label: 'reports.presets.last12m' },
+  { key: 'ytd', label: 'reports.presets.ytd' },
+  { key: 'custom', label: 'reports.presets.custom' },
+];
+
+/** One rendered active-filter chip (the acceptance's "show reporting
+ * currency and active filters"). */
+interface FilterChip {
+  readonly key: 'period' | 'account' | 'category' | 'payee' | 'baseCurrency';
+  readonly label: string;
+  /** `true` when the filter's row no longer exists (ledger switch). */
+  readonly missing: boolean;
+  readonly clearable: boolean;
+}
+
 /** The ISO date of today (the portfolio/investments precedent). */
 const todayIso = (): string => new Date().toISOString().slice(0, 10);
 
 /**
- * Reports page (Task 009, extended by issue #19): the per-year
- * income/expense/net aggregates of the owned ledger (the same exclusions
- * the source's `v_RENDCONTO_ANNUALE` applies), the migrated accounts'
- * balances and a best-effort investment portfolio total — plus the two
- * server-side reports of issue #19: the **flow report** (period
- * activity, grouped over an inclusive date window) and the **position
- * report** (per-account balances replayed at an as-of date). Both
- * convert to a shared base currency with dated rates and flag
- * incomplete totals; the unconverted per-currency subtotals always stay
- * complete. No full-ledger download: the backend folds the ledger.
+ * Reports page (Task 009 + issue #19, restructured by issue #18):
+ * a **report catalog** — the grouped menu (Spese personali /
+ * Disponibilità / Rendiconti mensili / Preferiti) with deep-linkable
+ * entries (`?report=<id>`, the Home #13/#16 targets) — opens **one
+ * view at a time**: the annual result, the flow report or the position
+ * pair. Per-view controls (period presets with roll-forward, grouping
+ * axis, account/category/payee filters, as-of, base currency), active
+ * filter chips, and named **favorite reports** (snapshots of the
+ * controls, persisted through the ADR-017 port; relative presets roll
+ * forward on reopen). The server still folds the ledger (issue #19):
+ * no full-ledger download, dated rates, incomplete-total flags.
  */
 @Component({
   selector: 'app-reports',
@@ -91,15 +132,18 @@ const todayIso = (): string => new Date().toISOString().slice(0, 10);
     AmountComponent,
     BadgeComponent,
     EmptyStateComponent,
+    LineChartComponent,
     MatButton,
     MatCard,
     MatCardContent,
     MatFormField,
+    MatIconButton,
     MatInput,
     MatLabel,
     MatOption,
     MatProgressSpinner,
     MatSelect,
+    MatTooltip,
   ],
   templateUrl: './reports.component.html',
   styleUrl: './reports.component.scss',
@@ -107,6 +151,10 @@ const todayIso = (): string => new Date().toISOString().slice(0, 10);
 export class ReportsComponent {
   protected readonly settings = inject(SettingsService);
   private readonly api = inject(ApiService);
+  private readonly route = inject(ActivatedRoute);
+  private readonly snackbar = inject(MatSnackBar);
+  private readonly confirm = inject(ConfirmService);
+  private readonly uiPrefs = inject(UiPreferencesService);
   // Captured once: the error card's retry re-invokes `load()` from a
   // template event, where the bare `takeUntilDestroyed()` has no
   // injection context (NG0203 in the browser).
@@ -115,18 +163,73 @@ export class ReportsComponent {
   protected readonly reports = signal<AnnualReport[]>([]);
   protected readonly accounts = signal<OwnedAccount[]>([]);
   protected readonly currencies = signal<OwnedCurrency[]>([]);
+  protected readonly categories = signal<OwnedCategory[]>([]);
+  protected readonly payees = signal<OwnedPayee[]>([]);
   protected readonly activity = signal<ReportActivity | null>(null);
   protected readonly balances = signal<ReportBalances | null>(null);
   protected readonly loading = signal(true);
   protected readonly errorMessage = signal<string | null>(null);
 
-  // -- The report controls (issue #19) ----------------------------------------
-  // Ephemeral filters stay plain signals (a reload resets them — the
-  // #31 family); the base currency is shared by both reports.
+  // -- The selection & the favorites (issue #18) -------------------------------
 
+  /** The persisted last selection (the "return to the same selection"
+   * acceptance); a `?report=<id>` deep link wins at construction. */
+  protected readonly lastEntry = this.uiPrefs.persistedSignal<string>(
+    'reports.lastEntry',
+    DEFAULT_ENTRY_ID,
+    { validate: (value): value is string => typeof value === 'string' && value.length > 0 },
+  );
+
+  /** The named favorite snapshots (the ADR-017 port; the register-
+   * columns validate-on-load pattern keeps a stale shape harmless). */
+  protected readonly favorites = this.uiPrefs.persistedSignal<FavoriteReport[]>(
+    'reports.favorites',
+    [],
+    { validate: isFavoriteList },
+  );
+
+  protected readonly saveOpen = signal(false);
+  protected readonly saveName = signal('');
+  protected readonly saveError = signal<string | null>(null);
+
+  /** The catalog entry the current selection resolves to (a favorite
+   * maps through its `entryId`; a stale id falls back to the default). */
+  protected readonly activeEntry = computed(() =>
+    entryOf(this.lastEntry(), this.favorites()),
+  );
+  protected readonly activeView = computed(() => this.activeEntry().view);
+
+  protected readonly activeTitle = computed(() => {
+    const favorite = this.favorites().find((candidate) => candidate.id === this.lastEntry());
+    if (favorite) return favorite.name;
+    return this.settings.t(this.activeEntry().titleKey);
+  });
+
+  protected readonly activeDescription = computed(() =>
+    this.settings.t(this.activeEntry().descriptionKey),
+  );
+
+  /** The rendered menu (empty groups dropped — the acceptance's
+   * "do not expose empty menu sections"). */
+  protected readonly catalogGroups = computed(() =>
+    buildCatalogGroups(
+      (key, params) => this.settings.t(key, params),
+      this.favorites(),
+      this.lastEntry(),
+    ),
+  );
+
+  // -- The view controls -------------------------------------------------------
+  // Ephemeral filters stay plain signals (a reload resets them — the
+  // #31 family); the selection itself persists through `lastEntry`.
+
+  protected readonly preset = signal<PeriodPreset>('custom');
   protected readonly activityFrom = signal('');
   protected readonly activityTo = signal('');
   protected readonly groupBy = signal<ReportGroupBy>('month');
+  protected readonly accountFilter = signal<number | null>(null);
+  protected readonly categoryFilter = signal<number | null>(null);
+  protected readonly payeeFilter = signal<number | null>(null);
   protected readonly baseCurrency = signal<number | null>(null);
   protected readonly asOf = signal(todayIso());
 
@@ -146,6 +249,99 @@ export class ReportsComponent {
 
   /** Exposed for the template's `@for` (typed labels, no concatenation). */
   protected readonly groupByOptions = GROUP_BY_OPTIONS;
+  protected readonly presetOptions = PRESET_OPTIONS;
+
+  /**
+   * The month-axis chart series (issue #18's chart/table switching:
+   * the `xm-line-chart` component owns the toggle and the keyboard
+   * crosshair). A category/payee axis would be a bar chart in
+   * disguise, so the chart stays month-only. Money's sign convention
+   * holds: expenses stay negative.
+   */
+  protected readonly chartSeries = computed<ChartSeries[]>(() => {
+    const report = this.activity();
+    if (!report || report.group_by !== 'month' || report.rows.length === 0) return [];
+    return [
+      {
+        label: this.settings.t('reports.income'),
+        color: 'chart-1',
+        points: monthChartPoints(report.rows, (row) => row.income),
+      },
+      {
+        label: this.settings.t('reports.expenses'),
+        color: 'chart-2',
+        points: monthChartPoints(report.rows, (row) => row.expenses),
+      },
+    ];
+  });
+
+  /** The active-filter chips (period, the three entity filters, the
+   * base currency) — the acceptance's "show reporting currency and
+   * active filters". */
+  protected readonly filterChips = computed<FilterChip[]>(() => {
+    const chips: FilterChip[] = [];
+    const preset = this.preset();
+    if (preset === 'custom') {
+      const from = this.activityFrom().trim();
+      const to = this.activityTo().trim();
+      if (from || to) {
+        chips.push({ key: 'period', label: `${from || '…'} → ${to || '…'}`, missing: false, clearable: false });
+      }
+    } else {
+      const option = PRESET_OPTIONS.find((candidate) => candidate.key === preset);
+      chips.push({
+        key: 'period',
+        label: option ? this.settings.t(option.label) : preset,
+        missing: false,
+        clearable: false,
+      });
+    }
+    const account = this.accountFilter();
+    if (account !== null) {
+      const found = this.accounts().find((candidate) => candidate.id === account);
+      chips.push({
+        key: 'account',
+        label: found?.name ?? `#${account}`,
+        missing: !found,
+        clearable: true,
+      });
+    }
+    const category = this.categoryFilter();
+    if (category !== null) {
+      const found = this.categories().find((candidate) => candidate.id === category);
+      chips.push({
+        key: 'category',
+        label: found?.name ?? `#${category}`,
+        missing: !found,
+        clearable: true,
+      });
+    }
+    const payee = this.payeeFilter();
+    if (payee !== null) {
+      const found = this.payees().find((candidate) => candidate.id === payee);
+      chips.push({
+        key: 'payee',
+        label: found?.name ?? `#${payee}`,
+        missing: !found,
+        clearable: true,
+      });
+    }
+    const base = this.baseCurrency();
+    if (base !== null) {
+      chips.push({
+        key: 'baseCurrency',
+        label: this.baseIso() ?? `#${base}`,
+        missing: false,
+        clearable: true,
+      });
+    }
+    return chips;
+  });
+
+  /** `true` when a filter's row vanished (the ledger-switch clause). */
+  protected readonly missingFilter = computed(() =>
+    this.filterChips().some((chip) => chip.missing),
+  );
 
   /** Typed-i18n kind label (template concatenation is a compile error). */
   protected kindLabel(kind: AccountKind): string {
@@ -185,10 +381,27 @@ export class ReportsComponent {
   }
 
   constructor() {
+    // The deep link wins at construction (the schedule-page pattern):
+    // a known `?report=<id>` becomes the selection; an unknown id
+    // keeps the persisted/default one (resolveViewState falls back).
+    const deepLink = this.route.snapshot.queryParamMap.get('report');
+    if (deepLink !== null && isKnownId(deepLink, this.favorites())) {
+      this.lastEntry.set(deepLink);
+    }
+    const today = todayIso();
+    this.applyViewState(
+      resolveViewState(this.lastEntry(), this.favorites(), today, {
+        asOf: today,
+        baseCurrency: null,
+      }),
+    );
     this.load();
   }
 
-  /** The page load: the three legacy datasets plus both reports. */
+  /** The page load: the five base datasets (the catalog menu, the
+   * filter lists, the portfolio and the annual report all read from
+   * them), then the active view's report — whose params can only be
+   * validated against the lists once they exist. */
   load(): void {
     this.loading.set(true);
     this.errorMessage.set(null);
@@ -196,18 +409,19 @@ export class ReportsComponent {
       reports: this.api.ownedAnnualReports(),
       accounts: this.api.ownedAccounts(),
       currencies: this.api.ownedCurrencies(),
-      activity: this.api.ownedReportActivity(),
-      balances: this.api.ownedReportBalances({ asOf: this.asOf() }),
+      categories: this.api.ownedCategories(),
+      payees: this.api.ownedPayees(),
     })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: ({ reports, accounts, currencies, activity, balances }) => {
+        next: ({ reports, accounts, currencies, categories, payees }) => {
           this.reports.set(reports);
           this.accounts.set(accounts);
           this.currencies.set(currencies);
-          this.activity.set(activity);
-          this.balances.set(balances);
+          this.categories.set(categories);
+          this.payees.set(payees);
           this.loading.set(false);
+          this.refreshActive();
         },
         error: (err: unknown) => {
           this.errorMessage.set(err instanceof Error ? err.message : String(err));
@@ -216,16 +430,152 @@ export class ReportsComponent {
       });
   }
 
-  /** Re-runs the flow report with the current controls. */
-  protected applyActivity(): void {
+  /** Re-runs the report the active view owns (the controls only
+   * dispatch to their own view's report — the base-currency bar is
+   * the one page-level control that feeds both). */
+  private refreshActive(): void {
+    const view = this.activeView();
+    if (view === 'activity') this.applyActivity();
+    else if (view === 'position') this.applyBalances();
+  }
+
+  /** Applies a resolved view state (a selection, a favorite reopen or
+   * the constructor's first resolution). The view itself is derived
+   * from `lastEntry` — never a signal of its own. */
+  private applyViewState(state: ViewState): void {
+    this.preset.set(state.preset);
+    this.activityFrom.set(state.from);
+    this.activityTo.set(state.to);
+    this.groupBy.set(state.groupBy);
+    this.accountFilter.set(state.account);
+    this.categoryFilter.set(state.category);
+    this.payeeFilter.set(state.payee);
+    this.asOf.set(state.asOf);
+    this.baseCurrency.set(state.baseCurrency);
+  }
+
+  /** The menu selection (or the favorite reopen): resolve, apply,
+   * persist the selection, re-run the view's report. */
+  protected select(id: string): void {
+    const today = todayIso();
+    const state = resolveViewState(id, this.favorites(), today, {
+      asOf: this.asOf(),
+      baseCurrency: this.baseCurrency(),
+    });
+    this.lastEntry.set(id);
+    this.applyViewState(state);
+    this.saveOpen.set(false);
+    this.refreshActive();
+  }
+
+  // -- The flow report's controls ----------------------------------------------
+
+  protected setPreset(key: PeriodPreset): void {
+    this.preset.set(key);
+    if (key !== 'custom') {
+      const window = resolvePresetWindow(key, todayIso());
+      this.activityFrom.set(window.from);
+      this.activityTo.set(window.to);
+    }
+    this.applyActivity();
+  }
+
+  /** A manual date edit flips the preset to `custom` (the window is
+   * now the user's own — a favorite saves absolute dates). */
+  protected setCustomFrom(value: string): void {
+    this.activityFrom.set(value);
+    this.preset.set('custom');
+    this.applyActivity();
+  }
+
+  protected setCustomTo(value: string): void {
+    this.activityTo.set(value);
+    this.preset.set('custom');
+    this.applyActivity();
+  }
+
+  protected setGroupBy(axis: ReportGroupBy): void {
+    this.groupBy.set(axis);
+    this.applyActivity();
+  }
+
+  protected setAccountFilter(id: number | null): void {
+    this.accountFilter.set(id);
+    this.applyActivity();
+  }
+
+  protected setCategoryFilter(id: number | null): void {
+    this.categoryFilter.set(id);
+    this.applyActivity();
+  }
+
+  protected setPayeeFilter(id: number | null): void {
+    this.payeeFilter.set(id);
+    this.applyActivity();
+  }
+
+  protected clearFilters(): void {
+    this.accountFilter.set(null);
+    this.categoryFilter.set(null);
+    this.payeeFilter.set(null);
+    this.applyActivity();
+  }
+
+  protected clearChip(key: FilterChip['key']): void {
+    switch (key) {
+      case 'account':
+        this.accountFilter.set(null);
+        this.applyActivity();
+        break;
+      case 'category':
+        this.categoryFilter.set(null);
+        this.applyActivity();
+        break;
+      case 'payee':
+        this.payeeFilter.set(null);
+        this.applyActivity();
+        break;
+      case 'baseCurrency':
+        this.setBaseCurrency(null);
+        break;
+      case 'period':
+        // The period chip is informational (the date inputs own it).
+        break;
+    }
+  }
+
+  /** The flow report's params: the current controls, minus any filter
+   * whose row vanished from the loaded lists (the ledger-switch
+   * clause — the backend would fold an empty scope otherwise). */
+  private buildActivityParams(): ReportActivityParams {
     const params: ReportActivityParams = { groupBy: this.groupBy() };
     const from = this.activityFrom().trim();
     const to = this.activityTo().trim();
     if (from) params.from = from;
     if (to) params.to = to;
+    const account = this.accountFilter();
+    if (account !== null && this.accounts().some((candidate) => candidate.id === account)) {
+      params.account = account;
+    }
+    const category = this.categoryFilter();
+    if (
+      category !== null &&
+      this.categories().some((candidate) => candidate.id === category)
+    ) {
+      params.category = category;
+    }
+    const payee = this.payeeFilter();
+    if (payee !== null && this.payees().some((candidate) => candidate.id === payee)) {
+      params.payee = payee;
+    }
     const base = this.baseCurrency();
     if (base !== null) params.baseCurrency = base;
-    this.runActivity(params);
+    return params;
+  }
+
+  /** Re-runs the flow report with the current controls. */
+  protected applyActivity(): void {
+    this.runActivity(this.buildActivityParams());
   }
 
   private runActivity(params: ReportActivityParams): void {
@@ -246,6 +596,13 @@ export class ReportsComponent {
           this.activityLoading.set(false);
         },
       });
+  }
+
+  // -- The position report's controls -------------------------------------------
+
+  protected setAsOf(value: string): void {
+    this.asOf.set(value);
+    this.applyBalances();
   }
 
   /** Re-runs the position report with the current controls. */
@@ -285,10 +642,93 @@ export class ReportsComponent {
       });
   }
 
-  /** The shared base-currency selector feeds BOTH reports. */
+  /** The shared base-currency selector feeds the ACTIVE view's report
+   * (the annual view converts nothing; switching views re-runs with
+   * the current selection). */
   protected setBaseCurrency(id: number | null): void {
     this.baseCurrency.set(id);
-    this.applyActivity();
-    this.applyBalances();
+    this.refreshActive();
+  }
+
+  // -- The favorites (issue #18) ------------------------------------------------
+
+  protected openSave(): void {
+    this.saveName.set('');
+    this.saveError.set(null);
+    this.saveOpen.set(true);
+  }
+
+  protected closeSave(): void {
+    this.saveOpen.set(false);
+    this.saveError.set(null);
+  }
+
+  /** Saves the current view's controls under a name (case-insensitive
+   * duplicate guard, the #37 currency pattern). The snapshot keeps
+   * the **preset** so relative windows roll forward on reopen. */
+  protected saveFavorite(): void {
+    const name = this.saveName().trim();
+    if (!name) {
+      this.saveError.set(this.settings.t('reports.favorites.emptyName'));
+      return;
+    }
+    const lower = name.toLowerCase();
+    const duplicate = this.favorites().some(
+      (candidate) => candidate.name.trim().toLowerCase() === lower,
+    );
+    if (duplicate) {
+      this.saveError.set(this.settings.t('reports.favorites.duplicate'));
+      return;
+    }
+    const account = this.accountFilter();
+    const category = this.categoryFilter();
+    const payee = this.payeeFilter();
+    const base = this.baseCurrency();
+    const from = this.activityFrom().trim();
+    const to = this.activityTo().trim();
+    const asOf = this.asOf().trim();
+    const favorite: FavoriteReport = {
+      id: newFavoriteId(),
+      name,
+      entryId: this.activeEntry().id,
+      preset: this.preset(),
+      groupBy: this.groupBy(),
+      ...(from ? { from } : {}),
+      ...(to ? { to } : {}),
+      ...(account !== null ? { account } : {}),
+      ...(category !== null ? { category } : {}),
+      ...(payee !== null ? { payee } : {}),
+      ...(asOf ? { asOf } : {}),
+      ...(base !== null ? { baseCurrency: base } : {}),
+    };
+    this.favorites.update((list) => [...list, favorite]);
+    this.saveOpen.set(false);
+    this.notify(this.settings.t('reports.favorites.saved'));
+  }
+
+  /** Removes a favorite through D11 (the direct row-level action);
+   * removing the active one falls back to the default entry. */
+  protected removeFavorite(favorite: FavoriteReport): void {
+    this.confirm
+      .confirm({
+        title: this.settings.t('reports.favorites.removeTitle'),
+        message: this.settings.t('reports.favorites.removeMessage', { name: favorite.name }),
+        icon: 'delete',
+        confirmLabel: this.settings.t('reports.favorites.removeLabel'),
+      })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((confirmed) => {
+        if (!confirmed) return;
+        this.favorites.update((list) => list.filter((candidate) => candidate.id !== favorite.id));
+        this.notify(this.settings.t('reports.favorites.removed'));
+        if (this.lastEntry() === favorite.id) this.select(DEFAULT_ENTRY_ID);
+      });
+  }
+
+  private notify(message: string): void {
+    this.snackbar.open(message, this.settings.t('common.ok'), {
+      duration: 4000,
+      panelClass: 'xm-snackbar',
+    });
   }
 }

@@ -1282,6 +1282,44 @@ machine/session specifics learned while building Tasks 001–003.
   `tabindex="0"`; the register's memo sub-line carries the handler
   without the tabindex (same `@for` view).
 
+## Frontend pitfalls (issue #18 — report catalog)
+
+- **`expectOne('/url')` does not match a request with query params**
+  (the T05 trap, new instance): the flow report ALWAYS carries
+  `group_by` — every reports-spec grab of the activity URL must be a
+  predicate `(r) => r.url === '…'`, the string form reads "found
+  none" and the throwing `afterEach(http.verify())` cascades the
+  "already been instantiated" error into every later test.
+- **A computed's `points` must be a MUTABLE array**:
+  `ChartSeries.points` is `readonly points: ChartPoint[]` (the
+  property readonly, the array not) — `monthChartPoints` returning
+  `ReadonlyArray<…>` is a TS2345; return `Array<{date, value}>`.
+- **Two snackbars in flight in one test** (save then remove): the
+  «Preferito salvato.» container is still exiting when «Preferito
+  rimosso.» opens — assert on ANY
+  `mat-snack-bar-container` (`Array.from(...).some(...)`), never the
+  first (the #14 family; in e2e the `.filter({hasText})` idiom).
+- **Simulating a restart inside one spec**: a module-level
+  `routeParams` stub read by the ActivatedRoute provider + a second
+  `TestBed.createComponent` after `TestBed.flushEffects()` (the
+  persistedSignal write-back) — the fresh component reads the stored
+  favorites/selection; `localStorage.clear()` in `beforeEach`.
+- **The favorites e2e name is stamped `Date.now()`**: the e2e volume
+  keeps every run's favorites (the usual accumulate family), and the
+  duplicate-guard probe re-submits `name.toUpperCase()` (the
+  case-insensitive #37 pattern) through the inline `fav-error`.
+- **`buildCatalogGroups` drops empty groups** — the favorites group
+  only exists while a favorite does; the e2e removal step asserts
+  `toHaveCount(0)` on it, and removing the ACTIVE favorite falls
+  back to the default `annual` entry (pinned in vitest).
+- Baselines after #18: vitest **418** (32 files — report-catalog
+  spec 31, reports spec 11 → 22), e2e **67**, smoke **117**, cargo
+  workspace **269** / desktop **6** unchanged (frontend-only),
+  schema **14**, commands **101**; initial bundle **731.72 kB**
+  (warn-only vs 600 kB — the ~36×2 new i18n keys; 1 MB error budget
+  holds) and `reports.component.scss` **6.38 kB** (warn-only vs 4 kB
+  — the gallery/portfolio precedent accepts).
+
 ## Git
 
 - Branch `master`; remote `origin` = `git@github.com:xcesco/xmoney.git`

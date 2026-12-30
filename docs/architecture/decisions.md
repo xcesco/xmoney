@@ -1971,3 +1971,90 @@ in MiB and %) is measured in issue #12.
   decisions (transfer disjunction, undated counting, per-flow FX)
   are the reason the report is not a SQL view: a future SQL rewrite
   must reproduce all three.
+
+## ADR-038 — Report catalog: one grouped menu, one active view, named favorites that roll their presets forward (issue #18)
+
+- **Status**: accepted (2026-12-30, issue #18, wave 3 — the EPIC
+  Reports #27 presentation keystone)
+- **Context**: #19 shipped the two report contracts behind a single
+  `/reports` page that rendered **every** section at once (annual +
+  flow + position + balances). The acceptance requires a catalog:
+  the views grouped under «Spese personali / Disponibilità /
+  Rendiconti mensili / Preferiti» with concise descriptions and
+  **direct links** (Home #13/#16 open a specific report), per-report
+  controls (as-of or inclusive range, last 12 months, custom dates,
+  accounts, categories/payees), the reporting currency and the
+  active filters shown, **named favorite reports** saved/reopened/
+  removed across restarts with relative dates rolling forward,
+  missing accounts handled on a ledger switch, chart/table switching
+  and keyboard navigation where applicable, return to the same
+  selection, and **no empty menu sections**. Frontend-only: no new
+  endpoints, no migration, no desktop commands.
+- **Decision**:
+  - **A pure registry module + one active view**: `core/
+    report-catalog.ts` holds the `CATALOG` (five entries mapped onto
+    the **three existing views** — annual / activity / position —
+    each with its group, preset and grouping axis), the
+    `GROUP_HEADINGS`, the favorite snapshot type and every pure
+    resolver (`entryOf`, `resolveViewState`, `resolvePresetWindow`,
+    `favoriteViewState`, `monthChartPoints`, `buildCatalogGroups`,
+    the validators). `ReportsComponent` renders the menu and a
+    `@switch (activeView())` pane — **one view at a time**; empty
+    groups are dropped by `buildCatalogGroups` (the acceptance's
+    «do not expose empty menu sections»). The module is pure and
+    unit-tested directly (31 tests) — the page only wires it.
+  - **Deep links win at construction**: `?report=<id>` (the schedule
+    page's `route.snapshot.queryParamMap` pattern) becomes the
+    selection when `isKnownId`; the selection itself persists
+    through `persistedSignal('reports.lastEntry')` — «return to the
+    same selection» across restarts; an unknown id falls back to the
+    default `annual` entry (never a blank page). Home #13/#16 link
+    `?report=spending-category` & co. and land on the right view.
+  - **Favorites are control snapshots, and the preset is saved —
+    never the resolved dates**: `FavoriteReport {id, name, entryId,
+    preset?, from?, to?, groupBy?, account?, category?, payee?,
+    asOf?, baseCurrency?}` persisted through the ADR-017 port with
+    `validate: isFavoriteList` (a stale shape is harmless). On
+    reopen a **relative** preset re-resolves over today via
+    `resolvePresetWindow` → `periodRange('1y' | 'ytd')` (the
+    roll-forward acceptance; period.ts's tested day-clamping
+    included), while `custom` keeps the saved absolute dates. A
+    manual date edit flips the preset to `custom` (the window is
+    now the user's own). Duplicate names are rejected
+    case-insensitively (the #37 currency pattern — the error names
+    the existing one), removal goes through D11, and removing the
+    **active** favorite falls back to the default entry.
+  - **Missing filters on a ledger switch**: entity filters reach the
+    request only when their row exists in the loaded lists
+    (`buildActivityParams`), the chip renders `#id` with the dashed
+    `chip--missing` style, and one banner explains the ignored
+    filter («un filtro non esiste più nel database»). Per-chip
+    clear + «Azzera filtri». The base-currency bar is the one
+    page-level control: it re-runs the **active** view's report.
+  - **Chart/table switching comes from `xm-line-chart`** (the
+    component owns the toggle and the keyboard crosshair — the
+    acceptance's keyboard clause needs no new machinery), and the
+    chart is **month-axis only**: a category/payee axis would be a
+    bar chart in disguise. Money's sign convention holds inside the
+    chart (expenses stay negative, plotted as returned).
+  - **i18n**: ~36 new keys × 2 dictionaries (group headings, entry
+    titles/descriptions, presets, filters, favorites); the six
+    per-section heading keys (`reports.annual.title` & co.) are
+    **deleted** — the typed union proves no template still
+    references them. The `{name}` interpolation convention
+    (`reports.favorites.removeMessage`/`entryHint`) applies.
+- **Consequences**: vitest 376 → **418** (32 files: +31 catalog
+  module tests, the reports spec 11 → 22 — every previous view test
+  re-homed onto its deep-linked entry plus the new menu/favorites/
+  chips/chart tests), e2e 65 → **67** (+2: the favorites
+  save/reopen/remove-across-restart flow and the deep link; the two
+  existing reports tests re-pointed at the catalog entries), smoke
+  **117** and cargo workspace **269** unchanged (frontend-only),
+  desktop commands **101**, schema version **14** (no migration).
+  Initial bundle 729.33 → **731.72 kB** (warn-only against the 600 kB
+  line — the ~36×2 new i18n keys; the 1 MB error budget holds, the
+  reports chunk stays lazy); `reports.component.scss` 6.38 kB
+  against the 4 kB warn / 8 kB error budget (warning-only, accepted
+  — the gallery/portfolio precedent). #20–#26 add catalog entries
+  (registry rows + view mapping), never page structure; #13/#16
+  consume the deep links.

@@ -192,3 +192,210 @@
     color: var(--xmoney-text-muted);
   }
 }
+
+// --- Catalog menu & view pane (issue #18) ----------------------------------------
+
+.reports-body {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--xmoney-space-4);
+  margin-top: var(--xmoney-space-4);
+
+  @media (min-width: 900px) {
+    grid-template-columns: 18rem minmax(0, 1fr);
+    align-items: start;
+  }
+}
+
+.view-pane {
+  min-width: 0;
+}
+
+.catalog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--xmoney-space-3);
+
+  &__group h3 {
+    margin: 0 0 var(--xmoney-space-1);
+    font-size: var(--xmoney-text-xs-size);
+    font-weight: var(--xmoney-weight-medium);
+    color: var(--xmoney-text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  &__list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: var(--xmoney-space-1);
+  }
+
+  &__row {
+    display: flex;
+    align-items: stretch;
+    gap: var(--xmoney-space-1);
+  }
+
+  &__item {
+    flex: 1;
+    display: flex;
+    align-items: flex-start;
+    gap: var(--xmoney-space-2);
+    padding: var(--xmoney-space-2);
+    border: 1px solid var(--xmoney-border);
+    border-radius: var(--xmoney-radius-md);
+    background: var(--xmoney-surface);
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+
+    &:hover {
+      border-color: var(--xmoney-border-strong);
+    }
+
+    &:focus-visible {
+      outline: var(--xmoney-focus-ring);
+      outline-offset: 1px;
+    }
+
+    &--active {
+      border-color: var(--xmoney-primary);
+      background: var(--xmoney-surface-2);
+    }
+  }
+
+  &__icon {
+    color: var(--xmoney-primary);
+  }
+
+  &__text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  &__title {
+    font-size: var(--xmoney-text-sm-size);
+    font-weight: var(--xmoney-weight-medium);
+  }
+
+  &__desc {
+    font-size: var(--xmoney-text-xs-size);
+    color: var(--xmoney-text-muted);
+  }
+
+  &__remove {
+    flex: 0 0 auto;
+    align-self: center;
+  }
+}
+
+// --- View head & the favorite save form -------------------------------------------
+
+.view-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--xmoney-space-3);
+
+  &__text {
+    flex: 1 1 16rem;
+  }
+
+  h2 {
+    margin: 0;
+    font-size: var(--xmoney-text-lg-size);
+    line-height: var(--xmoney-text-lg-line);
+    font-weight: var(--xmoney-weight-semibold);
+  }
+
+  &__desc {
+    margin: var(--xmoney-space-1) 0 0;
+    font-size: var(--xmoney-text-xs-size);
+    color: var(--xmoney-text-muted);
+  }
+}
+
+.save-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--xmoney-space-2);
+
+  mat-form-field {
+    flex: 1 1 12rem;
+    max-width: 18rem;
+  }
+
+  &__error {
+    margin: 0;
+    font-size: var(--xmoney-text-xs-size);
+    color: var(--xmoney-negative);
+  }
+}
+
+// --- Active filter chips ------------------------------------------------------------
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--xmoney-space-2);
+  margin-top: var(--xmoney-space-3);
+
+  &__label {
+    font-size: var(--xmoney-text-xs-size);
+    color: var(--xmoney-text-muted);
+  }
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--xmoney-space-1);
+  padding: 2px var(--xmoney-space-2);
+  border: 1px solid var(--xmoney-border);
+  border-radius: var(--xmoney-radius-full);
+  background: var(--xmoney-surface-2);
+  font-size: var(--xmoney-text-xs-size);
+
+  &--missing {
+    border-style: dashed;
+    color: var(--xmoney-text-muted);
+  }
+
+  &__clear {
+    display: inline-flex;
+    border: none;
+    background: none;
+    padding: 0;
+    cursor: pointer;
+    color: inherit;
+
+    .material-symbols-outlined {
+      font-size: 14px;
+    }
+  }
+}
+
+.filters-gone {
+  margin: var(--xmoney-space-2) 0 0;
+  font-size: var(--xmoney-text-xs-size);
+  color: var(--xmoney-warning);
+}
+
+// --- The balances heading inside the position view ----------------------------------
+
+.section__header h3 {
+  margin: 0 0 var(--xmoney-space-2);
+  font-size: var(--xmoney-text-xs-size);
+  font-weight: var(--xmoney-weight-medium);
+  color: var(--xmoney-text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}

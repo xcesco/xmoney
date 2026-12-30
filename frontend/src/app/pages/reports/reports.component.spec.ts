@@ -1,17 +1,22 @@
 import { HttpClientTestingModule, HttpTestingController } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { provideZonelessChangeDetection, WritableSignal } from '@angular/core';
+import { ActivatedRoute } from '@angular/router';
 
 import {
   AccountKind,
   AnnualReport,
   OwnedAccount,
+  OwnedCategory,
   OwnedCurrency,
+  OwnedPayee,
   ReportActivity,
   ReportActivityRow,
   ReportBalances,
   ReportGroupBy,
 } from '../../core/models';
+import { entryOf, type FavoriteReport, type PeriodPreset } from '../../core/report-catalog';
+import { shiftMonths } from '../../core/period';
 import { latestReport, portfolioValue, ReportsComponent } from './reports.component';
 
 // --- Fixtures ---------------------------------------------------------------
@@ -47,6 +52,37 @@ const ACCOUNTS: OwnedAccount[] = [
 const CURRENCIES: OwnedCurrency[] = [
   { id: 43, source_id: 43, name: 'Euro', iso_code: 'EUR', symbol: '€', account_count: 2 },
   { id: 51, source_id: 51, name: 'Dollari', iso_code: 'USD', symbol: '$', account_count: 0 },
+];
+
+function category(overrides: Partial<OwnedCategory> & Pick<OwnedCategory, 'id' | 'name'>): OwnedCategory {
+  return {
+    source_id: overrides.id,
+    parent_id: null,
+    level: 0,
+    tax: false,
+    group_id: null,
+    transaction_count: 0,
+    ...overrides,
+  };
+}
+
+const CATEGORIES: OwnedCategory[] = [
+  category({ id: 7, name: 'Stipendio' }),
+  category({ id: 12, name: 'Alimentari' }),
+];
+
+function payee(overrides: Partial<OwnedPayee> & Pick<OwnedPayee, 'id' | 'name'>): OwnedPayee {
+  return {
+    source_id: overrides.id,
+    hidden: false,
+    transaction_count: 0,
+    ...overrides,
+  };
+}
+
+const PAYEES: OwnedPayee[] = [
+  payee({ id: 21, name: 'Supermercato' }),
+  payee({ id: 22, name: 'Datore di lavoro' }),
 ];
 
 function activityRow(overrides: Partial<ReportActivityRow>): ReportActivityRow {
@@ -239,6 +275,12 @@ const BALANCES_EMPTY: ReportBalances = {
 const ACTIVITY_URL = '/api/v1/owned/reports/activity';
 const BALANCES_URL = '/api/v1/owned/reports/balances';
 
+// --- The route stub (the schedule-spec pattern) -------------------------------
+
+/** Module-level so the provider's `get` closure reads the current
+ * value at injection time (the constructor reads the deep link). */
+let routeParams: Record<string, string | null> = {};
+
 // --- Pure helpers -------------------------------------------------------------
 
 describe('portfolioValue / latestReport', () => {
@@ -268,50 +310,104 @@ describe('portfolioValue / latestReport', () => {
  * driven through the component instance).
  */
 type ReportsInternal = ReportsComponent & {
+  preset: WritableSignal<PeriodPreset>;
   activityFrom: WritableSignal<string>;
   activityTo: WritableSignal<string>;
   groupBy: WritableSignal<ReportGroupBy>;
+  accountFilter: WritableSignal<number | null>;
+  categoryFilter: WritableSignal<number | null>;
+  payeeFilter: WritableSignal<number | null>;
   baseCurrency: WritableSignal<number | null>;
   asOf: WritableSignal<string>;
+  favorites: WritableSignal<FavoriteReport[]>;
+  lastEntry: WritableSignal<string>;
+  saveName: WritableSignal<string>;
+  select(id: string): void;
   applyActivity(): void;
   applyBalances(): void;
   setBaseCurrency(id: number | null): void;
+  setAsOf(value: string): void;
+  setGroupBy(axis: ReportGroupBy): void;
+  setAccountFilter(id: number | null): void;
+  setCategoryFilter(id: number | null): void;
+  setPayeeFilter(id: number | null): void;
+  clearFilters(): void;
+  openSave(): void;
+  closeSave(): void;
+  saveFavorite(): void;
+  removeFavorite(favorite: FavoriteReport): void;
 };
+
+interface BaseOverrides {
+  annual?: AnnualReport[];
+  accounts?: OwnedAccount[];
+  currencies?: OwnedCurrency[];
+  categories?: OwnedCategory[];
+  payees?: OwnedPayee[];
+}
+
+interface RenderOptions extends BaseOverrides {
+  activity?: ReportActivity;
+  balances?: ReportBalances;
+}
 
 describe('ReportsComponent', () => {
   let http: HttpTestingController;
 
   beforeEach(() => {
     localStorage.clear();
+    routeParams = {};
     TestBed.configureTestingModule({
       imports: [ReportsComponent, HttpClientTestingModule],
-      providers: [provideZonelessChangeDetection()],
+      providers: [
+        provideZonelessChangeDetection(),
+        {
+          provide: ActivatedRoute,
+          useValue: {
+            snapshot: {
+              queryParamMap: { get: (key: string) => routeParams[key] ?? null },
+            },
+          },
+        },
+      ],
     });
     http = TestBed.inject(HttpTestingController);
   });
 
   afterEach(() => http.verify());
 
-  function flushAll(): void {
-    // Grab every handle before flushing: forkJoin cancels the pending
-    // siblings once one errors, and a cancelled request can no longer
-    // be flushed. The balances request carries the dynamic as-of param,
-    // so it matches through a predicate (TestRequest.url excludes it).
+  /** Flushes the five base datasets (grabbing every handle before any
+   * flush: the cancelled-sibling family). */
+  function flushBase(overrides: BaseOverrides = {}): void {
     const annualReq = http.expectOne('/api/v1/owned/reports/annual');
     const accountsReq = http.expectOne('/api/v1/owned/accounts');
     const currenciesReq = http.expectOne('/api/v1/owned/currencies');
-    const activityReq = http.expectOne(ACTIVITY_URL);
-    const balancesReq = http.expectOne((r) => r.url === BALANCES_URL);
-    annualReq.flush(ANNUAL);
-    accountsReq.flush(ACCOUNTS);
-    currenciesReq.flush(CURRENCIES);
-    activityReq.flush(ACTIVITY);
-    balancesReq.flush(BALANCES);
+    const categoriesReq = http.expectOne('/api/v1/owned/categories');
+    const payeesReq = http.expectOne('/api/v1/owned/payees');
+    annualReq.flush(overrides.annual ?? ANNUAL);
+    accountsReq.flush(overrides.accounts ?? ACCOUNTS);
+    currenciesReq.flush(overrides.currencies ?? CURRENCIES);
+    categoriesReq.flush(overrides.categories ?? CATEGORIES);
+    payeesReq.flush(overrides.payees ?? PAYEES);
   }
 
-  function render() {
+  /**
+   * Renders the page for a catalog entry (the deep link is the cheapest
+   * way to drive the selection — clicking the menu item needs the same
+   * flushes plus an extra round). The active view's report request
+   * fires synchronously inside the last base flush, so it is grabbed
+   * right after.
+   */
+  function render(view = 'annual', options: RenderOptions = {}) {
+    routeParams['report'] = view;
     const fixture = TestBed.createComponent(ReportsComponent);
-    flushAll();
+    flushBase(options);
+    const entry = entryOf(view, []);
+    if (entry.view === 'activity') {
+      http.expectOne((r) => r.url === ACTIVITY_URL).flush(options.activity ?? ACTIVITY);
+    } else if (entry.view === 'position') {
+      http.expectOne((r) => r.url === BALANCES_URL).flush(options.balances ?? BALANCES);
+    }
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
     const internal = fixture.componentInstance as unknown as ReportsInternal;
@@ -334,7 +430,7 @@ describe('ReportsComponent', () => {
   });
 
   it('shows the best-effort portfolio total and the account balances', () => {
-    const { root } = render();
+    const { root } = render('balances');
     const portfolio = root.querySelector('[data-testid="portfolio-value"]');
     expect(portfolio?.textContent).toContain("5'000,00");
     const rows = root.querySelectorAll('[data-testid="balance-row"]');
@@ -345,7 +441,7 @@ describe('ReportsComponent', () => {
   });
 
   it('renders the flow report with totals, exclusion counters and subtotals', () => {
-    const { root } = render();
+    const { root } = render('monthly');
     const rows = root.querySelectorAll('[data-testid="activity-row"]');
     expect(rows.length).toBe(1);
     expect(rows[0].textContent).toContain('2026-01');
@@ -367,7 +463,7 @@ describe('ReportsComponent', () => {
   });
 
   it('regroups the flow report and reloads with the current filters', () => {
-    const { fixture, root, internal } = render();
+    const { fixture, root, internal } = render('monthly');
     internal.groupBy.set('category');
     internal.activityFrom.set('2026-01-01');
     internal.activityTo.set('2026-01-31');
@@ -395,29 +491,33 @@ describe('ReportsComponent', () => {
     );
   });
 
-  it('converts both reports to the base currency and flags incomplete totals', () => {
-    const { fixture, root, internal } = render();
+  it('converts the flow report to the base currency and flags incomplete totals', () => {
+    const { fixture, root, internal } = render('monthly');
     internal.setBaseCurrency(51);
     fixture.detectChanges();
 
-    // The shared selector reloads BOTH reports (the cancelled-sibling
-    // family: two independent subscribes, grab both handles).
-    const activityReq = http.expectOne(
+    const request = http.expectOne(
       (r) => r.url === ACTIVITY_URL && r.params.get('base_currency') === '51',
     );
-    const balancesReq = http.expectOne(
-      (r) => r.url === BALANCES_URL && r.params.get('base_currency') === '51',
-    );
-    activityReq.flush(ACTIVITY_USD);
-    balancesReq.flush(BALANCES_USD);
+    request.flush(ACTIVITY_USD);
     fixture.detectChanges();
 
-    // The activity's incomplete flag renders; its subtotals stay the
-    // unconverted EUR view.
     expect(root.querySelector('[data-testid="activity-incomplete"]')).toBeTruthy();
     expect(root.querySelector('[data-testid="activity-subtotals"]')?.textContent).toContain('EUR');
-    // The position report grows the converted column: the resolving
-    // rate renders, the unresolvable one an em dash.
+  });
+
+  it('converts the position report and grows the converted column', () => {
+    const { fixture, root, internal } = render('balances');
+    internal.setBaseCurrency(51);
+    fixture.detectChanges();
+
+    const request = http.expectOne(
+      (r) => r.url === BALANCES_URL && r.params.get('base_currency') === '51',
+    );
+    request.flush(BALANCES_USD);
+    fixture.detectChanges();
+
+    // The resolving rate renders, the unresolvable one an em dash.
     const bases = root.querySelectorAll('[data-testid="position-base"]');
     expect(bases.length).toBe(2);
     expect(bases[0].textContent).toContain('719,88');
@@ -426,7 +526,7 @@ describe('ReportsComponent', () => {
   });
 
   it('marks the closed accounts in the position report', () => {
-    const { root } = render();
+    const { root } = render('balances');
     const closed = root.querySelector('[data-testid="position-row"][data-id="3"]');
     expect(closed?.textContent).toContain('Titoli');
     expect(closed?.textContent).toContain('Chiuso');
@@ -435,9 +535,8 @@ describe('ReportsComponent', () => {
   });
 
   it('replays the position report at the as-of date', () => {
-    const { fixture, root, internal } = render();
-    internal.asOf.set('2026-01-31');
-    internal.applyBalances();
+    const { fixture, root, internal } = render('balances');
+    internal.setAsOf('2026-01-31');
     fixture.detectChanges();
 
     const request = http.expectOne(
@@ -453,19 +552,18 @@ describe('ReportsComponent', () => {
   });
 
   it('shows the empty states when the ledger has no data', () => {
-    const fixture = TestBed.createComponent(ReportsComponent);
-    http.expectOne('/api/v1/owned/reports/annual').flush([]);
-    http.expectOne('/api/v1/owned/accounts').flush([]);
-    http.expectOne('/api/v1/owned/currencies').flush([]);
-    http.expectOne(ACTIVITY_URL).flush(ACTIVITY_EMPTY);
-    http.expectOne((r) => r.url === BALANCES_URL).flush(BALANCES_EMPTY);
-    fixture.detectChanges();
-    const root = fixture.nativeElement as HTMLElement;
-    expect(root.querySelector('[data-testid="reports-annual-empty"]')).toBeTruthy();
-    expect(root.querySelector('[data-testid="reports-accounts-empty"]')).toBeTruthy();
-    expect(root.querySelector('[data-testid="activity-empty"]')).toBeTruthy();
-    expect(root.querySelector('[data-testid="position-empty"]')).toBeTruthy();
-    expect(root.querySelector('[data-testid="portfolio-value"]')?.textContent).toContain('0,00');
+    const annual = render('annual', { annual: [] });
+    expect(annual.root.querySelector('[data-testid="reports-annual-empty"]')).toBeTruthy();
+
+    const position = render('balances', { accounts: [], balances: BALANCES_EMPTY });
+    expect(position.root.querySelector('[data-testid="position-empty"]')).toBeTruthy();
+    expect(position.root.querySelector('[data-testid="reports-accounts-empty"]')).toBeTruthy();
+    expect(position.root.querySelector('[data-testid="portfolio-value"]')?.textContent).toContain(
+      '0,00',
+    );
+
+    const flow = render('monthly', { activity: ACTIVITY_EMPTY });
+    expect(flow.root.querySelector('[data-testid="activity-empty"]')).toBeTruthy();
   });
 
   it('shows an error card when the API fails', () => {
@@ -475,16 +573,296 @@ describe('ReportsComponent', () => {
     const reportsReq = http.expectOne('/api/v1/owned/reports/annual');
     const accountsReq = http.expectOne('/api/v1/owned/accounts');
     const currenciesReq = http.expectOne('/api/v1/owned/currencies');
-    const activityReq = http.expectOne(ACTIVITY_URL);
-    const balancesReq = http.expectOne((r) => r.url === BALANCES_URL);
+    const categoriesReq = http.expectOne('/api/v1/owned/categories');
+    const payeesReq = http.expectOne('/api/v1/owned/payees');
     accountsReq.flush(ACCOUNTS);
     currenciesReq.flush(CURRENCIES);
-    activityReq.flush(ACTIVITY);
-    balancesReq.flush(BALANCES);
+    categoriesReq.flush(CATEGORIES);
+    payeesReq.flush(PAYEES);
     reportsReq.flush('boom', { status: 500, statusText: 'Server Error' });
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
     expect(root.querySelector('[data-testid="reports-error"]')).toBeTruthy();
     expect(root.textContent).toContain('Errore');
+  });
+
+  // -- The catalog menu (issue #18) ---------------------------------------------
+
+  it('renders the acceptance groups and hides the empty favorites', () => {
+    const { root } = render();
+    const groups = root.querySelectorAll('[data-testid="report-catalog"] [data-group]');
+    expect(groups.length).toBe(3);
+    expect(root.querySelector('[data-group="spending"]')).toBeTruthy();
+    expect(root.querySelector('[data-group="availability"]')).toBeTruthy();
+    expect(root.querySelector('[data-group="monthly"]')).toBeTruthy();
+    expect(root.querySelector('[data-group="favorites"]')).toBeNull();
+    // Five registry entries, the default one active.
+    const entries = root.querySelectorAll('[data-entry]');
+    expect(entries.length).toBe(5);
+    const active = root.querySelector('[data-entry="annual"]');
+    expect(active?.classList.contains('catalog__item--active')).toBe(true);
+    // Every entry carries its concise description.
+    expect(root.querySelector('[data-entry="spending-category"]')?.textContent).toContain(
+      'ripiegati per categoria',
+    );
+  });
+
+  it('selects an entry through its deep link with the preset params', () => {
+    routeParams['report'] = 'spending-category';
+    const fixture = TestBed.createComponent(ReportsComponent);
+    flushBase();
+    const request = http.expectOne((r) => r.url === ACTIVITY_URL);
+    // The entry presets the category axis and the last-12-months
+    // window, resolved over today (the roll-forward maths).
+    expect(request.request.params.get('group_by')).toBe('category');
+    const today = new Date().toISOString().slice(0, 10);
+    expect(request.request.params.get('from')).toBe(shiftMonths(today, 12));
+    expect(request.request.params.get('to')).toBe(today);
+    request.flush(ACTIVITY_BY_CATEGORY);
+    fixture.detectChanges();
+
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('[data-testid="view-title"]')?.textContent).toContain(
+      'Spese per categoria',
+    );
+    expect(root.querySelector('[data-entry="spending-category"]')?.classList.contains('catalog__item--active')).toBe(true);
+  });
+
+  it('falls back to the default entry on an unknown deep link', () => {
+    routeParams['report'] = 'ghost';
+    const fixture = TestBed.createComponent(ReportsComponent);
+    flushBase();
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    const internal = fixture.componentInstance as unknown as ReportsInternal;
+    expect(root.querySelector('[data-testid="annual-table"]')).toBeTruthy();
+    expect(internal.lastEntry()).toBe('annual');
+  });
+
+  // -- The favorites (issue #18) -------------------------------------------------
+
+  it('saves a favorite, shows it under Preferiti and guards duplicates', () => {
+    const { fixture, root, internal } = render('monthly');
+    internal.openSave();
+    fixture.detectChanges();
+    expect(root.querySelector('[data-testid="fav-form"]')).toBeTruthy();
+
+    // An empty name is rejected inline.
+    internal.saveName.set('   ');
+    internal.saveFavorite();
+    fixture.detectChanges();
+    expect(root.querySelector('[data-testid="fav-error"]')?.textContent).toContain('nome');
+    expect(internal.favorites().length).toBe(0);
+
+    internal.saveName.set('Le mie spese');
+    internal.saveFavorite();
+    fixture.detectChanges();
+    expect(internal.favorites().length).toBe(1);
+    expect(document.querySelector('mat-snack-bar-container')?.textContent).toContain(
+      'Preferito salvato',
+    );
+    // The favorites group appears with the named item.
+    const favoriteGroup = root.querySelector('[data-group="favorites"]');
+    expect(favoriteGroup).toBeTruthy();
+    const item = favoriteGroup?.querySelector('[data-entry]');
+    expect(item?.textContent).toContain('Le mie spese');
+
+    // A case-insensitive duplicate is rejected (the #37 pattern).
+    internal.openSave();
+    internal.saveName.set('LE MIE SPESE');
+    internal.saveFavorite();
+    fixture.detectChanges();
+    expect(root.querySelector('[data-testid="fav-error"]')?.textContent).toContain('già');
+    expect(internal.favorites().length).toBe(1);
+  });
+
+  it('persists favorites across restarts and reopens one with its controls', () => {
+    const { internal } = render('monthly');
+    internal.openSave();
+    internal.saveName.set('Rotante');
+    internal.saveFavorite();
+    // The write-back effect needs a flush (the ADR-017 family).
+    TestBed.flushEffects();
+    const stored = JSON.parse(localStorage.getItem('reports.favorites') ?? '[]') as FavoriteReport[];
+    expect(stored.length).toBe(1);
+    expect(stored[0].name).toBe('Rotante');
+    expect(stored[0].entryId).toBe('monthly');
+
+    // A fresh component (the restart) reads the persisted favorite.
+    const fixture2 = TestBed.createComponent(ReportsComponent);
+    flushBase();
+    http.expectOne((r) => r.url === ACTIVITY_URL).flush(ACTIVITY);
+    fixture2.detectChanges();
+    const root2 = fixture2.nativeElement as HTMLElement;
+    const favoriteItem = root2.querySelector('[data-group="favorites"] [data-entry]') as HTMLElement;
+    expect(favoriteItem).toBeTruthy();
+    expect(favoriteItem.textContent).toContain('Rotante');
+
+    // Reopening applies the snapshot: the monthly entry's own controls
+    // (month axis, no preset window).
+    favoriteItem.click();
+    fixture2.detectChanges();
+    const reopened = http.expectOne((r) => r.url === ACTIVITY_URL);
+    expect(reopened.request.params.get('group_by')).toBe('month');
+    expect(reopened.request.params.has('from')).toBe(false);
+    reopened.flush(ACTIVITY);
+    fixture2.detectChanges();
+    const active = root2.querySelector('[data-group="favorites"] [data-entry]');
+    expect(active?.classList.contains('catalog__item--active')).toBe(true);
+  });
+
+  it('rolls a relative preset forward when a favorite reopens', () => {
+    const { fixture, internal } = render('monthly');
+    internal.favorites.update((list) => [
+      ...list,
+      {
+        id: 'fav-x',
+        name: 'Sempre recenti',
+        entryId: 'spending-category',
+        preset: 'last12m',
+        // Stale dates from a year ago: the preset must win.
+        from: '2024-01-01',
+        to: '2024-12-31',
+        groupBy: 'category',
+      },
+    ]);
+    internal.select('fav-x');
+    fixture.detectChanges();
+
+    const request = http.expectOne(
+      (r) => r.url === ACTIVITY_URL && r.params.get('group_by') === 'category',
+    );
+    const today = new Date().toISOString().slice(0, 10);
+    expect(request.request.params.get('from')).toBe(shiftMonths(today, 12));
+    expect(request.request.params.get('to')).toBe(today);
+    request.flush(ACTIVITY_BY_CATEGORY);
+    fixture.detectChanges();
+
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('[data-testid="view-title"]')?.textContent).toContain('Sempre recenti');
+    expect(root.querySelector('[data-group="favorites"] [data-entry]')?.classList.contains('catalog__item--active')).toBe(true);
+  });
+
+  it('removes a favorite through the confirm dialog', async () => {
+    const { fixture, root, internal } = render('monthly');
+    internal.openSave();
+    internal.saveName.set('Temporanea');
+    internal.saveFavorite();
+    internal.select(internal.favorites()[0].id);
+    fixture.detectChanges();
+    http.expectOne((r) => r.url === ACTIVITY_URL).flush(ACTIVITY);
+    fixture.detectChanges();
+
+    const removeButton = root.querySelector(
+      '[data-group="favorites"] [data-testid="fav-remove"]',
+    ) as HTMLElement;
+    expect(removeButton).toBeTruthy();
+    removeButton.click();
+    fixture.detectChanges();
+
+    // D11: the dialog renders into document.body and needs a CD tick;
+    // the closed dialog stays in the DOM in happy-dom.
+    await vi.waitFor(() => {
+      const dialog = document.querySelector('[data-testid="confirm-dialog"]');
+      expect(dialog).toBeTruthy();
+      expect(dialog?.textContent).toContain('Temporanea');
+    });
+    const accept = document.querySelector(
+      '[data-testid="confirm-dialog"] [data-testid="confirm-accept"]',
+    ) as HTMLElement;
+    accept.click();
+    await vi.waitFor(() => {
+      expect(internal.favorites().length).toBe(0);
+      expect(document.querySelector('[data-testid="confirm-dialog"]')).toBeNull();
+    });
+    // Two snackbars can be in flight (the save one is still exiting —
+    // the #14 family): assert on ANY container, not the first.
+    const containers = document.querySelectorAll('mat-snack-bar-container');
+    expect(
+      Array.from(containers).some((container) =>
+        container.textContent?.includes('Preferito rimosso'),
+      ),
+    ).toBe(true);
+    // The removed favorite was the active selection: the default
+    // entry takes over and the empty group disappears.
+    expect(internal.lastEntry()).toBe('annual');
+    expect(root.querySelector('[data-testid="annual-table"]')).toBeTruthy();
+    expect(root.querySelector('[data-group="favorites"]')).toBeNull();
+  });
+
+  // -- The filters & chips (issue #18) -------------------------------------------
+
+  it('drops a filter whose row vanished and flags it (the ledger switch)', () => {
+    const { fixture, root, internal } = render('monthly');
+    internal.setAccountFilter(99);
+    fixture.detectChanges();
+
+    // The request carries no account param (the row is gone).
+    const request = http.expectOne((r) => r.url === ACTIVITY_URL);
+    expect(request.request.params.has('account')).toBe(false);
+    request.flush(ACTIVITY);
+    fixture.detectChanges();
+
+    expect(root.querySelector('[data-testid="filters-gone"]')).toBeTruthy();
+    const chip = root.querySelector('[data-chip="account"]');
+    expect(chip?.classList.contains('chip--missing')).toBe(true);
+    expect(chip?.textContent).toContain('#99');
+
+    internal.clearFilters();
+    fixture.detectChanges();
+    const cleared = http.expectOne((r) => r.url === ACTIVITY_URL);
+    cleared.flush(ACTIVITY);
+    fixture.detectChanges();
+    expect(root.querySelector('[data-testid="filters-gone"]')).toBeNull();
+  });
+
+  it('shows the active filter chips and clears them individually', () => {
+    const { fixture, root, internal } = render('monthly');
+    internal.setAccountFilter(1);
+    fixture.detectChanges();
+    const accountReq = http.expectOne((r) => r.url === ACTIVITY_URL);
+    expect(accountReq.request.params.get('account')).toBe('1');
+    accountReq.flush(ACTIVITY);
+    internal.setBaseCurrency(43);
+    fixture.detectChanges();
+    const baseReq = http.expectOne((r) => r.url === ACTIVITY_URL);
+    expect(baseReq.request.params.get('base_currency')).toBe('43');
+    baseReq.flush(ACTIVITY);
+    fixture.detectChanges();
+
+    const chips = root.querySelectorAll('[data-testid="filter-chips"] [data-chip]');
+    expect(chips.length).toBe(2);
+    const accountChip = root.querySelector('[data-chip="account"]');
+    expect(accountChip?.textContent).toContain('Conto test');
+    expect(accountChip?.classList.contains('chip--missing')).toBe(false);
+    const baseChip = root.querySelector('[data-chip="baseCurrency"]');
+    expect(baseChip?.textContent).toContain('EUR');
+
+    const clear = accountChip?.querySelector('[data-testid="chip-clear"]') as HTMLElement;
+    clear.click();
+    fixture.detectChanges();
+    const after = http.expectOne((r) => r.url === ACTIVITY_URL);
+    expect(after.request.params.has('account')).toBe(false);
+    after.flush(ACTIVITY);
+    fixture.detectChanges();
+    expect(root.querySelector('[data-chip="account"]')).toBeNull();
+  });
+
+  it('charts the month axis and hides the chart on the other axes', () => {
+    const { fixture, root, internal } = render('monthly');
+    const chart = root.querySelector('[data-testid="activity-chart"]');
+    expect(chart).toBeTruthy();
+    // The legend carries the two series (Money's sign convention:
+    // expenses stay negative, plotted as returned).
+    expect(chart?.textContent).toContain('Entrate');
+    expect(chart?.textContent).toContain('Uscite');
+
+    internal.setGroupBy('category');
+    fixture.detectChanges();
+    const request = http.expectOne((r) => r.url === ACTIVITY_URL);
+    request.flush(ACTIVITY_BY_CATEGORY);
+    fixture.detectChanges();
+    expect(root.querySelector('[data-testid="activity-chart"]')).toBeNull();
+    expect(root.querySelectorAll('[data-testid="activity-row"]')).toHaveLength(2);
   });
 });
