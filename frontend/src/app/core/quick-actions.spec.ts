@@ -32,6 +32,12 @@ describe('quick-actions registry (issue #13)', () => {
     expect(report?.route).toBe('/reports');
     expect(report?.queryParams).toEqual({ report: 'spending-category' });
   });
+
+  it('the scheduled-payments shortcut deep-links the agenda on the 1-month horizon', () => {
+    const schedule = QUICK_ACTIONS.find((action) => action.id === 'scheduled-payments');
+    expect(schedule?.route).toBe('/schedule');
+    expect(schedule?.queryParams).toEqual({ horizon: '1m' });
+  });
 });
 
 describe('isQuickActionList', () => {

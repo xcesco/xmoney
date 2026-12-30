@@ -118,6 +118,18 @@
       <div class="section__header">
         <h2>{{ settings.t('schedule.occurrences.title') }}</h2>
         <div class="toolbar">
+          <mat-form-field class="horizon-filter">
+            <mat-label>{{ settings.t('schedule.agenda.horizonLabel') }}</mat-label>
+            <mat-select
+              [value]="horizon()"
+              (selectionChange)="horizon.set($event.value)"
+              data-testid="schedule-horizon"
+            >
+              @for (key of horizonKeys; track key) {
+                <mat-option [value]="key">{{ horizonLabel(key) }}</mat-option>
+              }
+            </mat-select>
+          </mat-form-field>
           <mat-form-field class="account-filter">
             <mat-label>{{ settings.t('schedule.occurrences.allAccounts') }}</mat-label>
             <mat-select
@@ -142,7 +154,8 @@
           </mat-checkbox>
         </div>
       </div>
-      @if (visibleOccurrences().length === 0) {
+      <p class="section__subtitle">{{ settings.t('schedule.agenda.subtitle') }}</p>
+      @if (agendaGroups().length === 0) {
         <xm-empty-state
           icon="event_busy"
           [title]="settings.t('schedule.occurrences.empty.title')"
@@ -150,6 +163,59 @@
           data-testid="schedule-occurrences-empty"
         />
       } @else {
+        @if (selectedOccurrence(); as selected) {
+          <aside class="agenda-context" data-testid="agenda-context">
+            <div class="agenda-context__balance">
+              <span class="agenda-context__label">
+                {{ settings.t('schedule.agenda.currentBalance') }} —
+                {{ selected.account_name }}
+              </span>
+              @if (accountFor(selected); as account) {
+                <xm-amount
+                  [value]="account.balance"
+                  [currency]="account.currency_iso"
+                  data-testid="agenda-balance"
+                />
+              } @else {
+                <span data-testid="agenda-balance">—</span>
+              }
+            </div>
+            <div class="agenda-context__links">
+              <button
+                mat-stroked-button
+                type="button"
+                data-testid="agenda-forecast"
+                (click)="showForecast(selected)"
+              >
+                {{ settings.t('schedule.agenda.forecast') }}
+              </button>
+              @if (selected.payee_name !== null) {
+                <a
+                  mat-stroked-button
+                  [routerLink]="['/categories']"
+                  [queryParams]="{ payee: selected.payee_name }"
+                  data-testid="agenda-payee"
+                >
+                  {{ settings.t('schedule.agenda.payee') }}
+                </a>
+              }
+              @if (selected.transaction_id !== null) {
+                <a
+                  mat-stroked-button
+                  [routerLink]="['/transactions']"
+                  [queryParams]="{
+                    account: selected.account_id,
+                    from: selected.due_date,
+                    to: selected.due_date
+                  }"
+                  data-testid="agenda-ledger"
+                >
+                  {{ settings.t('schedule.agenda.ledger') }}
+                </a>
+              }
+            </div>
+          </aside>
+        }
         <div class="table-scroll">
           <table class="row-table" data-testid="schedule-occurrences-table">
             <tr class="head-row">
@@ -161,12 +227,21 @@
               <th>{{ settings.t('schedule.occurrences.col.status') }}</th>
               <th class="actions-col"></th>
             </tr>
-            @for (occurrence of visibleOccurrences(); track occurrence.id) {
+            @for (group of agendaGroups(); track group.key) {
+              <tr class="agenda-group" [attr.data-testid]="'agenda-group-' + group.key">
+                <th colspan="7">{{ settings.t(group.labelKey) }}</th>
+              </tr>
+              @for (occurrence of group.items; track occurrence.id) {
               <tr
                 class="occurrence-row"
                 data-testid="schedule-occurrence-row"
                 [attr.data-id]="occurrence.id"
                 [attr.data-status]="occurrence.status"
+                tabindex="0"
+                [attr.data-selected]="selectedId() === occurrence.id ? 'true' : null"
+                (click)="select(occurrence)"
+                (keydown.enter)="select(occurrence)"
+                (keydown.space)="select(occurrence)"
               >
                 <td class="due-cell">
                   {{ occurrence.due_date }}
@@ -182,6 +257,19 @@
                 <td>{{ occurrence.payee_name ?? '—' }}</td>
                 <td class="memo-cell">{{ occurrence.memo ?? '—' }}</td>
                 <td class="num">
+                  <span
+                    class="direction"
+                    [attr.data-direction]="isIncoming(occurrence) ? 'in' : 'out'"
+                  >
+                    <span class="material-symbols-outlined" aria-hidden="true">
+                      {{ isIncoming(occurrence) ? 'arrow_upward' : 'arrow_downward' }}
+                    </span>
+                    {{
+                      isIncoming(occurrence)
+                        ? settings.t('schedule.agenda.incoming')
+                        : settings.t('schedule.agenda.outgoing')
+                    }}
+                  </span>
                   <xm-amount [value]="occurrence.amount" [currency]="occurrence.currency_iso" />
                 </td>
                 <td>
@@ -221,6 +309,7 @@
                   }
                 </td>
               </tr>
+              }
             }
           </table>
         </div>

@@ -2973,6 +2973,70 @@ test.describe('Schedule', () => {
     await expect(page.getByTestId('projection-opening')).toContainText(/\d/);
     await expect(page.getByTestId('projection-closing')).toContainText(/\d/);
   });
+
+  test('the agenda groups occurrences and the horizon select bounds them', async ({
+    page,
+  }) => {
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/schedule');
+    const occurrences = page.getByTestId('schedule-occurrences-table');
+    await expect(occurrences).toBeVisible();
+    // The materialised grid always carries rows beyond a one-month
+    // horizon (+365 d window), so the group headings render on both
+    // sources; overdue is unbounded and upcoming is bounded.
+    await expect(
+      page.locator('[data-testid^="agenda-group-"]').first(),
+    ).toBeVisible();
+    // Incoming/outgoing ride with the amount (icon + visible text).
+    await expect(occurrences.locator('.direction').first()).toContainText(
+      /Incasso|Pagamento|Incoming|Outgoing/,
+    );
+
+    // «Tutto» lifts the horizon bound: strictly more rows than the
+    // default one-month window (shape-based — the volume accumulates).
+    const rows = occurrences.getByTestId('schedule-occurrence-row');
+    const before = await rows.count();
+    await page.getByTestId('schedule-horizon').click();
+    await page
+      .locator('mat-option')
+      .filter({ hasText: /Tutto|All dates/ })
+      .click();
+    await expect
+      .poll(async () => rows.count())
+      .toBeGreaterThan(before);
+  });
+
+  test('selecting an agenda item shows the account balance and the forecast; ?horizon= seeds the select', async ({
+    page,
+  }) => {
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    // The deep link WINS over the persisted (fresh-context) default.
+    await page.goto('/schedule?horizon=3m');
+    await expect(page.getByTestId('schedule-horizon')).toContainText(
+      /3 mesi|3 months/i,
+    );
+
+    const firstRow = page
+      .getByTestId('schedule-occurrences-table')
+      .getByTestId('schedule-occurrence-row')
+      .filter({ has: page.getByTestId('schedule-record') })
+      .first();
+    await firstRow.click();
+    const context = page.getByTestId('agenda-context');
+    await expect(context).toBeVisible();
+    await expect(context).toContainText(/Saldo attuale|Current balance/);
+    await expect(page.getByTestId('agenda-balance')).toBeVisible();
+    await expect(firstRow).toHaveAttribute('data-selected', 'true');
+
+    // The forecast link projects the same account (the shared
+    // projection card carries the result).
+    await page.getByTestId('agenda-forecast').click();
+    await expect(page.getByTestId('projection-result')).toBeVisible();
+  });
 });
 
 test.describe('Budgets (Task 011)', () => {

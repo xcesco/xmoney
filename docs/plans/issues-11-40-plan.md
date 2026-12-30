@@ -1429,3 +1429,62 @@ the same transport-neutral `run_etl`). Synthetic data only (fixture
 
 **Wave 5 continues**: next **#32 — agenda** (#29 → #35 → #32 →
 #33 → #34).
+
+### Wave 5 — #32 complete (2026-12-30); the schedule agenda lands
+
+- **Issue #32 — agenda (ADR-052)**: `/schedule` gains a
+  chronological agenda of payments and deposits replacing the flat
+  occurrences table (every testid preserved; group headings are
+  interleaved `<tr class="agenda-group">` rows). The grouping is a
+  **pure module** (`core/agenda.ts`, `buildAgenda`): five groups —
+  overdue (unbounded, always visible), today, upcoming, recorded and
+  skipped — inheriting #15's rules verbatim (status pending ∧ ¬paused,
+  dedup `(recurrence_id, due_date)`, the LOCAL-date `localTodayIso()`
+  boundary), with month arithmetic clamping last-day bounds (2026-01-31
+  +1m → 2026-02-28; the 2028 leap year pinned). The horizon select
+  (`persistedSignal('schedule.agendaHorizon', '1m', { validate:
+  isHorizonKey })`) bounds only the forward groups — overdue survives
+  every horizon; «Tutto» lifts the horizon entirely.
+- **Deep links**: `?horizon=` seeds the select and **wins over storage**
+  (an unknown key falls back to '1m', never to persisted state); the
+  #13 quick action `scheduled-payments` now navigates with
+  `queryParams: { horizon: '1m' }` (the direct-access acceptance
+  clause). The context panel (`agenda-context`) shows the selected
+  occurrence's **current account balance** (read from the already-loaded
+  accounts — no new request), the **forecast** via the shared projection
+  card, the payee's categories page (`?payee=` seed on the categories
+  component + bounded scroll retry) and, when recorded, the register
+  window `{account, from: due, to: due}` (record_occurrence dates the
+  transaction at the due date, so the link always finds it).
+- **Direction & identity**: incoming/outgoing ride the signed amount
+  (`isIncoming = amount >= 0`) — arrow icon + Incasso/Pagamento text,
+  never colour alone; due date, payee, account, signed amount, currency
+  and status all render per row; distinct occurrences on the same day
+  survive (the dedup key is per-rule).
+- **Acceptance matrix**: month-end boundaries + old arrears + paused
+  rules + balance-after-switching-accounts (`agenda.spec.ts` — the
+  pure module tests the clamping and the group split directly; the
+  schedule spec drives the UI); #15's pending/status rules reused by
+  construction; Web verified (e2e 89/89 on the real source), installed
+  Windows Tauri by construction (frontend-only, zero command/count
+  change — the 105-command lockstep untouched); IT/EN (17×2 keys) and
+  both themes (existing tokens).
+
+Tests: vitest 653 → **673** (42 files — new `agenda.spec.ts` + schedule
+spec additions) · e2e 87 → **89** (the two new Schedule tests passed
+first try; a duplicate-run race artifacted 2 failures, the clean re-run
+is 89/89) · smoke **129/129** (occurrences probes shape-only,
+unchanged) · cargo workspace **287** / desktop **6** / commands
+**105** / schema **15** — all unchanged (no Rust, no migration) ·
+version 0.1.0 · initial bundle **764.92 kB** (warn-only vs 600 kB —
+the 17×2 new i18n keys; the 1 MB error budget holds) ·
+`schedule.component.scss` **4.46 kB** compiled (warn-only vs 4 kB —
+the line-chart 4.50 / gallery 4.77 precedent accepts). Synthetic data
+only; the source stays read-only.
+
+**Post-#32 baseline**: cargo workspace 287 · desktop 6 · vitest 673
+(42 files) · e2e 89 · smoke 129 · commands 105 · schema 15 · version
+0.1.0 · initial bundle 764.92 kB (warn-only).
+
+**Wave 5 continues**: next **#33 — calendar** (#29 → #35 → #32 →
+#33 → #34).

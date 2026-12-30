@@ -144,7 +144,8 @@
   gap: var(--xmoney-space-3);
   margin-inline-start: auto;
 
-  .account-filter {
+  .account-filter,
+  .horizon-filter {
     width: min(240px, 60vw);
     font-size: var(--xmoney-text-sm-size);
   }
@@ -205,4 +206,78 @@
 .occurrence-row--linked {
   outline: var(--xmoney-focus-ring);
   outline-offset: -2px;
+}
+
+// --- Agenda (issue #32) -----------------------------------------------------------
+
+// Group heading rows interleaved in the occurrences table.
+.agenda-group th {
+  font-size: var(--xmoney-text-xs-size);
+  font-weight: var(--xmoney-weight-semibold);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--xmoney-text-muted);
+  background: var(--xmoney-surface-2);
+}
+
+// Selection: pointer + highlight on the selected row.
+.occurrence-row {
+  cursor: pointer;
+
+  &:hover {
+    background: var(--xmoney-surface-2);
+  }
+
+  &[data-selected='true'] {
+    outline: var(--xmoney-focus-ring);
+    outline-offset: -2px;
+  }
+}
+
+// Direction indicator (text + icon) inside the amount cell.
+.direction {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-inline-end: var(--xmoney-space-2);
+  font-size: var(--xmoney-text-xs-size);
+  color: var(--xmoney-text-muted);
+
+  .material-symbols-outlined {
+    font-size: var(--xmoney-text-sm-size);
+  }
+
+  &[data-direction='in'] {
+    color: var(--xmoney-positive);
+  }
+
+  &[data-direction='out'] {
+    color: var(--xmoney-negative);
+  }
+}
+
+// Selection context panel: current balance + forecast/payee/ledger links.
+.agenda-context {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--xmoney-space-3);
+  margin-bottom: var(--xmoney-space-3);
+  padding: var(--xmoney-space-3);
+  border: 1px solid var(--xmoney-border);
+  border-radius: var(--xmoney-radius-md);
+  background: var(--xmoney-surface);
+
+  &__label {
+    display: block;
+    font-size: var(--xmoney-text-xs-size);
+    color: var(--xmoney-text-muted);
+  }
+
+  &__links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--xmoney-space-2);
+  }
 }

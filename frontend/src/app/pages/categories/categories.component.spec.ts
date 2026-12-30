@@ -2,7 +2,7 @@ import { HttpClientTestingModule, HttpTestingController } from '@angular/common/
 import { TestBed } from '@angular/core/testing';
 import { provideZonelessChangeDetection, WritableSignal } from '@angular/core';
 import { MAT_DIALOG_DATA, MatDialogRef } from '@angular/material/dialog';
-import { provideRouter, Router } from '@angular/router';
+import { ActivatedRoute, provideRouter, Router } from '@angular/router';
 
 import { FormControl } from '@angular/forms';
 import {
@@ -142,14 +142,31 @@ describe('collectDescendantIds', () => {
 
 describe('CategoriesComponent', () => {
   let http: HttpTestingController;
+  /** Query params the deep link would carry (issue #32's `?payee=`;
+   *  empty = no deep link). Read by the ActivatedRoute stub below —
+   *  a module-level object because overrideProvider fails after the
+   *  beforeEach's inject instantiated the module. */
+  let routeParams: Record<string, string | null> = {};
 
   beforeEach(() => {
     localStorage.clear();
+    routeParams = {};
     TestBed.configureTestingModule({
       imports: [CategoriesComponent, HttpClientTestingModule],
       // The component injects Router (issue #29's «Vai alla categoria»
       // deep link) — the provider must exist or every test NG0201s.
-      providers: [provideZonelessChangeDetection(), provideRouter([])],
+      // The ActivatedRoute stub (issue #32) comes AFTER provideRouter([])
+      // so it wins the token.
+      providers: [
+        provideZonelessChangeDetection(),
+        provideRouter([]),
+        {
+          provide: ActivatedRoute,
+          useValue: {
+            snapshot: { queryParamMap: { get: (key: string) => routeParams[key] ?? null } },
+          },
+        },
+      ],
     });
     http = TestBed.inject(HttpTestingController);
   });
@@ -291,6 +308,22 @@ describe('CategoriesComponent', () => {
     expect(root.querySelector<HTMLInputElement>('[data-testid="show-hidden-payees"] input')!.checked).toBe(
       true,
     );
+  });
+
+  it('seeds the search from ?payee= (the agenda context deep link, issue #32)', () => {
+    routeParams = { payee: 'Supermercati' };
+    const { root } = render();
+    // The shared page search narrows the payee list…
+    const payeeRows = root
+      .querySelector('[data-testid="payee-table"]')!
+      .querySelectorAll('[data-testid="payee-row"]');
+    expect(payeeRows.length).toBe(1);
+    expect(payeeRows[0].textContent).toContain('Supermercati Test');
+    // …and the search box shows the seed (ONE page-level search box
+    // filters both the tree and the payees — the convention).
+    expect(
+      root.querySelector<HTMLInputElement>('[data-testid="categories-search"]')!.value,
+    ).toBe('Supermercati');
   });
 
   it('renders the SIC table read-only', () => {

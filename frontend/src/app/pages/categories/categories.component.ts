@@ -18,7 +18,7 @@ import { MatInput } from '@angular/material/input';
 import { MatProgressSpinner } from '@angular/material/progress-spinner';
 import { MatOption, MatSelect } from '@angular/material/select';
 import { MatTooltip } from '@angular/material/tooltip';
-import { Router } from '@angular/router';
+import { ActivatedRoute, Router } from '@angular/router';
 import { forkJoin } from 'rxjs';
 
 import { ApiService } from '../../core/api.service';
@@ -265,6 +265,15 @@ export class CategoriesComponent {
   );
 
   /**
+   * The `?payee=<name>` deep link (issue #32: the agenda context
+   * panel's «payee details»): a constructor read-once seed that
+   * narrows the shared page search and scrolls to the payees section.
+   * The root ActivatedRoute (empty params) makes this null in every
+   * spec that provides a bare router.
+   */
+  private readonly payeeParam = inject(ActivatedRoute).snapshot.queryParamMap.get('payee');
+
+  /**
    * The categories surviving the group filter. A category whose parent
    * is filtered out still keeps its tree context: `buildCategoryTree`'s
    * orphan rule promotes it to a root.
@@ -362,6 +371,11 @@ export class CategoriesComponent {
     // Issue #29 focus restoration: the retry chain covers the forkJoin
     // and the render tick; a null target (the common case) no-ops.
     this.restoreActivityFocus();
+    // Issue #32: the agenda's «payee details» deep link.
+    if (this.payeeParam !== null && this.payeeParam.length > 0) {
+      this.search.set(this.payeeParam);
+      this.scrollToPayees();
+    }
   }
 
   load(): void {
@@ -452,6 +466,24 @@ export class CategoriesComponent {
       return;
     }
     setTimeout(() => this.restoreActivityFocus(attempt + 1), 25);
+  }
+
+  /**
+   * Scrolls the payees section into view once it renders (the #15/#29
+   * retry-chain pattern: the section mounts after the six-request
+   * forkJoin and the render tick). happy-dom ships no scroll geometry,
+   * so the optional call keeps the search-narrowing assertion
+   * independent of it.
+   */
+  private scrollToPayees(attempt = 0): void {
+    const section = document.querySelector('[data-testid="payee-section"]');
+    if (section !== null) {
+      section.scrollIntoView?.({ block: 'start' });
+      return;
+    }
+    // Same 2 s window as restoreActivityFocus (the heavier load).
+    if (attempt >= 80) return;
+    setTimeout(() => this.scrollToPayees(attempt + 1), 25);
   }
 
   /** Opens the move dialog (issue #29: «Sposta»). */

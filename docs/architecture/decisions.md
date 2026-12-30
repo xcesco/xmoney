@@ -3374,3 +3374,81 @@ schedule fidelity is tested **separately** from Windows file opening
 (the #36 native reader is the file path; this ADR is the ETL policy).
 The source stays read-only; synthetic data only (the fixture +
 copy-and-ALTER mutations).
+
+## ADR-052 — The schedule agenda: a pure grouping module over #15's rules, horizon-bounded except overdue (issue #32)
+
+**Context.** `/schedule` listed occurrences in one flat
+due-dates table; older unpaid items buried under the current month,
+no incoming/outgoing distinction, no per-item context. The acceptance
+asks for a chronological agenda with a selectable horizon
+(including «entro 1 mese»), a clearly marked overdue group for old
+arrears **even when they predate today**, the today/upcoming/
+recorded/skipped distinction, #15's pending/status rules, direct
+access from #13, and a selection panel showing the account's current
+balance with links to forecast, payee details and the ledger entry
+when recorded — the forecast kept separate from the balance.
+
+**Decision — pure module + view wiring, no backend change.**
+
+- **`core/agenda.ts` is a pure module** (the reminders #15 /
+  statement #24-#26 precedent): `buildAgenda(occurrences, options)`
+  groups the page's visible occurrences into
+  `overdue | today | upcoming | recorded | skipped` (`AGENDA_GROUP_
+  ORDER`), sorts each group due-ascending with the id tie-breaker
+  (distinct same-day occurrences survive) and drops empty groups.
+  The pending rules are **inherited from #15, not reimplemented**:
+  status `pending` ∧ ¬paused, dedup on `(recurrence_id, due_date)`,
+  and the local-date boundary via `localTodayIso()` (settled groups
+  also filter paused defensively).
+- **The horizon bounds, overdue does not.** `horizonEnd(today,
+  horizon)` is month arithmetic with last-day clamping (2026-01-31
+  +1m → 2026-02-28; leap-aware: 2028-01-31 → 2028-02-29; `'all'` →
+  null = unbounded). `upcoming/recorded/skipped` filter
+  `due_date <= horizonEnd`; **`overdue` is unbounded** — old arrears
+  always surface (the acceptance's explicit clause). The horizon is a
+  `persistedSignal<HorizonKey>('schedule.agendaHorizon', '1m',
+  { validate: isHorizonKey })` (the ADR-017 family; membership
+  validator, storage is hand-editable).
+- **`?horizon=` deep links WIN over storage**: the constructor reads
+  the param once (the schedule-prefill/`?new=1` family) and always
+  sets the signal — an unknown key falls back to `'1m'`, never to a
+  storage value written by an earlier session. #13's
+  scheduled-payments quick action carries `queryParams: { horizon:
+  '1m' }` (direct access).
+- **The context panel reuses loaded data**: the current balance reads
+  `account.balance`/`currency_iso` from the page's already-loaded
+  accounts (**no new request**); «Previsione di cassa» sets the
+  projection account and runs the EXISTING shared projection card
+  (the forecast stays a separate surface, never merged into the
+  balance); «Dettagli controparte» deep-links `/categories?payee=
+  <name>` (the categories page seeds its shared search once and
+  scrolls to the payee section through a bounded retry chain — the
+  #15/#29 pattern); «Movimento nel registro» deep-links
+  `/transactions?account=&from=<due>&to=<due>` **only when
+  recorded** — `record_occurrence` dates the transaction at the due
+  date, so the one-day window finds it exactly.
+- **Direction rides the amount**: `isIncoming = amount >= 0` renders
+  a material-symbols arrow + visible text (Incasso/Pagamento,
+  Incoming/Outgoing) — never colour alone.
+- **The agenda REPLACES the flat table keeping every testid**
+  (`schedule-occurrences-table`, `schedule-occurrence-row`,
+  `data-status`, record/skip/restore, the account filter and the
+  recorded toggle): group headings are `<tr class="agenda-group">`
+  rows interleaved before each group's rows; rows gain selection
+  (`tabindex`, click/Enter/Space, `data-selected`). All existing
+  e2e/vitest pins survive unmodified.
+
+**Consequences.** Frontend-only: no Rust, no migration (schema
+**15**), desktop commands **105** unchanged — the occurrence query
+filters are reused as-is (the acceptance's "where possible"; the
+backend already filters paused rules and orders by due_date/id).
+Baselines: vitest 653 → **673** (42 files — new `agenda.spec`,
+schedule spec +6, quick-actions +1, categories +1) · e2e 87 →
+**89** · smoke **129** · initial bundle **764.92 kB** (warn-only vs
+600 kB — the 17×2 new i18n keys; the 1 MB error budget holds) ·
+`schedule.component.scss` **4.46 kB** compiled (warn-only vs 4 kB —
+the line-chart 4.50 / gallery 4.77 precedent accepts). Money data
+read-only; synthetic data only (the vitest fixtures); verified Web +
+installed Windows by construction (same bundle, no transport split)
+and IT/EN + both themes (typed i18n, tokens). #33 (calendar) and
+#34 (one-off + occurrence edits) build on the same module.

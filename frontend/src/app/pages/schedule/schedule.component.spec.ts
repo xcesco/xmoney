@@ -1,7 +1,7 @@
 import { HttpClientTestingModule, HttpTestingController } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { provideZonelessChangeDetection } from '@angular/core';
-import { ActivatedRoute } from '@angular/router';
+import { ActivatedRoute, provideRouter } from '@angular/router';
 import {
   MAT_DIALOG_DATA,
   MatDialogRef,
@@ -100,9 +100,11 @@ function occurrence(
   };
 }
 
+// Distinct balances: the agenda's selection context shows the account's
+// CURRENT balance (issue #32), so the two accounts must not tie.
 const ACCOUNTS: OwnedAccount[] = [
-  account({ id: 1, name: 'Conto Test' }),
-  account({ id: 2, name: 'Altro Conto' }),
+  account({ id: 1, name: 'Conto Test', balance: 1000 }),
+  account({ id: 2, name: 'Altro Conto', balance: 2500 }),
 ];
 
 const CATEGORIES: OwnedCategory[] = [category({ id: 3, name: 'Stipendio', source_id: 12 })];
@@ -178,6 +180,9 @@ describe('ScheduleComponent', () => {
       imports: [ScheduleComponent, HttpClientTestingModule],
       providers: [
         provideZonelessChangeDetection(),
+        // The agenda's routerLink anchors (issue #32) need a Router;
+        // the ActivatedRoute stub below (the deep-link family) wins.
+        provideRouter([]),
         {
           provide: ActivatedRoute,
           useValue: {
@@ -208,9 +213,9 @@ describe('ScheduleComponent', () => {
     p.flush(PAYEES);
   }
 
-  function render() {
+  function render(occurrences: OwnedOccurrence[] = OCCURRENCES) {
     const fixture = TestBed.createComponent(ScheduleComponent);
-    flushLoad();
+    flushLoad(RECURRENCES, occurrences);
     fixture.detectChanges();
     return { fixture, root: fixture.nativeElement as HTMLElement };
   }
@@ -400,6 +405,181 @@ describe('ScheduleComponent', () => {
     const root = fixture.nativeElement as HTMLElement;
     expect(root.querySelector('[data-testid="schedule-rules-empty"]')).toBeTruthy();
     expect(root.querySelector('[data-testid="schedule-occurrences-empty"]')).toBeTruthy();
+  });
+
+  // -- Agenda (issue #32) --------------------------------------------------
+
+  /** The occurrence row ids sitting under a group heading (the
+   *  headings and the rows are sibling `<tr>`s of one table). */
+  function groupRows(root: HTMLElement, key: string): string[] {
+    const heading = root.querySelector(`[data-testid="agenda-group-${key}"]`);
+    if (heading === null) return [];
+    const ids: string[] = [];
+    let node: Element | null = heading.nextElementSibling;
+    while (node !== null && !node.matches('[data-testid^="agenda-group-"]')) {
+      if (node.matches('[data-testid="schedule-occurrence-row"]')) {
+        ids.push(node.getAttribute('data-id') ?? '');
+      }
+      node = node.nextElementSibling;
+    }
+    return ids;
+  }
+
+  function rowWith(root: HTMLElement, id: string): HTMLElement {
+    return Array.from(rows(root, 'schedule-occurrence-row')).find(
+      (candidate) => candidate.getAttribute('data-id') === id,
+    ) as HTMLElement;
+  }
+
+  function setHorizon(fixture: { componentInstance: unknown }, value: string): void {
+    (fixture.componentInstance as unknown as {
+      horizon: { set: (value: string) => void };
+    }).horizon.set(value);
+  }
+
+  it('groups the agenda: overdue first, upcoming, recorded behind the toggle', () => {
+    const { fixture, root } = render();
+    expect(root.querySelector('[data-testid="agenda-group-overdue"]')?.textContent).toContain(
+      'Scaduti',
+    );
+    expect(groupRows(root, 'overdue')).toEqual(['11']);
+    expect(groupRows(root, 'upcoming')).toEqual(['12']);
+    expect(root.querySelector('[data-testid="agenda-group-recorded"]')).toBeNull();
+
+    root
+      .querySelector<HTMLInputElement>('[data-testid="schedule-show-recorded"] input')!
+      .click();
+    fixture.detectChanges();
+    expect(
+      root.querySelector('[data-testid="agenda-group-recorded"]')?.textContent,
+    ).toContain('Registrati');
+    expect(groupRows(root, 'recorded')).toEqual(['13']);
+  });
+
+  it('bounds upcoming/recorded by the horizon; "all" lifts the bound', () => {
+    const items = [
+      ...OCCURRENCES,
+      occurrence({ id: 14, due_date: '2027-06-01' }),
+    ];
+    const { fixture, root } = render(items);
+    // Default horizon "1m": the June item is outside the window.
+    expect(groupRows(root, 'upcoming')).toEqual(['12']);
+
+    setHorizon(fixture, 'all');
+    fixture.detectChanges();
+    expect(groupRows(root, 'upcoming')).toEqual(['12', '14']);
+
+    setHorizon(fixture, '3m');
+    fixture.detectChanges();
+    expect(groupRows(root, 'upcoming')).toEqual(['12']);
+  });
+
+  it('seeds the horizon from ?horizon= and falls back on an unknown key', () => {
+    const items = [...OCCURRENCES, occurrence({ id: 14, due_date: '2027-06-01' })];
+    routeParams = { horizon: 'all' };
+    const first = TestBed.createComponent(ScheduleComponent);
+    flushLoad(RECURRENCES, items);
+    first.detectChanges();
+    expect(groupRows(first.nativeElement as HTMLElement, 'upcoming')).toEqual([
+      '12',
+      '14',
+    ]);
+
+    // An unknown key (an older build's storage or a bad link) keeps
+    // the default: the membership validator rejects it.
+    routeParams = { horizon: '1y' };
+    const second = TestBed.createComponent(ScheduleComponent);
+    flushLoad(RECURRENCES, items);
+    second.detectChanges();
+    expect(groupRows(second.nativeElement as HTMLElement, 'upcoming')).toEqual(['12']);
+  });
+
+  it('selecting an item shows its account current balance; switching accounts switches the balance', () => {
+    const items = [
+      ...OCCURRENCES,
+      occurrence({ id: 15, due_date: '2027-01-02', account_id: 2, account_name: 'Altro Conto', amount: -200 }),
+    ];
+    const { fixture, root } = render(items);
+    // Click selection AND keyboard selection (Enter).
+    rowWith(root, '12').click();
+    fixture.detectChanges();
+    expect(root.querySelector('[data-testid="agenda-context"]')).toBeTruthy();
+    expect(root.querySelector('[data-testid="agenda-context"]')?.textContent).toContain(
+      'Saldo attuale',
+    );
+    expect(root.querySelector('[data-testid="agenda-context"]')?.textContent).toContain(
+      'Conto Test',
+    );
+    expect(
+      root.querySelector('[data-testid="agenda-balance"]')?.textContent,
+    ).toContain("1'000");
+
+    rowWith(root, '15').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    fixture.detectChanges();
+    expect(
+      root.querySelector('[data-testid="agenda-context"]')?.textContent,
+    ).toContain('Altro Conto');
+    expect(
+      root.querySelector('[data-testid="agenda-balance"]')?.textContent,
+    ).toContain("2'500");
+    expect(rowWith(root, '15').getAttribute('data-selected')).toBe('true');
+  });
+
+  it('the context panel links the payee, the ledger entry and the forecast', () => {
+    const { fixture, root } = render();
+    // Recorded item → the ledger link (the transaction is dated at the
+    // due date, so the window finds it exactly).
+    (
+      fixture.componentInstance as unknown as {
+        showRecorded: { set: (value: boolean) => void };
+      }
+    ).showRecorded.set(true);
+    fixture.detectChanges();
+    rowWith(root, '13').click();
+    fixture.detectChanges();
+    const ledger = root.querySelector<HTMLAnchorElement>('[data-testid="agenda-ledger"]');
+    expect(ledger?.getAttribute('href')).toContain('/transactions');
+    expect(ledger?.getAttribute('href')).toContain('account=1');
+    expect(ledger?.getAttribute('href')).toContain('from=2026-10-01');
+    expect(ledger?.getAttribute('href')).toContain('to=2026-10-01');
+    const payee = root.querySelector<HTMLAnchorElement>('[data-testid="agenda-payee"]');
+    expect(payee?.getAttribute('href')).toContain('/categories');
+    expect(payee?.getAttribute('href')).toContain('payee=');
+
+    // Forecast: the projection takes the SELECTED item's account (2).
+    const items = [
+      occurrence({ id: 15, due_date: '2027-01-02', account_id: 2, account_name: 'Altro Conto' }),
+    ];
+    const second = TestBed.createComponent(ScheduleComponent);
+    flushLoad(RECURRENCES, items);
+    second.detectChanges();
+    const secondRoot = second.nativeElement as HTMLElement;
+    rowWith(secondRoot, '15').click();
+    second.detectChanges();
+    secondRoot
+      .querySelector<HTMLButtonElement>('[data-testid="agenda-forecast"]')!
+      .click();
+    const req = http.expectOne(
+      (request) =>
+        request.url === '/api/v1/owned/projection' && request.params.get('account') === '2',
+    );
+    req.flush({ ...PROJECTION, account_id: 2, account_name: 'Altro Conto' });
+    second.detectChanges();
+    expect(secondRoot.querySelector('[data-testid="projection-result"]')).toBeTruthy();
+  });
+
+  it('distinguishes incoming and outgoing with text and icon direction', () => {
+    const items = [
+      occurrence({ id: 16, due_date: '2027-01-03', amount: -200 }),
+      occurrence({ id: 17, due_date: '2027-01-04', amount: 300 }),
+    ];
+    const { root } = render(items);
+    const out = rowWith(root, '16').querySelector('[data-direction]')!;
+    expect(out.getAttribute('data-direction')).toBe('out');
+    expect(out.textContent).toContain('Pagamento');
+    const inc = rowWith(root, '17').querySelector('[data-direction]')!;
+    expect(inc.getAttribute('data-direction')).toBe('in');
+    expect(inc.textContent).toContain('Incasso');
   });
 });
 

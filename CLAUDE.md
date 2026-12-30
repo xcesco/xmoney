@@ -2514,3 +2514,50 @@ stay deferred).
   **129** · commands **105** · schema **15** (no migration) ·
   version 0.1.0 · initial bundle **763.35 kB** (warn-only; unchanged
   — no frontend surface).
+
+## Frontend pitfalls (issue #32 — agenda, ADR-052)
+
+- **Zoneless detectChanges after EVERY click/signal-write in the
+  schedule spec**: the agenda tests failed five ways on the first
+  run because a row click (signal write) left the DOM stale —
+  `fixture.detectChanges()` after each click/KeyboardEvent before
+  asserting the context panel, `data-selected` or the deep-link
+  hrefs (the ADR-017 family, new instance).
+- **`TestBed.overrideProvider` fails once the module is
+  instantiated** (categories spec: the beforeEach's
+  `TestBed.inject(HttpTestingController)` instantiates it) — the
+  schedule-spec pattern is the fix: a module-level mutable
+  `routeParams` object read by an ActivatedRoute provider registered
+  in `configureTestingModule` (placed AFTER `provideRouter([])` so
+  it wins the token; RouterLink needs a Router or NG0201).
+- **`?horizon=` seed semantics**: a param present ALWAYS sets the
+  signal (`isHorizonKey(param) ? param : '1m'`) — gating on
+  `isHorizonKey(param)` alone left an invalid key at whatever
+  persisted storage held (a previous test's write could leak). The
+  deep link deterministically wins; an unknown key falls back to
+  the default, never to storage.
+- **The context panel needs NO new request**: `OwnedAccount.balance`
+  / `currency_iso` are already loaded by the page's forkJoin — the
+  balance block reads them from `accounts()`. The ledger deep link
+  works because `record_occurrence` dates the transaction at the
+  due date (`{account, from: due, to: due}` finds it exactly).
+- **E2e horizon switch**: single mat-select open per test (the #28
+  mid-exit trap); the «Tutto» option is found by
+  `locator('mat-option').filter({ hasText: /Tutto|All dates/ })`;
+  the row-count growth assertion is `expect.poll(...).
+  toBeGreaterThan(before)` (the materialised grid carries +365 d
+  rows, so lifting the bound strictly grows the list on BOTH
+  sources — shape-based, the volume accumulates).
+- The agenda REPLACES the flat occurrences table but keeps every
+  testid — group headings are interleaved `<tr class="agenda-group"
+  [attr.data-testid]="'agenda-group-' + group.key">` rows; vitest
+  reads group membership by walking `nextElementSibling` from the
+  heading until the next heading (`groupRows` helper).
+- Baselines after #32: vitest **673** (42 files — agenda.spec new,
+  schedule spec +6, quick-actions +1, categories +1) · e2e **89** ·
+  smoke **129** · cargo workspace **287** / desktop **6** / commands
+  **105** / schema **15** unchanged (frontend-only) · initial bundle
+  **764.92 kB** (warn-only vs 600 kB — the 17×2 new i18n keys; the
+  1 MB error budget holds) · `schedule.component.scss` **4.46 kB**
+  compiled (warn-only vs 4 kB — the line-chart 4.50 / gallery 4.77
+  precedent accepts).

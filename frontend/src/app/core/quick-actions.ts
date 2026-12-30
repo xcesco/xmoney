@@ -51,7 +51,10 @@ export const QUICK_ACTIONS: readonly QuickAction[] = [
     id: 'scheduled-payments',
     labelKey: 'overview.quickActions.schedule.label',
     descriptionKey: 'overview.quickActions.schedule.desc',
+    // Issue #32 direct access: the agenda opens on the acceptance's
+    // «entro 1 mese» horizon (the page reads `?horizon=` once).
     route: '/schedule',
+    queryParams: { horizon: '1m' },
   },
   {
     id: 'spending-report',
