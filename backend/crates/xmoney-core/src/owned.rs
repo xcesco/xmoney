@@ -17,6 +17,7 @@ use utoipa::ToSchema;
 use crate::domain::Amount;
 use crate::market_data::HistoryPoint;
 use crate::portfolio::{HoldingLot, HoldingsReport, PortfolioHistory};
+use crate::reports::{ReportActivity, ReportActivityQuery, ReportBalances, ReportBalancesQuery};
 use crate::repository::{normalise_date, PageQuery};
 use crate::{Error, Result};
 
@@ -2155,6 +2156,17 @@ pub trait OwnedAccess: Send + Sync {
     /// (Task 009), newest year first — the same exclusions
     /// `v_RENDCONTO_ANNUALE` applies.
     fn annual_reports(&self) -> Result<Vec<AnnualReport>>;
+
+    /// A flow report over the ledger (issue #19): rows grouped by
+    /// month/category/payee/account/group within the filters, optional
+    /// base-currency conversion with the dated rate of each flow,
+    /// exclusion counters and a completeness flag.
+    fn report_activity(&self, query: &ReportActivityQuery) -> Result<ReportActivity>;
+
+    /// A position report (issue #19): the per-account balances
+    /// replayed up to the as-of date, converted with the newest rate
+    /// effective on that date.
+    fn report_balances(&self, query: &ReportBalancesQuery) -> Result<ReportBalances>;
 
     /// Sets the clearing status of a transaction (Task 007).
     fn set_transaction_status(&self, id: i64, status: TransactionStatus) -> Result<OwnedTransaction>;

@@ -1694,6 +1694,47 @@ test.describe('Reports (Task 009)', () => {
     await expect(page.getByTestId('portfolio-value')).toContainText(/\d/);
   });
 
+  test('folds the ledger into the flow report and converts to a base currency', async ({
+    page,
+  }) => {
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/reports');
+    // The flow report folds the ledger server-side (no full-ledger
+    // download): grouped rows + the totals row. Shape-based — the
+    // e2e volume accumulates.
+    const activity = page.getByTestId('activity-table');
+    await expect(activity).toBeVisible();
+    expect(await page.getByTestId('activity-row').count()).toBeGreaterThan(0);
+    await expect(page.getByTestId('activity-total')).toBeVisible();
+    // The position report replays the balances at today.
+    const position = page.getByTestId('position-table');
+    await expect(position).toBeVisible();
+    expect(await page.getByTestId('position-row').count()).toBeGreaterThan(0);
+
+    // Regroup by category: the axis label follows the selection and
+    // the rows reload (poll — the spinner branch replaces the table
+    // while the request is in flight).
+    await page.getByTestId('activity-groupby').click();
+    const categoryOption = page.locator('mat-option', { hasText: 'Categoria' });
+    await categoryOption.click();
+    await expect(categoryOption).toBeHidden();
+    await expect(activity).toContainText('Categoria');
+    await expect
+      .poll(() => page.getByTestId('activity-row').count())
+      .toBeGreaterThan(0);
+
+    // The shared base currency reloads BOTH reports: the position
+    // table grows the converted column.
+    await page.getByTestId('base-currency').click();
+    const eurOption = page.locator('mat-option').filter({ hasText: 'EUR' }).first();
+    await eurOption.click();
+    await expect(eurOption).toBeHidden();
+    await expect(page.getByTestId('position-base').first()).toBeVisible();
+    await expect(activity).toBeVisible();
+  });
+
   test('the dashboard financial card summarises the latest year and links to the reports', async ({
     page,
   }) => {

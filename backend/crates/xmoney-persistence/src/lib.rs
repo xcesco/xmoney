@@ -22,6 +22,7 @@ pub mod etl;
 pub mod introspection;
 pub mod owned;
 pub mod records;
+pub mod reports;
 
 pub use etl::run as run_etl;
 pub use etl::run_with_offset as run_etl_with_offset;

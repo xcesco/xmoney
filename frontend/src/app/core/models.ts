@@ -621,6 +621,142 @@ export interface AnnualReport {
   expenses: number;
   net: number;
 }
+
+// ---------------------------------------------------------------------------
+// Reports (issue #19) — `/api/v1/owned/reports/activity` & `/balances`
+//
+// Two report shapes: a **flow report** (period activity, grouped over a
+// date window) and a **position report** (per-account balances replayed
+// at an as-of date). Both convert to a selected base currency with
+// dated rates (each flow's own date / the as-of rate) and flag
+// incompleteness when a currency has no rate; the unconverted per-
+// currency subtotals stay complete. Mirrors the Rust `xmoney_core::
+// reports` models by hand (vitest + e2e pin the shapes).
+// ---------------------------------------------------------------------------
+
+/** The grouping axis of a flow report (the REST/Tauri `group_by`). */
+export type ReportGroupBy = 'month' | 'category' | 'payee' | 'account' | 'group';
+
+/** The query parameters of `ownedReportActivity` (camelCase; the REST
+ * adapter maps them to the snake query keys, Tauri converts them). */
+export interface ReportActivityParams {
+  /** Inclusive start date, ISO `YYYY-MM-DD` (omitted: open start). */
+  from?: string;
+  /** Inclusive end date, ISO `YYYY-MM-DD` (omitted: open end). */
+  to?: string;
+  /** The grouping axis (default `month`). */
+  groupBy?: ReportGroupBy;
+  /** Restrict to one account (owned handle). */
+  account?: number;
+  /** Restrict to one category (owned handle). */
+  category?: number;
+  /** Restrict to one payee (owned handle). */
+  payee?: number;
+  /** Restrict to one category group (owned handle). */
+  group?: number;
+  /** Restrict to one classification-1 item (owned handle). */
+  classification1?: number;
+  /** Restrict to one classification-2 item (owned handle). */
+  classification2?: number;
+  /** Include the transfer legs (default `false`). */
+  includeTransfers?: boolean;
+  /** Include the security-linked transactions (default `true`). */
+  includeInvestments?: boolean;
+  /** The base currency (owned `currencies.id`) the totals convert to. */
+  baseCurrency?: number;
+}
+
+/** The query parameters of `ownedReportBalances`. */
+export interface ReportBalancesParams {
+  /** The as-of date, ISO `YYYY-MM-DD` (**required**). */
+  asOf: string;
+  /** The base currency (owned `currencies.id`) the balances convert to. */
+  baseCurrency?: number;
+}
+
+/** One aggregated row of a flow report (only the active grouping
+ * dimension is populated; the label travels with its id). */
+export interface ReportActivityRow {
+  /** The month (`YYYY-MM`) — set only when grouping by month. */
+  period: string | null;
+  category_id: number | null;
+  /** `null` = the uncategorised bucket. */
+  category_name: string | null;
+  payee_id: number | null;
+  /** `null` = the unassigned bucket. */
+  payee_name: string | null;
+  account_id: number | null;
+  account_name: string | null;
+  group_id: number | null;
+  /** `null` = the unassigned bucket. */
+  group_name: string | null;
+  income: number;
+  /** ≤ 0 (the sum of the negative amounts). */
+  expenses: number;
+  net: number;
+  operations: number;
+}
+
+/** One currency's unconverted subtotal (never converted — the view
+ * that stays complete even when the base totals are not). */
+export interface ReportCurrencySubtotal {
+  /** Owned `currencies.id` (`null` = an account without currency). */
+  currency_id: number | null;
+  currency_iso: string | null;
+  income: number;
+  expenses: number;
+  net: number;
+  operations: number;
+}
+
+/** A flow report: the grouped rows, the totals, the exclusion counters
+ * and the completeness flag. */
+export interface ReportActivity {
+  /** The grouping the rows use (echoed). */
+  group_by: ReportGroupBy;
+  from: string | null;
+  to: string | null;
+  base_currency_id: number | null;
+  rows: ReportActivityRow[];
+  income: number;
+  expenses: number;
+  net: number;
+  operations: number;
+  /** Undated transactions inside the scope (never grouped). */
+  undated_operations: number;
+  /** Transactions classified as transfers inside the scope. */
+  transfer_operations: number;
+  /** `false` when a flow needed a conversion and no rate resolved. */
+  complete: boolean;
+  currency_subtotals: ReportCurrencySubtotal[];
+}
+
+/** One account's balance as of a date (the full ledger replay; the
+ * legacy `amtOpen` opening balance is never imported). */
+export interface ReportAccountBalance {
+  account_id: number;
+  account_name: string;
+  account_kind: AccountKind;
+  /** Owned `currencies.id` (`null` = an account without currency). */
+  currency_id: number | null;
+  currency_iso: string | null;
+  /** Whether the account is closed (the row and its ledger stay). */
+  closed: boolean;
+  /** The balance in the account's own currency (never converted). */
+  balance: number;
+  /** The balance converted at the newest rate effective on `as_of`;
+   * `null` when no rate resolves (the report is then incomplete). */
+  balance_base: number | null;
+}
+
+/** A position report: the per-account balances at a date. */
+export interface ReportBalances {
+  as_of: string;
+  base_currency_id: number | null;
+  /** `false` when a balance needed a conversion and no rate resolved. */
+  complete: boolean;
+  rows: ReportAccountBalance[];
+}
 // ---------------------------------------------------------------------------
 // Scheduled & recurring transactions (Task 010) — `/api/v1/owned/recurrences`
 // & friends

@@ -108,6 +108,10 @@ import {
   QuoteHistoryReport,
   QuoteStatusReport,
   RefreshReport,
+  ReportActivity,
+  ReportActivityParams,
+  ReportBalances,
+  ReportBalancesParams,
 } from './models';
 
 /**
@@ -447,6 +451,33 @@ export class TauriApiService extends ApiService {
 
   override ownedAnnualReports(): Observable<AnnualReport[]> {
     return this.call<AnnualReport[]>('owned_annual_reports');
+  }
+
+  override ownedReportActivity(params: ReportActivityParams = {}): Observable<ReportActivity> {
+    return this.call<ReportActivity>(
+      'owned_report_activity',
+      pick(params, [
+        'from',
+        'to',
+        'groupBy',
+        'account',
+        'category',
+        'payee',
+        'group',
+        'classification1',
+        'classification2',
+        'includeTransfers',
+        'includeInvestments',
+        'baseCurrency',
+      ]),
+    );
+  }
+
+  override ownedReportBalances(params: ReportBalancesParams): Observable<ReportBalances> {
+    return this.call<ReportBalances>(
+      'owned_report_balances',
+      pick(params, ['asOf', 'baseCurrency']),
+    );
   }
 
   // -- Schedule (Task 010) --------------------------------------------------

@@ -210,6 +210,21 @@ check "annual reports carry year and figures" \
   env DATA="$annual_json" sh -c 'printf "%s" "$DATA" | grep -q "\"year\":20[0-9][0-9]"'
 check "annual reports carry the net figure" \
   env DATA="$annual_json" sh -c 'printf "%s" "$DATA" | grep -q "\"net\":-\?"'
+# Reports (issue #19): the flow report folds the ledger server-side
+# (the grouping axis is echoed, the operation counter and the
+# completeness flag travel with it); the position report replays the
+# balances at the requested date (as_of is required — an empty one
+# 400s).
+activity_json="$(curl -fsS "${BASE}/api/v1/owned/reports/activity")"
+check "report activity echoes the grouping axis" \
+  env DATA="$activity_json" sh -c 'printf "%s" "$DATA" | grep -q "\"group_by\":\"month\""'
+check "report activity carries the operation counter" \
+  env DATA="$activity_json" sh -c 'printf "%s" "$DATA" | grep -q "\"operations\":[0-9]"'
+check "report activity flags completeness" \
+  env DATA="$activity_json" sh -c 'printf "%s" "$DATA" | grep -q "\"complete\":true"'
+balances_json="$(curl -fsS "${BASE}/api/v1/owned/reports/balances?as_of=2026-01-15")"
+check "report balances replay at the as-of date" \
+  env DATA="$balances_json" sh -c 'printf "%s" "$DATA" | grep -q "\"as_of\":\"2026-01-15\""'
 # Schedule (Task 010): the recurrence rules carry provenance and the
 # occurrence grid resolves the rule's fields; the projection opens and
 # closes around the scheduled flows.

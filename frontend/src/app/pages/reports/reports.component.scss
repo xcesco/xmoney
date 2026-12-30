@@ -98,6 +98,73 @@
   }
 }
 
+// --- Base currency bar & report controls (issue #19) -----------------------------
+
+.base-bar {
+  margin-top: var(--xmoney-space-4);
+
+  mat-form-field {
+    width: 100%;
+    max-width: 22rem;
+  }
+}
+
+.controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--xmoney-space-2) var(--xmoney-space-3);
+  margin-bottom: var(--xmoney-space-3);
+
+  mat-form-field {
+    flex: 1 1 10rem;
+    max-width: 16rem;
+  }
+}
+
+.section-error {
+  display: flex;
+  align-items: center;
+  gap: var(--xmoney-space-3);
+  padding: var(--xmoney-space-3);
+  border: 1px solid var(--xmoney-border);
+  border-radius: var(--xmoney-radius-md);
+  background: var(--xmoney-surface);
+
+  &__detail {
+    margin: 0;
+    font-size: var(--xmoney-text-sm-size);
+    color: var(--xmoney-text-muted);
+  }
+}
+
+// --- Totals, notes & subtotals (issue #19) --------------------------------------
+
+.total-row td {
+  font-weight: var(--xmoney-weight-semibold);
+  background: var(--xmoney-surface-2);
+}
+
+.report-note {
+  margin: var(--xmoney-space-2) 0 0;
+  font-size: var(--xmoney-text-xs-size);
+  color: var(--xmoney-text-muted);
+
+  &__incomplete {
+    display: block;
+    margin-top: var(--xmoney-space-1);
+    color: var(--xmoney-warning);
+  }
+}
+
+.subtotals-title {
+  margin: var(--xmoney-space-4) 0 var(--xmoney-space-2);
+  font-size: var(--xmoney-text-xs-size);
+  font-weight: var(--xmoney-weight-medium);
+  color: var(--xmoney-text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
 // --- Portfolio card ---------------------------------------------------------------
 
 .portfolio-card {

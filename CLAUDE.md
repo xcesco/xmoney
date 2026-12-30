@@ -1783,3 +1783,62 @@ stay deferred).
   desktop **6** unchanged (frontend-only issue); initial bundle
   **724.56 kB** (warn-only against the 600 kB line — the 14×2 new
   i18n keys; the 1 MB error budget holds).
+
+## Backend/frontend pitfalls (issue #19 — reporting cores, ADR-037)
+
+- **The fold is Rust-side** (`xmoney-persistence/src/reports.rs`, a
+  second `impl OwnedAccess for OwnedDatabase` block): the transfer
+  disjunction (pair leg OR `Trasf.%` name), the undated rows counted
+  but never grouped and the per-flow FX (each row's own date) are
+  fold-time decisions — a SQL rewrite must reproduce all three
+  (ADR-037).
+- **The transfer counter increments BEFORE the include check** —
+  excluded legs still count in `transfer_operations` whatever
+  `include_transfers` says; undated rows are skipped **entirely**
+  (counter only, "whatever the window"). Read the fold code before
+  writing user-facing copy: the first i18n draft said undated
+  operations "count in the totals" — wrong.
+- **Synthetic fixture per acceptance**: `scripts/make_reports_db.py`
+  → `tests/fixtures/money_reports.sqlite` (regenerable; expected
+  totals derived in its comments). `tests/reports.rs` locates it by
+  the ancestor walk (the `money_test.sqlite` pattern) — run cargo
+  from `/src/backend` so the walk reaches `tests/fixtures/`.
+- **`as_of` is required on the position endpoint**:
+  `ReportBalancesQuery::new` rejects empty/missing (400) — the
+  empty-string query-param trap family (Task 010) applies to the
+  reports too.
+- **The reports page `load()` is a 5-way forkJoin** (annual,
+  accounts, currencies, activity, balances): grab **all five**
+  handles before flushing any (the cancelled-siblings family). The
+  balances request carries a dynamic `as_of` param → predicate
+  matcher `(r) => r.url === BALANCES_URL`.
+- **Protected controls in vitest go through an intersection-type
+  cast**: `ReportsInternal = ReportsComponent & { activityFrom:
+  WritableSignal<string>; … }` — happy-dom renders closed
+  mat-select panels lazily, so set the signal and call
+  `applyActivity()` instead of clicking.
+- **The spinner branch replaces the table while a control-triggered
+  reload is in flight** → the e2e counts after a control change use
+  `expect.poll(...)` (the ADR-017 polling pattern); a one-shot
+  `.count()` right after a regroup click reads 0.
+- **Typed i18n options**: `GROUP_BY_OPTIONS` is a const array of
+  `{ key, label: TranslationKey }` — `'reports.activity.groupBy.' +
+  k` in a template is the TS2345 trap again; the `{n}` note
+  interpolation uses `.toString()` (`String(...)` is not a template
+  global — TS2339).
+- **The smoke probe tail for a drifting counter is a value regex**
+  (`\"operations\":[0-9]`), mirroring the od-verified annual line
+  (`grep -q "\"year\":20[0-9][0-9]"'` — the grep argument closes
+  with a bare `"` immediately before the sh -c closing `'`). The
+  `'"'"'` tail was wrong twice: it leaves an unterminated `"` that
+  swallows the next line — `bash -n` still passes (bash stitches
+  the lines back), only `cat -A`/`od -c` shows it.
+- **Desktop lockstep 99 → 101** (`owned_report_activity` /
+  `owned_report_balances`): the tauri spec's parity loop covers the
+  new overrides; its only count pin is `toBeGreaterThanOrEqual(70)`
+  — no bump needed there (the `commands.rs`/`lib.rs` doc comments
+  bump together, as always).
+- Baselines after #19: cargo workspace **269** (plain AND
+  JRE-augmented) · desktop **6** · vitest **376** (31 files, the
+  reports spec 6 → 11) · e2e **65** · smoke **117** · schema
+  version **14** (no migration) · commands **101** · version 0.1.0.

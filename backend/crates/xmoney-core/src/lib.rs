@@ -14,6 +14,7 @@ pub mod market_data;
 pub mod models;
 pub mod owned;
 pub mod portfolio;
+pub mod reports;
 pub mod repository;
 pub mod service;
 
@@ -42,5 +43,9 @@ pub use owned::{
     QuoteStatus, QuoteStatusReport, RecordedQuote, RecurrenceFrequency, RecurrenceInput,
     RefreshReport, SecurityQuote, SicMapping, SplitInput, STALE_QUOTE_DAYS, TransactionInput,
     TransactionSplit, TransactionStatus,
+};
+pub use reports::{
+    ReportAccountBalance, ReportActivity, ReportActivityQuery, ReportActivityRow,
+    ReportBalances, ReportBalancesQuery, ReportCurrencySubtotal, ReportGroupBy,
 };
 pub use service::DatabaseService;

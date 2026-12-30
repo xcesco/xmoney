@@ -850,6 +850,41 @@ export const it = {
   'reports.portfolio.note':
     'Somma dei saldi dei conti di investimento: prezzi e posizioni arrivano con il Task 012.',
 
+  // -- Reports (issue #19): flow & position reports --------------------------
+
+  'reports.baseCurrency': 'Valuta di riferimento',
+  'reports.baseCurrency.none': 'Nessuna (somme non convertite)',
+  'reports.currency': 'Valuta',
+  'reports.activity.title': 'Attività di periodo',
+  'reports.activity.subtitle':
+    'Flussi di cassa su intervallo inclusivo, ripiegati dal server (nessun download del registro completo). I trasferimenti restano esclusi; le operazioni senza data restano fuori da gruppi e totali — il contatore le segnala.',
+  'reports.activity.from': 'Dal',
+  'reports.activity.to': 'Al',
+  'reports.activity.groupBy': 'Raggruppa per',
+  'reports.activity.groupBy.month': 'Mese',
+  'reports.activity.groupBy.category': 'Categoria',
+  'reports.activity.groupBy.payee': 'Controparte',
+  'reports.activity.groupBy.account': 'Conto',
+  'reports.activity.groupBy.group': 'Gruppo',
+  'reports.activity.total': 'Totale',
+  'reports.bucket.category': 'Senza categoria',
+  'reports.bucket.payee': 'Senza controparte',
+  'reports.bucket.account': 'Senza conto',
+  'reports.bucket.group': 'Senza gruppo',
+  'reports.activity.undated': '{n} operazioni senza data (escluse da gruppi e totali)',
+  'reports.activity.transfers': '{n} operazioni di trasferimento (escluse)',
+  'reports.activity.incomplete':
+    'Cambio non disponibile per almeno una valuta: i totali convertiti sono parziali.',
+  'reports.activity.subtotals': 'Subtotali per valuta (non convertiti)',
+  'reports.activity.empty.title': 'Nessun movimento nel periodo',
+  'reports.asof': 'Al data',
+  'reports.position.title': 'Saldi a una data',
+  'reports.position.subtitle':
+    'Il saldo di ogni conto riprodotto dal registro alla data indicata, convertito al cambio più recente efficace a quella data (mai un cambio futuro).',
+  'reports.position.incomplete':
+    'Cambio non disponibile alla data richiesta per almeno un conto: i saldi convertiti sono parziali.',
+  'reports.position.empty.title': 'Nessun saldo da mostrare',
+
   'transactions.title': 'Movimenti',
   'transactions.subtitle':
     'Registro dei movimenti del database XMoney: filtri, stato di registrazione e ripartizioni.',
@@ -1895,6 +1930,41 @@ export const en: Record<TranslationKey, string> = {
   'reports.portfolio.value': 'Indicative value',
   'reports.portfolio.note':
     'Sum of the investment-account balances: positions and prices arrive with Task 012.',
+
+  // -- Reports (issue #19): flow & position reports --------------------------
+
+  'reports.baseCurrency': 'Base currency',
+  'reports.baseCurrency.none': 'None (unconverted sums)',
+  'reports.currency': 'Currency',
+  'reports.activity.title': 'Period activity',
+  'reports.activity.subtitle':
+    'Cash flows over an inclusive range, folded server-side (no full-ledger download). Transfers stay excluded; undated operations stay out of groups and totals — the counter reports them.',
+  'reports.activity.from': 'From',
+  'reports.activity.to': 'To',
+  'reports.activity.groupBy': 'Group by',
+  'reports.activity.groupBy.month': 'Month',
+  'reports.activity.groupBy.category': 'Category',
+  'reports.activity.groupBy.payee': 'Payee',
+  'reports.activity.groupBy.account': 'Account',
+  'reports.activity.groupBy.group': 'Group',
+  'reports.activity.total': 'Total',
+  'reports.bucket.category': 'Uncategorised',
+  'reports.bucket.payee': 'Unassigned',
+  'reports.bucket.account': 'No account',
+  'reports.bucket.group': 'Ungrouped',
+  'reports.activity.undated': '{n} undated operations (out of groups and totals)',
+  'reports.activity.transfers': '{n} transfer operations (excluded)',
+  'reports.activity.incomplete':
+    'No rate for at least one currency: the converted totals are partial.',
+  'reports.activity.subtotals': 'Currency subtotals (unconverted)',
+  'reports.activity.empty.title': 'No activity in the period',
+  'reports.asof': 'As of',
+  'reports.position.title': 'Balances at a date',
+  'reports.position.subtitle':
+    'Each account balance replayed from the ledger at the given date, converted at the newest rate effective on it (never a future quote).',
+  'reports.position.incomplete':
+    'No rate on the requested date for at least one account: the converted balances are partial.',
+  'reports.position.empty.title': 'No balances to show',
 
   'transactions.title': 'Transactions',
   'transactions.subtitle':

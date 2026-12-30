@@ -1832,3 +1832,142 @@ in MiB and %) is measured in issue #12.
   (vitest 365 → 371, e2e 63 → 64). The review list makes the flag
   auditable at a glance (marked count + unmarked filter) and the
   breadcrumb keeps the hierarchy legible on a flat list.
+
+## ADR-037 — Reporting cores: the flow report folds the ledger in Rust, the position report replays per account; dated FX with the never-future rule (issue #19)
+
+- **Status**: accepted (2026-12-30, issue #19, wave 3 — the EPIC
+  Reports #27 calculation keystone)
+- **Context**: issue #19 is wave 3's foundation: #20–#26 and Home
+  #16 all consume its contracts. `ReportsComponent` summed the
+  investment-account balances **unconverted** and the annual report
+  was the only period view. The acceptance requires: flow reports
+  (period activity) kept **distinct** from position reports (as-of
+  values); shared Rust services with matching REST/Tauri contracts;
+  a documented classification of transfers, opening balances, split
+  allocations, refunds, investment principal, fees, voided and
+  undated entries; split parents never double-counted with their
+  lines; scheduled projections separated from posted activity;
+  precise monetary arithmetic; conversion to a selected base
+  currency with **dated rates appropriate to each flow or
+  valuation**; flagged incomplete totals and separate currency
+  subtotals; a synthetic fixture with expected totals; months
+  reconciling with annual figures under matching filters; identical
+  REST and IPC results including date boundaries; it/en in both
+  themes; synthetic data only.
+- **Decision**:
+  - **Two endpoints, one contract module**: `GET
+    /api/v1/owned/reports/activity` (flow) and `GET
+    /api/v1/owned/reports/balances?as_of=` (position — `as_of` is
+    **required**, an empty one 400s). The types live in
+    `xmoney-core::reports` (`ReportActivityQuery`/`ReportActivity`,
+    `ReportBalancesQuery`/`ReportBalances`, `ReportGroupBy`); the
+    queries in `xmoney-persistence::reports` — a **second** `impl
+    OwnedAccess for OwnedDatabase` block, never a duplicated trait.
+    The two desktop commands (`owned_report_activity`,
+    `owned_report_balances`; lockstep 99 → **101**) call the **same**
+    service functions as the handlers, so REST ≡ IPC by construction
+    (the tauri parity loop pins the contract).
+  - **The flow report folds in Rust** (one fetch of the filtered
+    ledger — `ACTIVITY_SELECT` — then a fold), not in SQL: the
+    transfer classification needs the pair table **and** the `Trasf.%`
+    name rule together, the undated sentinel rows must be counted
+    but never grouped, and the per-flow FX needs each row's own
+    date — fold-time decisions, not SQL predicates. Grouping axes:
+    **month/category/payee/account/group** (the group axis consumes
+    #28's `categories.group_id`; the `group`/`classification_1`/
+    `classification_2` filters consume #30). Filters: inclusive
+    `from`/`to` (reversed → 400), the id filters above,
+    `include_transfers` (default **false** — the annual report's
+    exclusions) and `include_investments` (default **true** — the
+    annual parity; `false` is the operations-only view).
+  - **The classification rules** (the acceptance's list, one by
+    one): **transfers** = a `transfers` pair leg **or** a category
+    name starting `Trasf.` — the same disjunction
+    `v_RENDCONTO_ANNUALE` applies, so Σ months reconciles with
+    `annual_reports()` under matching filters; excluded legs never
+    enter rows/totals but the `transfer_operations` counter counts
+    them (it increments **before** the include check). **Opening
+    balances**: `ACCT.amtOpen` is **never imported** by the ETL —
+    the ledger replay is the only balance XMoney knows (the legacy
+    difference, documented; the fixture's closed account carries an
+    `amtOpen` deliberately). **Split allocations**: the fold reads
+    `transactions` only — split lines are details of the parent's
+    amount and are never double-counted. **Refunds** and **fees**:
+    ordinary signed flows (Money's sign convention carries them; no
+    special rule). **Investment principal**: the security-linked
+    rows are kept by default (annual parity); `include_investments=
+    false` drops them. **Voided**: the ledger has no voided status
+    (`TransactionStatus` = uncleared/cleared/reconciled) — nothing
+    to exclude, documented as honest-empty. **Undated**: counted in
+    `undated_operations`, skipped **entirely** from rows/totals/
+    operations whatever the window (the real database carries
+    exactly one). **Scheduled projections vs posted activity**: the
+    reports read `transactions` only — the occurrence grid and the
+    projection endpoints stay the schedule page's concern.
+  - **FX — dated rates, never future**: the `fx_rates` timelines
+    `(from, to) → [(effective_date, rate)]` ascending; a **flow**
+    resolves the newest rate effective on **its own date** (binary
+    search), a **valuation** the newest ≤ `as_of` (the holdings'
+    last-valid-rate rule of Task 012, per-date instead of
+    per-as-of). Pair semantics as in `fx_rates`: a rate row `(X, Y,
+    r)` converts a Y value to X by **dividing**; the reversed pair
+    converts by **multiplying**. Future rates are never used (the
+    fixture's guard: EUR→USD 4.0 effective 2026-06-01 must not leak
+    into a Q1 flow). An unresolvable flow stays in the counters and
+    the currency subtotals, is omitted from the base totals and
+    flips `complete` to `false`.
+  - **Totals view**: without `base_currency` the totals are the
+    **unconverted** sums — exactly the annual report's view (the
+    reconciliation contract); with one, the converted totals. The
+    `currency_subtotals` are **always unconverted** (one per
+    currency present, ordered by handle): the view that stays
+    complete even when the base totals do not.
+  - **Position report**: the per-account replay `date IS NULL OR
+    date <= as_of` — the undated sentinel rows ride along because
+    `v_SALDI_CONTO` and the accounts page sum every row (keeping
+    them reconcilable); **closed accounts included** (their ledger
+    keeps accruing until the close date; the row carries `closed`).
+    The securities side of the position axis reuses the portfolio
+    core (`PortfolioHistoryQuery`) — no second valuation engine.
+  - **Precise arithmetic**: the fold runs on `amount_minor` (i64
+    ×10000 minor units — the crate-wide `Amount` convention); each
+    conversion is a single f64 step at the dated rate; Money's sign
+    convention everywhere (`income` ≥ 0, `expenses` ≤ 0, `net` the
+    raw sum).
+  - **Synthetic fixture**: `tests/fixtures/money_reports.sqlite`,
+    generated by `scripts/make_reports_db.py` (regenerable; every
+    expected total derived in its comments): a monthly fold that
+    reconciles with the annual report, dated FX (a superseded rate,
+    the future guard, the fixed pre-euro ITL rate), a closed
+    account with the never-imported `amtOpen`, a transfer pair, an
+    undated sentinel, a security transaction with a commission and
+    a TEST currency with **no rate at all** (the completeness
+    flag). Consumers: 7 unit tests (`reports.rs`), 5 integration
+    tests (`tests/reports.rs`: migrate+reconcile, monthly↔annual,
+    base conversion+subtotals, the include flags, the position
+    replay), 2 api endpoint tests, the tauri parity loop, the e2e
+    («Folds the ledger into the flow report and converts to a base
+    currency») and 4 smoke probes.
+  - **UI**: `/reports` gains the **flow section** (from/to dates,
+    the grouping select with it/en labels, the totals row, the
+    undated/transfer exclusion counters, the incomplete warning and
+    the subtotals block) and the **position section** (the as-of
+    date, the per-account balances with kind and the closed badge —
+    reusing `accounts.status.closed` — and the base column when a
+    base is set), driven by a **shared base-currency selector**;
+    the annual/balances/portfolio sections stay verbatim and the
+    `portfolioValue`/`latestReport` exports are untouched (#20/#16
+    keep consuming them).
+- **Consequences**: cargo workspace 255 → **269** (14 new tests),
+  vitest 371 → **376** (the reports spec 6 → 11), e2e 64 → **65**,
+  smoke 113 → **117**, desktop commands 99 → **101**; schema
+  version stays **14** (no migration — both reports read tables the
+  earlier tasks populated). #20–#26 and Home #16 consume the two
+  contracts; the monthly↔annual reconciliation is **proven** by the
+  integration test under matching filters; REST ≡ IPC by construction
+  plus the parity loop. The legacy differences are documented, not
+  hidden: `amtOpen` (never imported) and the single undated row
+  (counter only) — both pinned by the fixture. The fold's Rust-side
+  decisions (transfer disjunction, undated counting, per-flow FX)
+  are the reason the report is not a SQL view: a future SQL rewrite
+  must reproduce all three.

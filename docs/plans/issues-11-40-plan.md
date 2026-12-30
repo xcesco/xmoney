@@ -587,3 +587,76 @@ budget holds, the page chunk is lazy).
 Wave 2 is **closed** (#28, #30, #31 — all `ai:verified`); wave 3
 (EPIC Reports #27: #18 ∥ #19 → #20 → #21 → #24 → #25 → #26 → #22 →
 #23) is next under the standing «falli tutti» work order.
+
+### Wave 3 — #19 complete (2026-12-30); reporting cores in
+
+**#19 (reporting cores, ADR-037 — the wave-3 keystone)** — two
+shared Rust services behind matching REST/Tauri contracts, the
+foundation #20–#26 and Home #16 consume:
+
+- `GET /api/v1/owned/reports/activity` — the **flow report**:
+  month/category/payee/account/category-group axes (#28/#30 feed the
+  group axis and the classification filters), inclusive `from`/`to`
+  (reversed → 400), the account/category/payee/group/classification
+  id filters, `include_transfers` (default false — the annual
+  exclusions) and `include_investments` (default true — the annual
+  parity), and `base_currency` converting every flow with the newest
+  rate effective on **its own date**; per-currency subtotals (always
+  unconverted), the undated/transfer exclusion counters and the
+  `complete` flag. The fold is **Rust-side** (one fetch, then the
+  fold — the transfer disjunction, the undated counting and the
+  per-flow FX are fold-time decisions, ADR-037).
+- `GET /api/v1/owned/reports/balances?as_of=` — the **position
+  report**: the per-account ledger replay up to `as_of` (required;
+  empty → 400), closed accounts included, undated sentinel rows
+  included (reconcilable with `v_SALDI_CONTO`/the accounts page),
+  one dated rate at `as_of` (a valuation, not a flow). `ACCT.amtOpen`
+  documented as never-imported — the legacy difference. The
+  securities side reuses the portfolio core: no second valuation
+  engine.
+- Desktop: `owned_report_activity`/`owned_report_balances` call the
+  **same** service functions → REST ≡ IPC by construction (lockstep
+  99 → 101; the tauri parity loop pins the contract).
+- Classification rules documented one by one (the acceptance list):
+  transfers = pair leg OR `Trasf.%` name (the `v_RENDCONTO_ANNUALE`
+  disjunction — Σ months reconcile with the annual under matching
+  filters); opening balances never imported; split parents never
+  double-counted; refunds/fees ordinary signed flows; investment
+  principal in by default; voided honest-empty (no such status);
+  undated counter-only; scheduled projections stay the schedule
+  page's concern.
+- FX: dated `fx_rates` timelines, **never future** (the fixture's
+  guard pins it); unresolvable → counters + subtotals with
+  `complete=false`.
+- Synthetic fixture `tests/fixtures/money_reports.sqlite` (via
+  `scripts/make_reports_db.py`, expected totals derived in its
+  comments): the monthly↔annual reconciliation, dated FX (a
+  superseded rate, the future guard, the fixed pre-euro ITL rate), a
+  closed account with the never-imported `amtOpen`, a transfer pair,
+  an undated sentinel, a security transaction with a commission and
+  a TEST currency with no rate.
+- `/reports` UI: the flow section (controls, totals row, exclusion
+  counters, subtotals, incomplete warning) + the position section
+  (as-of, per-account balances, closed badge, base column) driven by
+  a shared base-currency selector; the annual/balances/portfolio
+  sections stay verbatim (`portfolioValue`/`latestReport` untouched —
+  #20/#16 keep consuming them). it/en (~30 keys × 2 dictionaries),
+  both themes.
+
+Tests: cargo workspace 255 → **269** (7 unit + 5 integration + 2 api,
+plain AND JRE-augmented runs green) · desktop **6** · vitest 371 →
+**376** (the reports spec 6 → 11, 31 files) · e2e 64 → **65** ·
+smoke 113 → **117** · schema version **14** (no migration) ·
+version 0.1.0.
+
+**Post-#19 baseline**: cargo workspace 269 · desktop 6 · vitest 376
+(31 files) · e2e 65 · smoke 117 · desktop commands 101 · schema
+version 14 · version 0.1.0 · initial bundle **729.33 kB** (warn-only
+against the 600 kB line — +4.77 kB over #31's 724.56 kB from the
+~30×2 new i18n keys; the 1 MB error budget holds, the reports chunk
+is lazy).
+
+Next: **#18** (the report catalog — the same ReportsComponent gains
+the «Spese personali / Disponibilità / Rendiconti mensili /
+Preferiti» grouping, per-report controls and the persisted favorites;
+it deep-links from #13/#16).

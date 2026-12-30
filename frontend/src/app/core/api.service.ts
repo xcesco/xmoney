@@ -79,6 +79,10 @@ import {
   ImportConfirmOutput,
   ImportJobView,
   ImportLineage,
+  ReportActivity,
+  ReportActivityParams,
+  ReportBalances,
+  ReportBalancesParams,
 } from './models';
 
 const API_BASE = '/api/v1';
@@ -431,6 +435,45 @@ export class ApiService {
   /** Per-year income/expense/net aggregates, newest year first. */
   ownedAnnualReports(): Observable<AnnualReport[]> {
     return this.http.get<AnnualReport[]>(`${API_BASE}/owned/reports/annual`);
+  }
+
+  /** The flow report (issue #19): the ledger folded into one row per
+   * grouping axis over an inclusive date window, optionally converted
+   * to a base currency with each flow's own dated rate. */
+  ownedReportActivity(params: ReportActivityParams = {}): Observable<ReportActivity> {
+    let httpParams = new HttpParams();
+    if (params.from !== undefined) httpParams = httpParams.set('from', params.from);
+    if (params.to !== undefined) httpParams = httpParams.set('to', params.to);
+    if (params.groupBy !== undefined) httpParams = httpParams.set('group_by', params.groupBy);
+    if (params.account !== undefined) httpParams = httpParams.set('account', params.account);
+    if (params.category !== undefined) httpParams = httpParams.set('category', params.category);
+    if (params.payee !== undefined) httpParams = httpParams.set('payee', params.payee);
+    if (params.group !== undefined) httpParams = httpParams.set('group', params.group);
+    if (params.classification1 !== undefined)
+      httpParams = httpParams.set('classification_1', params.classification1);
+    if (params.classification2 !== undefined)
+      httpParams = httpParams.set('classification_2', params.classification2);
+    if (params.includeTransfers !== undefined)
+      httpParams = httpParams.set('include_transfers', params.includeTransfers);
+    if (params.includeInvestments !== undefined)
+      httpParams = httpParams.set('include_investments', params.includeInvestments);
+    if (params.baseCurrency !== undefined)
+      httpParams = httpParams.set('base_currency', params.baseCurrency);
+    return this.http.get<ReportActivity>(`${API_BASE}/owned/reports/activity`, {
+      params: httpParams,
+    });
+  }
+
+  /** The position report (issue #19): the per-account balances
+   * replayed at a required as-of date, optionally converted to a base
+   * currency with the newest rate effective on that date. */
+  ownedReportBalances(params: ReportBalancesParams): Observable<ReportBalances> {
+    let httpParams = new HttpParams().set('as_of', params.asOf);
+    if (params.baseCurrency !== undefined)
+      httpParams = httpParams.set('base_currency', params.baseCurrency);
+    return this.http.get<ReportBalances>(`${API_BASE}/owned/reports/balances`, {
+      params: httpParams,
+    });
   }
 
   // -- Schedule (Task 010) --------------------------------------------------

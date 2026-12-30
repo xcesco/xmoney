@@ -12,6 +12,8 @@ use xmoney_api::quotes::{QuoteConfig, QuoteRefreshService};
 use xmoney_api::{build_router, AppState, BackupConfig, ImportJobs};
 use xmoney_api::state::SourceSlot;
 use xmoney_core::market_data::MarketDataProvider;
+use xmoney_core::owned::OwnedAccess;
+use xmoney_core::reports::{ReportActivityQuery, ReportBalancesQuery};
 use xmoney_marketdata::fake::FakeProvider;
 use xmoney_persistence::{OwnedDatabase, SqliteDatabase};
 
@@ -459,6 +461,9 @@ async fn openapi_and_swagger_ui() {
         "/api/v1/owned/groups/{id}",
         // Reports (Task 009):
         "/api/v1/owned/reports/annual",
+        // Reports (issue #19): flow report + position report.
+        "/api/v1/owned/reports/activity",
+        "/api/v1/owned/reports/balances",
     ] {
         assert!(paths.contains_key(path), "missing {path}");
     }
@@ -475,6 +480,11 @@ async fn openapi_and_swagger_ui() {
         "AnnualReport",
         "GroupInput",
         "OwnedGroup",
+        "ReportActivity",
+        "ReportActivityRow",
+        "ReportCurrencySubtotal",
+        "ReportBalances",
+        "ReportAccountBalance",
     ] {
         assert!(schemas.contains_key(schema), "missing schema {schema}");
     }
@@ -1727,6 +1737,136 @@ async fn owned_annual_reports_endpoint() {
     assert_eq!(y2001["income"], 0.0);
     assert_eq!(y2001["expenses"], -97000.0);
     assert_eq!(y2001["net"], -97000.0);
+}
+
+/// A fresh owned database ETL-migrated from the fixture, returned
+/// together with the router serving it — the issue #19 endpoint tests
+/// compare the HTTP body against the **same** owned database read
+/// directly through the service (REST == IPC parity).
+fn reports_app(tag: &str) -> (axum::Router, OwnedDatabase) {
+    let path = std::env::temp_dir().join(format!("xmoney-api-{tag}-{}.sqlite", std::process::id()));
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+    let owned = OwnedDatabase::open(&path).expect("owned database must open");
+    let app = test_app_with(owned.clone());
+    (app, owned)
+}
+
+/// The owned `currencies.id` of a source handle (the ETL assigns
+/// autoincrement ids, so a handle is never an id).
+fn owned_currency_id(owned: &OwnedDatabase, handle: i64) -> i64 {
+    let conn = owned.connect().expect("owned connection");
+    conn.query_row(
+        "SELECT id FROM currencies WHERE source_id = ?1",
+        [handle],
+        |r| r.get(0),
+    )
+    .unwrap_or_else(|e| panic!("currency handle {handle} missing: {e}"))
+}
+
+/// Issue #19 over HTTP: the flow report's REST body is byte-identical
+/// to the direct service call, the grouping axis is validated, and the
+/// date window rejects a reversed range.
+#[tokio::test]
+async fn owned_report_activity_endpoint() {
+    let (app, owned) = reports_app("report-activity");
+
+    // Empty owned database → an empty report, not an error.
+    let (status, body) = get(app.clone(), "/api/v1/owned/reports/activity").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["rows"].as_array().unwrap().len(), 0);
+    assert_eq!(body["operations"], 0);
+    assert_eq!(body["complete"], true, "no base currency → trivially complete");
+
+    let (status, _) = post(app.clone(), "/api/v1/owned/etl").await;
+    assert_eq!(status, StatusCode::OK);
+
+    // REST == direct service (the same owned database, month grouping).
+    let (status, http) = get(app.clone(), "/api/v1/owned/reports/activity").await;
+    assert_eq!(status, StatusCode::OK);
+    let q = ReportActivityQuery::new(None, None, None, None, None, None, None, None, None, None, None, None)
+        .expect("query");
+    let direct = serde_json::to_value(owned.report_activity(&q).expect("activity")).expect("json");
+    assert_eq!(http, direct, "the REST body mirrors the service exactly");
+    assert!(http["rows"].as_array().unwrap().len() > 0);
+
+    // The category axis groups by label (one row per category).
+    let (status, body) = get(app.clone(), "/api/v1/owned/reports/activity?group_by=category").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["rows"].as_array().unwrap().len() > 0);
+    assert!(body["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r["category_name"].is_string()));
+
+    // A bad axis and a reversed range are 400s (the validation lives
+    // in the query constructor, surfaced through the error envelope).
+    let (status, _) = get(app.clone(), "/api/v1/owned/reports/activity?group_by=banana").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) =
+        get(app.clone(), "/api/v1/owned/reports/activity?from=2026-02-01&to=2026-01-01").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// Issue #19 over HTTP: the position report's REST body mirrors the
+/// service, the as-of date replays the ledger, and the base currency
+/// converts each balance with the newest dated rate (an unrateable
+/// currency stays `None` and flags the report incomplete).
+#[tokio::test]
+async fn owned_report_balances_endpoint() {
+    let (app, owned) = reports_app("report-balances");
+
+    // as_of is required: a missing one is a 400 (the portfolio
+    // precedent — a position report is always a valuation at a date).
+    let (status, _) = get(app.clone(), "/api/v1/owned/reports/balances").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Empty owned database at a date → an empty report, not an error.
+    let (status, body) = get(app.clone(), "/api/v1/owned/reports/balances?as_of=2026-06-01").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["rows"].as_array().unwrap().len(), 0);
+
+    let (status, _) = post(app.clone(), "/api/v1/owned/etl").await;
+    assert_eq!(status, StatusCode::OK);
+
+    // REST == direct service (no base currency).
+    let (status, http) = get(app.clone(), "/api/v1/owned/reports/balances?as_of=2026-06-01").await;
+    assert_eq!(status, StatusCode::OK);
+    let q = ReportBalancesQuery::new(Some("2026-06-01".into()), None).expect("query");
+    let direct = serde_json::to_value(owned.report_balances(&q).expect("balances")).expect("json");
+    assert_eq!(http, direct);
+    assert_eq!(http["complete"], true);
+
+    // Base currency EUR: the ITL account converts (÷ the fixed
+    // pre-euro rate), the TEST account has no rate → None + incomplete.
+    let eur = owned_currency_id(&owned, 43);
+    let uri = format!("/api/v1/owned/reports/balances?as_of=2026-06-01&base_currency={eur}");
+    let (status, http) = get(app.clone(), &uri).await;
+    assert_eq!(status, StatusCode::OK);
+    let q = ReportBalancesQuery::new(Some("2026-06-01".into()), Some(eur)).expect("query");
+    let direct = serde_json::to_value(owned.report_balances(&q).expect("balances")).expect("json");
+    assert_eq!(http, direct);
+    assert_eq!(http["complete"], false, "the TEST currency has no rate");
+
+    let account = |name: &str| {
+        http["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["account_name"] == name)
+            .unwrap_or_else(|| panic!("account {name} missing"))
+            .clone()
+    };
+    let lire = account("Test lire");
+    assert_eq!(lire["closed"], true);
+    assert!(lire["balance_base"].is_number(), "ITL converts at the dated rate");
+    let altro = account("Test altro");
+    assert!(
+        altro["balance_base"].is_null(),
+        "the TEST currency has no rate → None"
+    );
 }
 
 // ---------------------------------------------------------------------------

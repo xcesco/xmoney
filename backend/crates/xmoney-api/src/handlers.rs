@@ -29,6 +29,9 @@ use xmoney_core::owned::{
 };
 use xmoney_core::EtlReport;
 use xmoney_core::portfolio::{HoldingLot, HoldingsReport, PortfolioHistory};
+use xmoney_core::reports::{
+    ReportActivity, ReportActivityQuery, ReportBalances, ReportBalancesQuery,
+};
 use xmoney_core::models::{
     DatabaseInfo, HealthCheck, HealthResponse, RecordPage, Relationship, SchemaDump, TableSchema,
     TableSummary,
@@ -1397,6 +1400,132 @@ pub async fn owned_annual_reports(
         blocking(move || owned.annual_reports())
             .await
             .map_err(api_error)?,
+    ))
+}
+
+/// Query parameters of `GET /owned/reports/activity`.
+#[derive(Deserialize, IntoParams)]
+pub struct ReportActivityParams {
+    /// Inclusive start date, ISO `YYYY-MM-DD` (omitted: the ledger's
+    /// beginning).
+    pub from: Option<String>,
+    /// Inclusive end date, ISO `YYYY-MM-DD` (omitted: the ledger's
+    /// end).
+    pub to: Option<String>,
+    /// Grouping axis: `month` (the default), `category`, `payee`,
+    /// `account` or `group`.
+    pub group_by: Option<String>,
+    /// Restrict to one account (owned handle).
+    pub account: Option<i64>,
+    /// Restrict to one category (owned handle).
+    pub category: Option<i64>,
+    /// Restrict to one payee (owned handle).
+    pub payee: Option<i64>,
+    /// Restrict to one category group (owned handle).
+    pub group: Option<i64>,
+    /// Restrict to one classification-1 item (owned handle).
+    pub classification_1: Option<i64>,
+    /// Restrict to one classification-2 item (owned handle).
+    pub classification_2: Option<i64>,
+    /// Include the transfer legs (default `false` — the annual
+    /// exclusions).
+    pub include_transfers: Option<bool>,
+    /// Include the security-linked transactions (default `true`).
+    pub include_investments: Option<bool>,
+    /// The base currency (owned `currencies.id`): every flow is
+    /// converted with the newest rate effective on its own date.
+    /// Omitted = unconverted sums (the annual view).
+    pub base_currency: Option<i64>,
+}
+
+/// `GET /api/v1/owned/reports/activity` — the flow report (issue
+/// #19): the ledger folded into one row per grouping axis value over
+/// an inclusive date window, with the transfer/undated exclusion
+/// counters and (optionally) per-currency unconverted subtotals. The
+/// raw sums are exact integer arithmetic; the base conversion applies
+/// the newest dated rate per flow and never a future quote. Σ months
+/// reconciles with [`owned_annual_reports`] under matching filters.
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/reports/activity",
+    tag = "owned",
+    params(ReportActivityParams),
+    responses(
+        (status = 200, description = "The aggregated flow report", body = ReportActivity),
+        (status = 400, description = "Invalid input (bad dates, range or group_by)", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_report_activity(
+    State(state): State<AppState>,
+    Query(params): Query<ReportActivityParams>,
+) -> Result<Json<ReportActivity>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(
+        blocking(move || {
+            ReportActivityQuery::new(
+                params.from,
+                params.to,
+                params.group_by,
+                params.account,
+                params.category,
+                params.payee,
+                params.group,
+                params.classification_1,
+                params.classification_2,
+                params.include_transfers,
+                params.include_investments,
+                params.base_currency,
+            )
+            .and_then(|query| owned.report_activity(&query))
+        })
+        .await
+        .map_err(api_error)?,
+    ))
+}
+
+/// Query parameters of `GET /owned/reports/balances`.
+#[derive(Deserialize, IntoParams)]
+pub struct ReportBalancesParams {
+    /// The as-of date, ISO `YYYY-MM-DD` (**required** — the position
+    /// report is always a valuation at a date; an empty string is
+    /// absent and rejected, the `GET /owned/portfolio?as_of=`
+    /// precedent).
+    pub as_of: Option<String>,
+    /// The base currency (owned `currencies.id`): every balance is
+    /// converted with the newest rate effective on the as-of date.
+    /// Omitted = the native-currency balances only.
+    pub base_currency: Option<i64>,
+}
+
+/// `GET /api/v1/owned/reports/balances` — the position report (issue
+/// #19): the per-account ledger replay at a **required** as-of date,
+/// with the account kind and currency identity, and (optionally) the
+/// converted balance. `complete` is false when a currency has no rate
+/// on the as-of date (its `balance_base` stays `None`).
+#[utoipa::path(
+    get,
+    path = "/api/v1/owned/reports/balances",
+    tag = "owned",
+    params(ReportBalancesParams),
+    responses(
+        (status = 200, description = "The per-account balances at the as-of date", body = ReportBalances),
+        (status = 400, description = "Invalid input (missing/malformed as_of)", body = ErrorResponse),
+        (status = 500, description = "Unexpected error", body = ErrorResponse),
+    )
+)]
+pub async fn owned_report_balances(
+    State(state): State<AppState>,
+    Query(params): Query<ReportBalancesParams>,
+) -> Result<Json<ReportBalances>, ErrorResponse> {
+    let owned = state.owned.clone();
+    Ok(Json(
+        blocking(move || {
+            ReportBalancesQuery::new(params.as_of, params.base_currency)
+                .and_then(|query| owned.report_balances(&query))
+        })
+        .await
+        .map_err(api_error)?,
     ))
 }
 

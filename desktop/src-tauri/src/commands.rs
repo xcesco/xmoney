@@ -1,6 +1,6 @@
 //! The typed IPC command surface (issue #2, item 3).
 //!
-//! One `#[tauri::command]` per frontend API method — the same 99
+//! One `#[tauri::command]` per frontend API method — the same 101
 //! operations the REST handlers serve, calling the **same** core
 //! services and the **same** transport-neutral [`ApiError`] codes, so
 //! the frontend's error branches (`isSourceMissing`, the 409/404/422
@@ -57,6 +57,7 @@ use xmoney_core::owned::{
     TransactionSplit, TransactionStatus,
 };
 use xmoney_core::portfolio::{HoldingLot, HoldingsReport, PortfolioHistory};
+use xmoney_core::reports::{ReportActivity, ReportActivityQuery, ReportBalances, ReportBalancesQuery};
 
 /// A command's result: the same payload-or-`ApiError` pair the HTTP
 /// adapter answers with (its status map lives in `xmoney-api`).
@@ -556,6 +557,60 @@ pub async fn remove_split(state: State<'_, AppState>, id: i64) -> CmdResult<()> 
 pub async fn owned_annual_reports(state: State<'_, AppState>) -> CmdResult<Vec<AnnualReport>> {
     let owned = state.owned.clone();
     run(move || owned.annual_reports()).await
+}
+
+// -- Reports (issue #19 — flow & position reports) ---------------------------
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn owned_report_activity(
+    state: State<'_, AppState>,
+    from: Option<String>,
+    to: Option<String>,
+    group_by: Option<String>,
+    account: Option<i64>,
+    category: Option<i64>,
+    payee: Option<i64>,
+    group: Option<i64>,
+    classification_1: Option<i64>,
+    classification_2: Option<i64>,
+    include_transfers: Option<bool>,
+    include_investments: Option<bool>,
+    base_currency: Option<i64>,
+) -> CmdResult<ReportActivity> {
+    let owned = state.owned.clone();
+    run(move || {
+        ReportActivityQuery::new(
+            from,
+            to,
+            group_by,
+            account,
+            category,
+            payee,
+            group,
+            classification_1,
+            classification_2,
+            include_transfers,
+            include_investments,
+            base_currency,
+        )
+        .and_then(|query| owned.report_activity(&query))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn owned_report_balances(
+    state: State<'_, AppState>,
+    as_of: Option<String>,
+    base_currency: Option<i64>,
+) -> CmdResult<ReportBalances> {
+    let owned = state.owned.clone();
+    run(move || {
+        ReportBalancesQuery::new(as_of, base_currency)
+            .and_then(|query| owned.report_balances(&query))
+    })
+    .await
 }
 
 // -- Schedule (Task 010) -----------------------------------------------------

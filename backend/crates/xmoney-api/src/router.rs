@@ -144,6 +144,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/owned/sic-mappings", get(handlers::owned_sic_mappings))
         // Reports (Task 009): per-year income/expense/net aggregates.
         .route("/owned/reports/annual", get(handlers::owned_annual_reports))
+        // Reports (issue #19): the flow report (period activity,
+        // grouped + filtered + optionally base-converted) and the
+        // position report (per-account balances at an as-of date).
+        .route("/owned/reports/activity", get(handlers::owned_report_activity))
+        .route("/owned/reports/balances", get(handlers::owned_report_balances))
         // Recurrences & schedule (Task 010): rules, occurrences
         // (record/skip/move), pause/resume and the cash-flow projection.
         .route("/owned/recurrences", get(handlers::owned_recurrences))

@@ -46,6 +46,7 @@ use xmoney_core::portfolio::{
     ConsolidatedHolding, HoldingLot, HoldingPosition, HoldingsReport, LotEvent, LotTxn,
     PortfolioHistory, PortfolioHistoryPoint, PortfolioTotals, QTY_EPS, replay_lots,
 };
+use xmoney_core::reports::{ReportActivity, ReportActivityQuery, ReportBalances, ReportBalancesQuery};
 use xmoney_core::repository::normalise_date;
 use xmoney_core::{Error, Result};
 
@@ -1278,6 +1279,17 @@ impl OwnedAccess for OwnedDatabase {
             });
         }
         Ok(out)
+    }
+
+    // The reporting queries (issue #19) live in `reports.rs` — a
+    // second impl block would conflict (E0119 is trait+type level),
+    // so the trait delegates to the module's free functions.
+    fn report_activity(&self, q: &ReportActivityQuery) -> Result<ReportActivity> {
+        crate::reports::activity(self, q)
+    }
+
+    fn report_balances(&self, q: &ReportBalancesQuery) -> Result<ReportBalances> {
+        crate::reports::balances(self, q)
     }
 
     fn set_transaction_status(&self, id: i64, status: TransactionStatus) -> Result<OwnedTransaction> {

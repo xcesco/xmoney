@@ -13,7 +13,8 @@ use crate::handlers::{
     __path_owned_account_reopen, __path_owned_account_update, __path_owned_accounts,
     __path_owned_currencies, __path_owned_currency_create,
     __path_owned_backups, __path_owned_backup_create, __path_owned_backup_restore,
-    __path_owned_annual_reports, __path_owned_budget_create, __path_owned_budget_item_create,
+    __path_owned_annual_reports, __path_owned_report_activity, __path_owned_report_balances,
+    __path_owned_budget_create, __path_owned_budget_item_create,
     __path_owned_budget_item_remove, __path_owned_budget_item_update, __path_owned_budget_remove,
     __path_owned_budget_update, __path_owned_budget_variance, __path_owned_budgets,
     __path_owned_categories, __path_owned_category_create, __path_owned_category_remove,
@@ -80,6 +81,9 @@ use xmoney_core::portfolio::{
     ConsolidatedHolding, HoldingLot, HoldingPosition, HoldingsReport, LotStatus, PortfolioHistory,
     PortfolioHistoryPoint, PortfolioTotals,
 };
+use xmoney_core::reports::{
+    ReportAccountBalance, ReportActivity, ReportActivityRow, ReportBalances, ReportCurrencySubtotal,
+};
 
 /// The OpenAPI 3 document of the XMoney API.
 #[derive(OpenApi)]
@@ -130,6 +134,8 @@ use xmoney_core::portfolio::{
         owned_backup_create,
         owned_backup_restore,
         owned_annual_reports,
+        owned_report_activity,
+        owned_report_balances,
         owned_account_create,
         owned_account_update,
         owned_account_close,
@@ -314,6 +320,11 @@ use xmoney_core::portfolio::{
         PortfolioHistory,
         PortfolioHistoryPoint,
         PortfolioTotals,
+        ReportActivity,
+        ReportActivityRow,
+        ReportCurrencySubtotal,
+        ReportBalances,
+        ReportAccountBalance,
         EtlReport,
         EtlTableMigration,
         EtlCheck,
