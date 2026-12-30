@@ -178,13 +178,15 @@ describe('TransactionsComponent', () => {
   });
 
   // The accounts page deep-links here with `?account=<id>`, the
-  // account-history report with `?from=`/`?to=` and the dashboard's
+  // account-history report with `?from=`/`?to=`, the categories page's
+  // activity link with `?category=<id>` (issue #29) and the dashboard's
   // record shortcut with `?new=1` (issue #13); the fake route exposes
   // whatever the current test sets before creating the component
   // (null = no query param, the default for every other test).
   let queryAccount: string | null = null;
   let queryFrom: string | null = null;
   let queryTo: string | null = null;
+  let queryCategory: string | null = null;
   let queryNew: string | null = null;
 
   beforeEach(() => {
@@ -192,6 +194,7 @@ describe('TransactionsComponent', () => {
     queryAccount = null;
     queryFrom = null;
     queryTo = null;
+    queryCategory = null;
     queryNew = null;
     TestBed.configureTestingModule({
       imports: [TransactionsComponent, HttpClientTestingModule],
@@ -209,9 +212,11 @@ describe('TransactionsComponent', () => {
                       ? queryFrom
                       : key === 'to'
                         ? queryTo
-                        : key === 'new'
-                          ? queryNew
-                          : null,
+                        : key === 'category'
+                          ? queryCategory
+                          : key === 'new'
+                            ? queryNew
+                            : null,
               },
             },
           },
@@ -419,6 +424,134 @@ describe('TransactionsComponent', () => {
 
     const root = fixture.nativeElement as HTMLElement;
     expect(root.querySelectorAll('[data-testid="transaction-row"]').length).toBe(1);
+  });
+
+  it('seeds the category filter from the ?category= deep link (issue #29)', () => {
+    queryCategory = '10';
+    const fixture = TestBed.createComponent(TransactionsComponent);
+    flushDropdowns();
+
+    // The first register query must already carry the seeded filter —
+    // and NOT the subtree expansion (the displayed count is direct-only,
+    // so the default register matches it by construction).
+    const request = http.expectOne((candidate) => candidate.url === '/api/v1/owned/transactions');
+    expect(request.request.params.get('category')).toBe('10');
+    expect(request.request.params.has('subtree')).toBe(false);
+    request.flush(pageOf([ROW_A, ROW_B], 2));
+    fixture.detectChanges();
+
+    const root = fixture.nativeElement as HTMLElement;
+    // A selected category offers the explicit descendants opt-in.
+    expect(root.querySelector('[data-testid="filter-subtree"]')).not.toBeNull();
+  });
+
+  it('expands the category filter to its subtree on demand (issue #29)', () => {
+    queryCategory = '10';
+    const fixture = TestBed.createComponent(TransactionsComponent);
+    flushDropdowns();
+    http
+      .expectOne((candidate) => candidate.url === '/api/v1/owned/transactions')
+      .flush(pageOf([ROW_A, ROW_B], 2));
+    fixture.detectChanges();
+
+    const root = fixture.nativeElement as HTMLElement;
+    // The checkbox lives inside the mat-checkbox host — click its input
+    // (the dead zone between circle and label, the #13 family).
+    const checkbox = root.querySelector<HTMLInputElement>(
+      '[data-testid="filter-subtree"] input',
+    )!;
+    checkbox.click();
+    fixture.detectChanges();
+
+    const expanded = http.expectOne(
+      (candidate) => candidate.url === '/api/v1/owned/transactions',
+    );
+    expect(expanded.request.params.get('category')).toBe('10');
+    expect(expanded.request.params.get('subtree')).toBe('true');
+    expanded.flush(pageOf([ROW_A, ROW_B], 2));
+    fixture.detectChanges();
+
+    // Unticking drops the param again (never `subtree=false` on the wire).
+    checkbox.click();
+    fixture.detectChanges();
+    const direct = http.expectOne(
+      (candidate) => candidate.url === '/api/v1/owned/transactions',
+    );
+    expect(direct.request.params.has('subtree')).toBe(false);
+    direct.flush(pageOf([ROW_A, ROW_B], 2));
+    fixture.detectChanges();
+  });
+
+  it('resets the subtree opt-in when the category changes (issue #29)', () => {
+    queryCategory = '10';
+    const fixture = TestBed.createComponent(TransactionsComponent);
+    flushDropdowns();
+    http
+      .expectOne((candidate) => candidate.url === '/api/v1/owned/transactions')
+      .flush(pageOf([ROW_A, ROW_B], 2));
+    fixture.detectChanges();
+
+    // Switch the category through the real select (selectionChange is
+    // where the reset lives): open the panel, pick Stipendio (id 12).
+    const root = fixture.nativeElement as HTMLElement;
+    (root.querySelector('[data-testid="filter-category"]') as HTMLElement).click();
+    fixture.detectChanges();
+    const option = Array.from(document.querySelectorAll<HTMLElement>('.mat-mdc-option')).find(
+      (candidate) => normalize(candidate.textContent) === 'Stipendio',
+    )!;
+    option.click();
+    fixture.detectChanges();
+
+    const request = http.expectOne((candidate) => candidate.url === '/api/v1/owned/transactions');
+    expect(request.request.params.get('category')).toBe('12');
+    // A previously ticked opt-in never leaks onto the new category.
+    expect(request.request.params.has('subtree')).toBe(false);
+    request.flush(pageOf([ROW_B], 1));
+    fixture.detectChanges();
+  });
+
+  it('resets the subtree opt-in through the clear button (issue #29)', () => {
+    queryCategory = '10';
+    const fixture = TestBed.createComponent(TransactionsComponent);
+    flushDropdowns();
+    http
+      .expectOne((candidate) => candidate.url === '/api/v1/owned/transactions')
+      .flush(pageOf([ROW_A, ROW_B], 2));
+    fixture.detectChanges();
+
+    const root = fixture.nativeElement as HTMLElement;
+    root.querySelector<HTMLInputElement>('[data-testid="filter-subtree"] input')!.click();
+    fixture.detectChanges();
+    http
+      .expectOne((candidate) => candidate.url === '/api/v1/owned/transactions')
+      .flush(pageOf([ROW_A, ROW_B], 2));
+    fixture.detectChanges();
+
+    root.querySelector<HTMLButtonElement>('[data-testid="filters-clear"]')!.click();
+    fixture.detectChanges();
+
+    const request = http.expectOne((candidate) => candidate.url === '/api/v1/owned/transactions');
+    expect(request.request.params.has('category')).toBe(false);
+    expect(request.request.params.has('subtree')).toBe(false);
+    request.flush(pageOf([ROW_A, ROW_B], 2));
+    fixture.detectChanges();
+
+    // No category selected → the checkbox is gone entirely.
+    expect(root.querySelector('[data-testid="filter-subtree"]')).toBeNull();
+  });
+
+  it('renders the no-results state for a category with zero transactions (issue #29)', () => {
+    queryCategory = '12';
+    const fixture = TestBed.createComponent(TransactionsComponent);
+    flushDropdowns();
+    const request = http.expectOne((candidate) => candidate.url === '/api/v1/owned/transactions');
+    expect(request.request.params.get('category')).toBe('12');
+    request.flush(pageOf([], 0));
+    fixture.detectChanges();
+
+    const root = fixture.nativeElement as HTMLElement;
+    expect(normalize(root.textContent)).toContain('Nessun movimento');
+    expect(root.querySelectorAll('[data-testid="transaction-row"]').length).toBe(0);
   });
 
   it('auto-opens the entry dialog on ?new=1 (dashboard shortcut, issue #13)', async () => {

@@ -129,12 +129,32 @@
               </div>
             </td>
             <td class="group-cell" data-testid="category-group">{{ groupLabelFor(row.category) }}</td>
-            <td class="num">{{ row.category.transaction_count }}</td>
+            <td class="num">
+              <!-- Issue #29: the count IS the deep link — a text-looking
+                   button opening the register on this category (stable
+                   id, direct-only by default: the count matches). -->
+              <button
+                type="button"
+                class="count-link"
+                data-testid="category-activity"
+                [attr.data-id]="row.category.id"
+                [attr.aria-label]="
+                  settings.t('categories.goToActivity', { name: row.category.name })
+                "
+                [matTooltip]="
+                  settings.t('categories.goToActivity', { name: row.category.name })
+                "
+                (click)="goToActivity(row.category)"
+              >
+                {{ row.category.transaction_count }}
+              </button>
+            </td>
             <td class="actions">
               <button
                 mat-icon-button
                 type="button"
                 [matTooltip]="settings.t('categories.edit')"
+                [attr.aria-label]="settings.t('categories.edit')"
                 (click)="openCategoryDialog(row.category)"
                 data-testid="category-edit"
               >
@@ -143,7 +163,32 @@
               <button
                 mat-icon-button
                 type="button"
+                [matTooltip]="settings.t('categories.move')"
+                [attr.aria-label]="settings.t('categories.move')"
+                (click)="openMoveDialog(row.category)"
+                data-testid="category-move"
+              >
+                <span class="material-symbols-outlined" aria-hidden="true">open_with</span>
+              </button>
+              <button
+                mat-icon-button
+                type="button"
+                [matTooltip]="
+                  settings.t('categories.goToActivity', { name: row.category.name })
+                "
+                [attr.aria-label]="
+                  settings.t('categories.goToActivity', { name: row.category.name })
+                "
+                (click)="goToActivity(row.category)"
+                data-testid="category-go"
+              >
+                <span class="material-symbols-outlined" aria-hidden="true">open_in_new</span>
+              </button>
+              <button
+                mat-icon-button
+                type="button"
                 [matTooltip]="settings.t('categories.delete')"
+                [attr.aria-label]="settings.t('categories.delete')"
                 (click)="deleteCategory(row.category)"
                 data-testid="category-delete"
               >

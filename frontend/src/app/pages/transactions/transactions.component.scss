@@ -48,6 +48,12 @@
     font-size: 1.15em;
     vertical-align: -0.15em;
   }
+
+  // Issue #29: the descendants opt-in rides the toolbar beside the
+  // category select — content width, never a wrapping flex basis.
+  .filter-subtree {
+    flex: 0 0 auto;
+  }
 }
 
 // --- States (loading / error / empty) -----------------------------------------

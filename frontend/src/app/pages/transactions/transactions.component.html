@@ -44,7 +44,7 @@
       <mat-label>{{ settings.t('transactions.filter.category') }}</mat-label>
       <mat-select
         [value]="categoryFilter()"
-        (selectionChange)="categoryFilter.set($event.value); applyFilters()"
+        (selectionChange)="categoryFilter.set($event.value); subtreeFilter.set(false); applyFilters()"
         data-testid="filter-category"
       >
         <xm-icon [icon]="'entity:category'" [size]="20" [decorative]="true" matPrefix />
@@ -54,6 +54,20 @@
         }
       </mat-select>
     </mat-form-field>
+
+    <!-- Issue #29: the categories page's count is direct-only, so the
+         deep link matches it by default; the subtree expansion is the
+         explicit opt-in, offered only while a category is selected. -->
+    @if (categoryFilter() !== null) {
+      <mat-checkbox
+        class="filter-subtree"
+        data-testid="filter-subtree"
+        [checked]="subtreeFilter()"
+        (change)="subtreeFilter.set($event.checked); applyFilters()"
+      >
+        {{ settings.t('transactions.filter.subtree') }}
+      </mat-checkbox>
+    }
 
     <mat-form-field subscriptSizing="dynamic">
       <mat-label>{{ settings.t('transactions.filter.payee') }}</mat-label>

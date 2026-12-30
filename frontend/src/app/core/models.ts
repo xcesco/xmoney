@@ -461,6 +461,8 @@ export interface OwnedTransactionPage {
 export interface OwnedTransactionParams {
   account?: number;
   category?: number;
+  /** Expand the category filter to the category's full subtree (issue #29). */
+  subtree?: boolean;
   payee?: number;
   /** Restrict to one classification-1 item (issue #30). */
   classification1?: number;

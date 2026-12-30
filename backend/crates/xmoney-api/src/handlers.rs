@@ -678,6 +678,9 @@ pub struct OwnedTransactionsParams {
     pub account: Option<i64>,
     /// Restrict to one category (owned handle).
     pub category: Option<i64>,
+    /// Expand the category filter to the category's full subtree
+    /// (issue #29); a no-op without `category`.
+    pub subtree: Option<bool>,
     /// Restrict to one payee (owned handle).
     pub payee: Option<i64>,
     /// Restrict to one classification-1 item (owned handle, issue
@@ -736,6 +739,7 @@ pub async fn owned_transactions(
                 params.limit,
                 params.offset,
             )
+            .map(|query| query.with_category_subtree(params.subtree.unwrap_or(false)))
             .and_then(|query| owned.owned_transactions(&query))
         })
         .await

@@ -334,6 +334,7 @@ export class TauriApiService extends ApiService {
       pick(params, [
         'account',
         'category',
+        'subtree',
         'payee',
         'classification1',
         'classification2',

@@ -321,6 +321,7 @@ pub async fn owned_transactions(
     state: State<'_, AppState>,
     account: Option<i64>,
     category: Option<i64>,
+    subtree: Option<bool>,
     payee: Option<i64>,
     classification_1: Option<i64>,
     classification_2: Option<i64>,
@@ -346,6 +347,7 @@ pub async fn owned_transactions(
             limit,
             offset,
         )
+        .map(|query| query.with_category_subtree(subtree.unwrap_or(false)))
         .and_then(|query| owned.owned_transactions(&query))
     })
     .await

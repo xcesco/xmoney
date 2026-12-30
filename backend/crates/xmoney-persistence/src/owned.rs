@@ -4411,7 +4411,22 @@ fn owned_transaction_filters(q: &OwnedTransactionQuery) -> (String, Vec<SqlValue
         vals.push(SqlValue::Integer(v));
     }
     if let Some(v) = q.category {
-        cond.push_str(" AND t.category_id = ?");
+        if q.category_subtree {
+            // The subtree expansion (issue #29): a recursive walk of
+            // `categories.parent_id` — the same vocabulary as the
+            // create/update cycle guard and `collectDescendantIds` on
+            // the frontend. Direct-only stays the default (the
+            // categories page's count matches it).
+            cond.push_str(
+                " AND t.category_id IN (WITH RECURSIVE subtree(id) AS (\
+                 SELECT id FROM categories WHERE id = ? \
+                 UNION ALL \
+                 SELECT c.id FROM categories c JOIN subtree s ON c.parent_id = s.id) \
+                 SELECT id FROM subtree)",
+            );
+        } else {
+            cond.push_str(" AND t.category_id = ?");
+        }
         vals.push(SqlValue::Integer(v));
     }
     if let Some(v) = q.payee {
@@ -5442,6 +5457,63 @@ mod tests {
         // A whitespace-only memo filter is absent.
         let q = OwnedTransactionQuery::new(None, None, None, None, None, None, Some("   ".into()), None, None, None, None).unwrap();
         assert_eq!(q.memo, None);
+
+        cleanup(&path);
+    }
+
+    /// Issue #29: the category filter can expand to the full subtree
+    /// (a recursive walk of `parent_id`, the same vocabulary as the
+    /// cycle guard) — direct-only stays the default so the categories
+    /// page's count keeps matching the register.
+    #[test]
+    fn register_category_subtree_expansion() {
+        let path = temp_path("register-subtree");
+        let owned = OwnedDatabase::open(&path).expect("open");
+        {
+            let conn = owned.connect().expect("connect");
+            seed_register(&conn).expect("seed");
+            conn.execute_batch(
+                "INSERT INTO categories (id, source_id, name, parent_id, level)
+                 VALUES (10, 12, 'Alimentari', 1, 1), (11, 13, 'Supermercato', 10, 2);
+                 INSERT INTO transactions
+                   (id, source_id, account_id, category_id, payee_id, date,
+                    amount_minor, vat_minor, memo, status)
+                 VALUES
+                   (10, 1005, 1, 10, 1, '2026-03-01', -100000, NULL, 'pane', 'uncleared'),
+                   (11, 1006, 1, 11, 1, '2026-03-02', -200000, NULL, 'spesa grande', 'uncleared');",
+            )
+            .expect("seed hierarchy");
+        }
+        let ids = |q: &OwnedTransactionQuery| {
+            let page = owned.owned_transactions(q).expect("page");
+            (page.total, page.transactions.iter().map(|t| t.id).collect::<Vec<_>>())
+        };
+        let cat = |id: i64| {
+            OwnedTransactionQuery::new(None, Some(id), None, None, None, None, None, None, None, None, None)
+                .unwrap()
+        };
+
+        // The default is direct-only: the parent's own row, and the
+        // setter never mutates a query that was not asked to expand.
+        assert!(!cat(1).category_subtree);
+        assert_eq!(ids(&cat(1)), (1, vec![1]));
+
+        // Expanded: the whole subtree of «Spese» (1 → 10 → 11), dated
+        // rows newest first.
+        assert_eq!(
+            ids(&cat(1).with_category_subtree(true)),
+            (3, vec![11, 10, 1])
+        );
+        // A leaf's subtree is itself.
+        assert_eq!(ids(&cat(11).with_category_subtree(true)), (1, vec![11]));
+
+        // The flag without a category is a no-op (the full register).
+        let no_cat = OwnedTransactionQuery::new(
+            None, None, None, None, None, None, None, None, None, None, None,
+        )
+        .unwrap()
+        .with_category_subtree(true);
+        assert_eq!(ids(&no_cat), (7, vec![11, 10, 4, 3, 5, 1, 2]));
 
         cleanup(&path);
     }

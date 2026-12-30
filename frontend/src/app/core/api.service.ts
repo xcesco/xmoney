@@ -284,6 +284,7 @@ export class ApiService {
     let httpParams = new HttpParams();
     if (params.account !== undefined) httpParams = httpParams.set('account', params.account);
     if (params.category !== undefined) httpParams = httpParams.set('category', params.category);
+    if (params.subtree !== undefined) httpParams = httpParams.set('subtree', params.subtree);
     if (params.payee !== undefined) httpParams = httpParams.set('payee', params.payee);
     if (params.classification1 !== undefined)
       httpParams = httpParams.set('classification_1', params.classification1);

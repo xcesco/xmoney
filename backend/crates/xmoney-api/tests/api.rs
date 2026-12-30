@@ -993,6 +993,65 @@ async fn owned_transactions_filters_and_status() {
 }
 
 #[tokio::test]
+async fn owned_transactions_category_subtree() {
+    let app = fresh_app("register-subtree");
+    post(app.clone(), "/api/v1/owned/etl").await;
+
+    // The fixture's hierarchy: Alimentari (source_id 10) → Supermercato
+    // (11). TRN 1000/1004 reference 10, TRN 1003 references 11.
+    let (_, cats) = get(app.clone(), "/api/v1/owned/categories").await;
+    let owned_id = |name: &str| {
+        cats.as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == serde_json::json!(name))
+            .unwrap_or_else(|| panic!("category {name} missing"))["id"]
+            .as_i64()
+            .unwrap()
+    };
+    let alimentari = owned_id("Alimentari");
+    let supermercato = owned_id("Supermercato");
+
+    // The displayed count is direct-only (the categories page matches
+    // it by construction): `?category=` alone returns 2.
+    let (_, body) = get(
+        app.clone(),
+        &format!("/api/v1/owned/transactions?category={alimentari}"),
+    )
+    .await;
+    assert_eq!(body["total"], 2);
+
+    // Opt-in subtree expansion → the child's row joins (3 total).
+    let (_, body) = get(
+        app.clone(),
+        &format!("/api/v1/owned/transactions?category={alimentari}&subtree=true"),
+    )
+    .await;
+    assert_eq!(body["total"], 3);
+    let source_ids: Vec<i64> = body["transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["source_id"].as_i64().unwrap())
+        .collect();
+    for sid in [1000_i64, 1003, 1004] {
+        assert!(source_ids.contains(&sid), "source_id {sid} missing");
+    }
+
+    // A child without descendants expands to itself only.
+    let (_, body) = get(
+        app.clone(),
+        &format!("/api/v1/owned/transactions?category={supermercato}&subtree=true"),
+    )
+    .await;
+    assert_eq!(body["total"], 1);
+
+    // `subtree=true` without `category` is a no-op.
+    let (_, body) = get(app.clone(), "/api/v1/owned/transactions?subtree=true").await;
+    assert_eq!(body["total"], 7);
+}
+
+#[tokio::test]
 async fn owned_splits_and_dropdowns() {
     let app = fresh_app("splits");
     post(app.clone(), "/api/v1/owned/etl").await;

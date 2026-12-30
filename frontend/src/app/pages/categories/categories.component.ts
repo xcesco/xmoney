@@ -18,6 +18,7 @@ import { MatInput } from '@angular/material/input';
 import { MatProgressSpinner } from '@angular/material/progress-spinner';
 import { MatOption, MatSelect } from '@angular/material/select';
 import { MatTooltip } from '@angular/material/tooltip';
+import { Router } from '@angular/router';
 import { forkJoin } from 'rxjs';
 
 import { ApiService } from '../../core/api.service';
@@ -41,6 +42,11 @@ import {
   CategoryDialogData,
   CategoryDialogResult,
 } from './category-dialog.component';
+import {
+  CategoryMoveDialogComponent,
+  CategoryMoveDialogData,
+  CategoryMoveDialogResult,
+} from './category-move-dialog.component';
 import {
   ClassificationDialogComponent,
   ClassificationDialogData,
@@ -70,6 +76,18 @@ export type GroupFilter = 'all' | 'none' | number;
  * or the unmarked-only bucket.
  */
 export type TaxFilter = 'all' | 'marked' | 'unmarked';
+
+/** Runtime guard for the persisted group filter (a corrupt entry falls back). */
+export function isGroupFilter(value: unknown): value is GroupFilter {
+  return (
+    value === 'all' || value === 'none' || (typeof value === 'number' && Number.isFinite(value))
+  );
+}
+
+/** Runtime guard for the persisted id lists (the #14 family). */
+export function isNumberArray(value: unknown): value is number[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'number');
+}
 
 /** A node of the category tree (pure view model — tested directly). */
 export interface CategoryNode {
@@ -184,6 +202,7 @@ export class CategoriesComponent {
   private readonly snackbar = inject(MatSnackBar);
   private readonly confirmService = inject(ConfirmService);
   private readonly api = inject(ApiService);
+  private readonly router = inject(Router);
   // Captured once: `load()` also runs from subscribe callbacks, where no
   // injection context exists (NG0203 with the bare `takeUntilDestroyed()`).
   private readonly destroyRef = inject(DestroyRef);
@@ -200,13 +219,44 @@ export class CategoriesComponent {
 
   /**
    * The group filter (issue #28): `'all'` (default), `'none'` (the
-   * unassigned bucket) or a group id. Ephemeral — a view preference,
-   * not a persisted one.
+   * unassigned bucket) or a group id. Persisted since issue #29: the
+   * register deep link re-creates this component, and "preserve tree
+   * expansion, filters and focus on return" needs the choice to
+   * survive the navigation (the ADR-017 family).
    */
-  protected readonly groupFilter = signal<GroupFilter>('all');
+  protected readonly groupFilter = inject(UiPreferencesService).persistedSignal<GroupFilter>(
+    'categories.groupFilter',
+    'all',
+    { validate: isGroupFilter },
+  );
 
-  /** Ids of the expanded parent nodes (ephemeral — not persisted). */
-  protected readonly expanded = signal<ReadonlySet<number>>(new Set());
+  /**
+   * Ids of the expanded parent nodes — persisted for the same reason
+   * (issue #29): the toggle writes the array, the template reads the
+   * derived set. A corrupt entry falls back to "all collapsed".
+   */
+  private readonly expandedIds = inject(UiPreferencesService).persistedSignal<number[]>(
+    'categories.expanded',
+    [],
+    { validate: isNumberArray },
+  );
+
+  /** The expansion set the template and the flattener read. */
+  protected readonly expanded = computed(() => new Set(this.expandedIds()));
+
+  /**
+   * The category whose activity the user asked for before navigating
+   * to the register (issue #29): persisted so the focus restoration
+   * survives the route change, cleared once the row is focused.
+   */
+  private readonly activityTarget = inject(UiPreferencesService).persistedSignal<number | null>(
+    'categories.activityTarget',
+    null,
+    {
+      validate: (value): value is number | null =>
+        value === null || (typeof value === 'number' && Number.isFinite(value)),
+    },
+  );
 
   /** Persisted across sessions (ADR-017); the search box stays ephemeral. */
   protected readonly showHiddenPayees = inject(UiPreferencesService).persistedSignal<boolean>(
@@ -309,6 +359,9 @@ export class CategoriesComponent {
 
   constructor() {
     this.load();
+    // Issue #29 focus restoration: the retry chain covers the forkJoin
+    // and the render tick; a null target (the common case) no-ops.
+    this.restoreActivityFocus();
   }
 
   load(): void {
@@ -346,18 +399,80 @@ export class CategoriesComponent {
   }
 
   protected toggle(id: number): void {
-    const next = new Set(this.expanded());
+    const next = new Set(this.expandedIds());
     if (next.has(id)) next.delete(id);
     else next.add(id);
-    this.expanded.set(next);
+    this.expandedIds.set([...next]);
   }
 
   protected expandAll(): void {
-    this.expanded.set(new Set(this.expandable()));
+    this.expandedIds.set(this.expandable());
   }
 
   protected collapseAll(): void {
-    this.expanded.set(new Set());
+    this.expandedIds.set([]);
+  }
+
+  /**
+   * «Vai alla categoria» (issue #29): records the target — persisted,
+   * because the focus restoration has to survive the route change —
+   * and opens the register filtered on the stable category id. The
+   * default register filter is direct-only, matching the displayed
+   * count by construction; the descendants are the register's
+   * opt-in checkbox.
+   */
+  protected goToActivity(category: OwnedCategory): void {
+    this.activityTarget.set(category.id);
+    void this.router.navigate(['/transactions'], { queryParams: { category: category.id } });
+  }
+
+  /**
+   * Focuses the target row's count button once the table renders (the
+   * #15 retry-chain pattern: the signal write and the re-render are
+   * not ordered in the browser), then clears the target so a later
+   * reload never steals focus again.
+   */
+  private restoreActivityFocus(attempt = 0): void {
+    const target = this.activityTarget();
+    if (target === null) return;
+    const button = document.querySelector<HTMLButtonElement>(
+      `[data-testid="category-activity"][data-id="${target}"]`,
+    );
+    if (button !== null) {
+      button.focus();
+      this.activityTarget.set(null);
+      return;
+    }
+    // 80 × 25 ms = 2 s: the chain starts in the constructor, before
+    // the six-request forkJoin resolves — the window covers the load
+    // plus the render tick (the #15 pattern, widened for the page's
+    // heavier load and the e2e stack's slower first paint).
+    if (attempt >= 80) {
+      this.activityTarget.set(null);
+      return;
+    }
+    setTimeout(() => this.restoreActivityFocus(attempt + 1), 25);
+  }
+
+  /** Opens the move dialog (issue #29: «Sposta»). */
+  protected openMoveDialog(category: OwnedCategory): void {
+    const data: CategoryMoveDialogData = { category, categories: this.categories() };
+    const ref = this.dialog.open(CategoryMoveDialogComponent, {
+      width: 'min(420px, 92vw)',
+      data,
+    });
+    ref.afterClosed().subscribe((result: CategoryMoveDialogResult | undefined) => {
+      if (!result) return;
+      this.api.updateOwnedCategory(category.id, result.input).subscribe({
+        next: () => {
+          this.notify(this.settings.t('categories.moved'));
+          this.load();
+        },
+        // The picker excludes the cycle, so the 400 is a safety net;
+        // any failure reads the same generic message.
+        error: () => this.notify(this.settings.t('categories.actionFailed')),
+      });
+    });
   }
 
   /** The group name shown in the Raggruppamento column (`—` = none). */

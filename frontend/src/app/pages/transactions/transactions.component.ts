@@ -12,6 +12,7 @@ import { MatDialog } from '@angular/material/dialog';
 import { MatSnackBar } from '@angular/material/snack-bar';
 import { MatButton, MatIconButton } from '@angular/material/button';
 import { MatCard, MatCardContent } from '@angular/material/card';
+import { MatCheckbox } from '@angular/material/checkbox';
 import { MatFormField, MatLabel } from '@angular/material/form-field';
 import { MatInput } from '@angular/material/input';
 import { MatDivider } from '@angular/material/divider';
@@ -129,6 +130,7 @@ export function isColumnOrder(value: unknown): value is RegisterColumn[] {
     MatButton,
     MatCard,
     MatCardContent,
+    MatCheckbox,
     MatFormField,
     MatIconButton,
     MatInput,
@@ -192,6 +194,14 @@ export class TransactionsComponent {
 
   protected readonly accountFilter = signal<number | null>(null);
   protected readonly categoryFilter = signal<number | null>(null);
+  /**
+   * Expand the category filter to its full subtree (issue #29): the
+   * categories page's count is direct-only, so the deep link matches
+   * it by default and the descendants are the explicit opt-in. Only
+   * meaningful (and only rendered) while a category is selected —
+   * every selection change and the clear-all reset it.
+   */
+  protected readonly subtreeFilter = signal(false);
   protected readonly payeeFilter = signal<number | null>(null);
   protected readonly classification1Filter = signal<number | null>(null);
   protected readonly classification2Filter = signal<number | null>(null);
@@ -234,6 +244,7 @@ export class TransactionsComponent {
       this.classification1Filter() !== null ||
       this.classification2Filter() !== null ||
       this.statusFilter() !== null ||
+      this.subtreeFilter() ||
       this.memoQuery().trim().length > 0 ||
       this.fromFilter().trim().length > 0 ||
       this.toFilter().trim().length > 0,
@@ -274,6 +285,17 @@ export class TransactionsComponent {
     if (fromParam !== null) this.fromFilter.set(fromParam);
     const toParam = this.route.snapshot.queryParamMap.get('to');
     if (toParam !== null) this.toFilter.set(toParam);
+
+    // Deep link from the categories page (issue #29: "Vai alla
+    // categoria"): `?category=<id>` seeds the category filter before
+    // the first query. The subtree stays OFF — the displayed count is
+    // direct-only, so the default register matches it; the descendants
+    // are the toolbar checkbox's explicit opt-in.
+    const categoryParam = this.route.snapshot.queryParamMap.get('category');
+    if (categoryParam !== null) {
+      const id = Number(categoryParam);
+      if (Number.isFinite(id)) this.categoryFilter.set(id);
+    }
 
     // Filter dropdowns load once; the register itself loads per query.
     // The dropdowns are best-effort (a failure leaves them empty); the
@@ -343,6 +365,7 @@ export class TransactionsComponent {
   protected clearFilters(): void {
     this.accountFilter.set(null);
     this.categoryFilter.set(null);
+    this.subtreeFilter.set(false);
     this.payeeFilter.set(null);
     this.classification1Filter.set(null);
     this.classification2Filter.set(null);
@@ -456,6 +479,8 @@ export class TransactionsComponent {
       .ownedTransactions({
         account: this.accountFilter() ?? undefined,
         category: this.categoryFilter() ?? undefined,
+        subtree:
+          this.categoryFilter() !== null && this.subtreeFilter() ? true : undefined,
         payee: this.payeeFilter() ?? undefined,
         classification1: this.classification1Filter() ?? undefined,
         classification2: this.classification2Filter() ?? undefined,

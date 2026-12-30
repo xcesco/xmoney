@@ -217,6 +217,20 @@ body {
     border-color: color-mix(in srgb, var(--xmoney-negative) 45%, var(--xmoney-border));
   }
 }
+
+// Issue #29: the categories page's transaction count doubles as the
+// «Vai alla categoria» deep link — a text-looking button (the global
+// :focus-visible rule above gives it the focus ring). The component's
+// scss budget is frozen, so the rule lives here.
+.count-link {
+  background: none;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
 // --- Shell footer + phone adjustments (owned by the shell, global by design) --
 .shell-footer {
   display: flex;

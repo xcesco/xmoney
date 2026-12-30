@@ -2394,3 +2394,71 @@ stay deferred).
   **4.50 kB** compiled (the dot rule — warn-only vs 4 kB, the
   gallery/portfolio precedent accepts) · `overview.component.scss`
   under the 4 kB warn line.
+
+## Backend/frontend pitfalls (issue #29 — category activity & move, ADR-050)
+
+- **The subtree flag is a SETTER, not a constructor argument**:
+  `OwnedTransactionQuery::with_category_subtree(bool)` — the
+  eleven-argument `new` stays stable for every existing call site
+  (api tests, desktop command, persistence tests); the flag is a
+  no-op without `category`. Persistence expands the predicate with
+  `WITH RECURSIVE subtree(id)` over `categories.parent_id` — the
+  same vocabulary as the cycle guard and the frontend's
+  `collectDescendantIds`.
+- **The wire param is `subtree`, and the frontend never sends
+  `false`**: `OwnedTransactionsParams.subtree: Option<bool>` (REST)
+  / `subtree: Option<bool>` (the Tauri command — the command count
+  stays 105, one argument list grows). The register builds
+  `subtree: categoryFilter() !== null && subtreeFilter() ? true :
+  undefined` — absence IS direct-only, so the `?category=` deep
+  link matches the categories page's direct count out of the box.
+- **The register's `?category=` seed is a constructor read-once**
+  (the `?new=1`/schedule-prefill family, but from `queryParamMap`
+  before the first query); `selectionChange` and `clearFilters()`
+  reset `subtreeFilter`. The `filter-subtree` checkbox renders ONLY
+  while `categoryFilter() !== null`.
+- **The categories page's persisted state for #29**:
+  `categories.expanded` (a persisted `number[]` rehydrated into a
+  computed `Set`), `categories.groupFilter` and
+  `categories.activityTarget` (the ONE-SHOT focus target: the
+  navigation writes the id, the re-created component re-focuses the
+  matching `category-activity` button through a bounded retry chain
+  — 25 ms × 80 = 2 s, widened from 40 for the e2e stack's slower
+  first paint — then clears it to null). The tax filter and search
+  stay ephemeral (the #31 family).
+- **The move dialog ECHOES the whole `CategoryInput`** (the #31
+  trap: a PATCH of only `parent_id` would silently clear the group
+  assignment — `group_id: category.group_id` rides along); the
+  picker excludes the editing id AND its descendants
+  (`collectDescendantIds`), so cycles are unselectable client-side
+  and the server's level recompute stays the authority.
+- **Vitest traps hit**: the categories page describe needs
+  `provideRouter([])` (the component injects Router — NG0201
+  otherwise); the transactions spec's fake `ActivatedRoute`
+  `queryParamMap.get` dispatch chain needs the `category` key;
+  `document.querySelectorAll` for mat-options needs the
+  `<HTMLElement>` generic (TS2339 on Element.click); a
+  `vi.spyOn(router, 'navigate')` helper needs NO explicit
+  MockInstance annotation (inference beats a missing import).
+- **E2e traps hit**: the register's count lives in `.pager__count`
+  ONLY — the whole pager also carries «Pagina X di Y» digits; read
+  the span and `match(/\d+/)`. Return preservation drives
+  `page.goBack()` (SPA history re-creates the categories
+  component, which then reads the persisted expansion and runs the
+  focus chain); the count match is EXACT (`toBe(displayed)`, the
+  default is direct-only by construction) while the subtree is
+  `>=` (the real source's Alimentari may carry no descendants).
+  'Alimentari' (exact name) exists in BOTH sources; the deep leaf
+  and the move target are REAL_SOURCE ternaries.
+- **Smoke probe**: `?category=<id>&subtree=true` with the
+  value-regex tail (`grep -q "\"total\":[0-9]"` — bare `"` before
+  the closing `'`; the id comes from `categories_json`'s first
+  `"id":` — the same grep/cut idiom as the #28 group probe).
+- Baselines after #29: cargo workspace **285** (api
+  `owned_transactions_category_subtree` + persistence
+  `register_category_subtree_expansion`) · desktop **6** · vitest
+  **653** (41 files — transactions spec 33 → 38, categories spec
+  +11 → 57) · e2e **87** · smoke **129** · commands **105** ·
+  schema **15** (no migration) · initial bundle **763.35 kB**
+  (warn-only vs 600 kB — the new i18n keys; the 1 MB error budget
+  holds).

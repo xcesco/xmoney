@@ -198,6 +198,13 @@ check "owned categories carry provenance handles" \
   env DATA="$categories_json" sh -c 'printf "%s" "$DATA" | grep -q "\"source_id\":"'
 check "owned categories carry transaction counts" \
   env DATA="$categories_json" sh -c 'printf "%s" "$DATA" | grep -q "\"transaction_count\":"'
+# Issue #29: the register accepts a category subtree filter — the
+# subtree=true param over a real category id still pages with a total
+# (a value regex: the count drifts with every accumulated volume).
+smoke_cat_id="$(printf '%s' "$categories_json" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)"
+subtree_json="$(curl -fsS "${BASE}/api/v1/owned/transactions?category=${smoke_cat_id}&subtree=true")"
+check "the register accepts a category subtree filter" \
+  env DATA="$subtree_json" sh -c 'printf "%s" "$DATA" | grep -q "\"total\":[0-9]"'
 payees_json="$(curl -fsS "${BASE}/api/v1/owned/payees")"
 check "owned payees carry the hidden flag" \
   env DATA="$payees_json" sh -c 'printf "%s" "$DATA" | grep -q "\"hidden\":"'

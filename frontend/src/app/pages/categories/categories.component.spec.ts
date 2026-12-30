@@ -1,7 +1,8 @@
 import { HttpClientTestingModule, HttpTestingController } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
-import { provideZonelessChangeDetection } from '@angular/core';
+import { provideZonelessChangeDetection, WritableSignal } from '@angular/core';
 import { MAT_DIALOG_DATA, MatDialogRef } from '@angular/material/dialog';
+import { provideRouter, Router } from '@angular/router';
 
 import { FormControl } from '@angular/forms';
 import {
@@ -22,7 +23,12 @@ import {
   collectDescendantIds,
 } from './category-dialog.component';
 import {
+  CategoryMoveDialogComponent,
+  CategoryMoveDialogData,
+} from './category-move-dialog.component';
+import {
   CategoriesComponent,
+  GroupFilter,
   buildCategoryTree,
   expandableIds,
   flattenCategoryTree,
@@ -141,7 +147,9 @@ describe('CategoriesComponent', () => {
     localStorage.clear();
     TestBed.configureTestingModule({
       imports: [CategoriesComponent, HttpClientTestingModule],
-      providers: [provideZonelessChangeDetection()],
+      // The component injects Router (issue #29's «Vai alla categoria»
+      // deep link) — the provider must exist or every test NG0201s.
+      providers: [provideZonelessChangeDetection(), provideRouter([])],
     });
     http = TestBed.inject(HttpTestingController);
   });
@@ -754,6 +762,231 @@ describe('CategoriesComponent', () => {
     // The six initial GETs are consumed: the cancel path sent none.
     expect(http.match(() => true).length).toBe(0);
   });
+
+  // --- Activity deep link + move (issue #29) ---------------------------------
+
+  /** Spies on the router so the deep-link tests never navigate. */
+  function navigateSpy() {
+    const router = TestBed.inject(Router);
+    return vi.spyOn(router, 'navigate').mockResolvedValue(true);
+  }
+
+  it('the count cell navigates to the register on the stable category id', async () => {
+    const { fixture, root } = render();
+    const navigate = navigateSpy();
+
+    const button = root.querySelector<HTMLButtonElement>(
+      '[data-testid="category-activity"][data-id="1"]',
+    )!;
+    // The count IS the link: the button's text matches the displayed
+    // count and the accessible name carries the category.
+    expect(button.textContent?.trim()).toBe('2');
+    expect(button.getAttribute('aria-label')).toBe('Vai alla categoria Alimentari');
+
+    button.click();
+    fixture.detectChanges();
+    expect(navigate).toHaveBeenCalledWith(['/transactions'], {
+      queryParams: { category: 1 },
+    });
+    // The target persists for the focus restoration on return.
+    await vi.waitFor(() =>
+      expect(localStorage.getItem('categories.activityTarget')).toBe('1'),
+    );
+  });
+
+  it('the row action goes to the activity as well, with its own id', async () => {
+    const { fixture, root } = render();
+    const navigate = navigateSpy();
+
+    const stipendio = root.querySelector('[data-testid="category-row"][data-id="3"]')!;
+    stipendio.querySelector<HTMLButtonElement>('[data-testid="category-go"]')!.click();
+    fixture.detectChanges();
+    expect(navigate).toHaveBeenCalledWith(['/transactions'], {
+      queryParams: { category: 3 },
+    });
+    await vi.waitFor(() =>
+      expect(localStorage.getItem('categories.activityTarget')).toBe('3'),
+    );
+  });
+
+  it('restores focus on the target row and clears the persisted target', async () => {
+    // Seeded as the return navigation leaves it: the parent expanded
+    // (so the child row renders) and the target waiting for focus.
+    localStorage.setItem('categories.expanded', '[1]');
+    localStorage.setItem('categories.activityTarget', '2');
+    const fixture = TestBed.createComponent(CategoriesComponent);
+    flushAll();
+    fixture.detectChanges();
+
+    // The retry chain (#15 pattern) focuses the count button once the
+    // table renders — Supermercato is two levels down.
+    await vi.waitFor(() => {
+      const focused = document.activeElement as HTMLElement | null;
+      expect(focused?.getAttribute('data-testid')).toBe('category-activity');
+      expect(focused?.getAttribute('data-id')).toBe('2');
+    });
+    // Cleared, so a later reload never steals focus again.
+    await vi.waitFor(() =>
+      expect(localStorage.getItem('categories.activityTarget')).toBe('null'),
+    );
+  });
+
+  it('keeps the tree expansion across a re-created page', async () => {
+    const first = TestBed.createComponent(CategoriesComponent);
+    flushAll();
+    first.detectChanges();
+
+    (first.nativeElement as HTMLElement)
+      .querySelector<HTMLButtonElement>('[data-testid="category-toggle"]')!
+      .click();
+    first.detectChanges();
+    await vi.waitFor(() =>
+      expect(localStorage.getItem('categories.expanded')).toContain('1'),
+    );
+
+    // The register deep link re-creates the page: the return comes
+    // back with the expansion applied (the acceptance's «preserve
+    // tree expansion … on return»).
+    const second = TestBed.createComponent(CategoriesComponent);
+    flushAll();
+    second.detectChanges();
+    const rows = (second.nativeElement as HTMLElement).querySelectorAll(
+      '[data-testid="category-row"]',
+    );
+    expect(rows.length).toBe(4);
+    expect(rows[1].textContent).toContain('Supermercato');
+  });
+
+  it('keeps the group filter across a re-created page', async () => {
+    const first = TestBed.createComponent(CategoriesComponent);
+    flushAll();
+    first.detectChanges();
+
+    // Drive the signal through an instance cast: happy-dom renders
+    // closed mat-select panels lazily (the #18 family).
+    const instance = first.componentInstance as unknown as {
+      groupFilter: WritableSignal<GroupFilter>;
+    };
+    instance.groupFilter.set(2);
+    first.detectChanges();
+    await vi.waitFor(() => expect(localStorage.getItem('categories.groupFilter')).toBe('2'));
+
+    const second = TestBed.createComponent(CategoriesComponent);
+    flushAll();
+    second.detectChanges();
+    const rows = Array.from(
+      (second.nativeElement as HTMLElement).querySelectorAll('[data-testid="category-row"]'),
+    ).map((row) => row.textContent);
+    // Only the Redditi member survives; the unassigned rows drop out.
+    expect(rows.length).toBe(1);
+    expect(rows[0]).toContain('Stipendio');
+  });
+
+  it('moves a category through the Sposta dialog — the subtree follows', async () => {
+    const { fixture, root } = render();
+
+    const alimentari = root.querySelector('[data-testid="category-row"][data-id="1"]')!;
+    alimentari.querySelector<HTMLButtonElement>('[data-testid="category-move"]')!.click();
+    fixture.detectChanges();
+
+    expect(document.querySelector('[data-testid="category-move-dialog-title"]')).toBeTruthy();
+    expect(document.querySelector('[data-testid="dialog-move-name"]')!.textContent).toBe(
+      'Alimentari',
+    );
+
+    // Pick Stipendio (id 3) as the new parent through the real select.
+    (document.querySelector('[data-testid="dialog-move-parent"]') as HTMLElement).click();
+    fixture.detectChanges();
+    const option = Array.from(document.querySelectorAll<HTMLElement>('mat-option')).find(
+      (candidate) => candidate.textContent?.includes('Stipendio'),
+    )!;
+    option.click();
+    fixture.detectChanges();
+
+    document.querySelector<HTMLButtonElement>('[data-testid="dialog-move-save"]')!.click();
+
+    await vi.waitFor(() => {
+      const request = http.expectOne(
+        (req) => req.url === '/api/v1/owned/categories/1' && req.method === 'PATCH',
+      );
+      // The FULL echo (the #31 trap): the backend's UPDATE rewrites
+      // every column of the input, so tax/group_id ride along.
+      expect(request.request.body).toEqual({
+        name: 'Alimentari',
+        parent_id: 3,
+        tax: false,
+        group_id: 1,
+      });
+      request.flush({ ...CATEGORIES[0], parent_id: 3, level: 1 });
+    });
+    // The page reloads the moved tree.
+    const moved = CATEGORIES.map((category) =>
+      category.id === 1 ? { ...category, parent_id: 3, level: 1 } : category,
+    );
+    http.expectOne('/api/v1/owned/categories').flush(moved);
+    http.expectOne('/api/v1/owned/groups').flush(GROUPS);
+    http.expectOne('/api/v1/owned/classifications').flush(CLASSIFICATIONS);
+    http.expectOne('/api/v1/owned/classification-items').flush(CLASSIFICATION_ITEMS);
+    http.expectOne('/api/v1/owned/payees').flush(PAYEES);
+    http.expectOne('/api/v1/owned/sic-mappings').flush(SIC_MAPPINGS);
+    fixture.detectChanges();
+
+    const snackbar = document.querySelector('mat-snack-bar-container');
+    expect(snackbar?.textContent).toContain('Categoria spostata.');
+
+    // The subtree follows by construction: Stipendio is now a parent
+    // (its toggle renders), and expanding it — then Alimentari — still
+    // reveals Supermercato underneath.
+    const table = root.querySelector('[data-testid="category-table"]')!;
+    const stipendioRow = Array.from(
+      table.querySelectorAll('[data-testid="category-row"]'),
+    ).find((row) => row.getAttribute('data-id') === '3')!;
+    stipendioRow.querySelector<HTMLButtonElement>('[data-testid="category-toggle"]')!.click();
+    fixture.detectChanges();
+    let rows = Array.from(categoryRows(root)).map((row) => row.textContent);
+    expect(rows.some((text) => text!.includes('Alimentari'))).toBe(true);
+
+    const alimentareRow = Array.from(categoryRows(root)).find(
+      (row) => row.getAttribute('data-id') === '1',
+    )!;
+    alimentareRow.querySelector<HTMLButtonElement>('[data-testid="category-toggle"]')!.click();
+    fixture.detectChanges();
+    rows = Array.from(categoryRows(root)).map((row) => row.textContent);
+    expect(rows.some((text) => text!.includes('Supermercato'))).toBe(true);
+  });
+
+  it('keeps duplicate leaf names apart by stable id', async () => {
+    // The backend has NO name guard (stable ids disambiguate): a
+    // duplicate leaf renders as its own row and its own deep link.
+    const duplicated: OwnedCategory[] = [
+      ...CATEGORIES,
+      category({ id: 5, name: 'Alimentari', source_id: 50, group_id: 1, transaction_count: 0 }),
+    ];
+    const fixture = TestBed.createComponent(CategoriesComponent);
+    http.expectOne('/api/v1/owned/categories').flush(duplicated);
+    http.expectOne('/api/v1/owned/groups').flush(GROUPS);
+    http.expectOne('/api/v1/owned/classifications').flush(CLASSIFICATIONS);
+    http.expectOne('/api/v1/owned/classification-items').flush(CLASSIFICATION_ITEMS);
+    http.expectOne('/api/v1/owned/payees').flush(PAYEES);
+    http.expectOne('/api/v1/owned/sic-mappings').flush(SIC_MAPPINGS);
+    fixture.detectChanges();
+
+    const root = fixture.nativeElement as HTMLElement;
+    const named = Array.from(categoryRows(root)).filter((row) =>
+      row.querySelector('.name-cell__text')?.textContent?.includes('Alimentari'),
+    );
+    expect(named.length).toBe(2);
+
+    const navigate = navigateSpy();
+    root
+      .querySelector<HTMLButtonElement>('[data-testid="category-activity"][data-id="5"]')!
+      .click();
+    fixture.detectChanges();
+    // The deep link carries the ID, never the name.
+    expect(navigate).toHaveBeenCalledWith(['/transactions'], {
+      queryParams: { category: 5 },
+    });
+  });
 });
 
 // --- Category dialog --------------------------------------------------------------
@@ -846,6 +1079,79 @@ describe('CategoryDialogComponent', () => {
     expect(ids).toEqual([3, 4]);
     // The picker indents by level (typed method, no template concat).
     expect(instance.indentFor(category({ id: 5, name: 'X', level: 2 }))).toContain('·');
+  });
+});
+
+// --- Category move dialog (issue #29) ----------------------------------------------
+
+describe('CategoryMoveDialogComponent', () => {
+  function setup(data: CategoryMoveDialogData, closeSpy = vi.fn()) {
+    TestBed.configureTestingModule({
+      imports: [CategoryMoveDialogComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: MAT_DIALOG_DATA, useValue: data },
+        { provide: MatDialogRef, useValue: { close: closeSpy } },
+      ],
+    });
+    const fixture = TestBed.createComponent(CategoryMoveDialogComponent);
+    fixture.detectChanges();
+    return {
+      fixture,
+      closeSpy,
+      root: fixture.nativeElement as HTMLElement,
+      instance: fixture.componentInstance as unknown as {
+        parentId: FormControl<number | null>;
+        parentOptions: () => OwnedCategory[];
+      },
+    };
+  }
+
+  it('shows the moved category and saves the full CategoryInput echo', () => {
+    const { root, closeSpy, instance } = setup({
+      category: CATEGORIES[0],
+      categories: CATEGORIES,
+    });
+    expect(
+      root.querySelector('[data-testid="category-move-dialog-title"]')!.textContent,
+    ).toContain('Sposta categoria');
+    expect(root.querySelector('[data-testid="dialog-move-name"]')!.textContent).toBe('Alimentari');
+
+    instance.parentId.setValue(3);
+    root.querySelector<HTMLButtonElement>('[data-testid="dialog-move-save"]')!.click();
+
+    // The echo carries name/tax/group_id (the #31 trap): the backend's
+    // UPDATE rewrites every column, a partial body would clear them.
+    expect(closeSpy).toHaveBeenCalledWith({
+      input: { name: 'Alimentari', parent_id: 3, tax: false, group_id: 1 },
+    });
+  });
+
+  it('moves back to the root level', () => {
+    const { root, closeSpy, instance } = setup({
+      category: CATEGORIES[1], // Supermercato: parent 1
+      categories: CATEGORIES,
+    });
+    // Seeded from the stored parent.
+    expect(instance.parentId.value).toBe(1);
+    instance.parentId.setValue(null);
+    root.querySelector<HTMLButtonElement>('[data-testid="dialog-move-save"]')!.click();
+
+    expect(closeSpy).toHaveBeenCalledWith({
+      input: { name: 'Supermercato', parent_id: null, tax: false, group_id: null },
+    });
+  });
+
+  it('excludes the moved category and its subtree from the picker', () => {
+    const { instance } = setup({ category: CATEGORIES[0], categories: CATEGORIES });
+    // Alimentari (1) and its descendant Supermercato (2) never appear.
+    expect(instance.parentOptions().map((c) => c.id)).toEqual([3, 4]);
+  });
+
+  it('cancels without a result', () => {
+    const { root, closeSpy } = setup({ category: CATEGORIES[0], categories: CATEGORIES });
+    root.querySelector<HTMLButtonElement>('[data-testid="dialog-move-cancel"]')!.click();
+    expect(closeSpy).toHaveBeenCalledWith();
   });
 });
 

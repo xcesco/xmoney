@@ -344,6 +344,13 @@ pub struct OwnedTransactionQuery {
     pub account: Option<i64>,
     /// Restrict to one category (owned `categories.id`).
     pub category: Option<i64>,
+    /// Expand the category filter to the category's full subtree
+    /// (issue #29): the register then also carries the descendants'
+    /// rows. Set through [`OwnedTransactionQuery::with_category_subtree`]
+    /// (a setter, not a twelfth constructor argument — the eleven-
+    /// argument `new` stays stable for every existing call site); a
+    /// no-op without `category`.
+    pub category_subtree: bool,
     /// Restrict to one payee (owned `payees.id`).
     pub payee: Option<i64>,
     /// Restrict to one classification-1 item (owned
@@ -403,6 +410,7 @@ impl OwnedTransactionQuery {
         Ok(Self {
             account,
             category,
+            category_subtree: false,
             payee,
             classification_1,
             classification_2,
@@ -413,6 +421,15 @@ impl OwnedTransactionQuery {
             limit: page.limit,
             offset: page.offset,
         })
+    }
+
+    /// Expands the category filter to the full subtree (issue #29).
+    /// The setter keeps the validated eleven-argument constructor
+    /// stable; the flag is a no-op without `category`.
+    #[must_use]
+    pub fn with_category_subtree(mut self, on: bool) -> Self {
+        self.category_subtree = on;
+        self
     }
 }
 

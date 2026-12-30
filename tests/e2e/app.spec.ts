@@ -1533,6 +1533,231 @@ test.describe('Categories & payees (Task 008)', () => {
   });
 });
 
+test.describe('Category activity & move (issue #29)', () => {
+  /** The register's total, read from the pager's count span. */
+  const registerCount = async (page: Page): Promise<number> => {
+    const text = await page.locator('.pager__count').innerText();
+    const match = text.match(/\d+/);
+    return match === null ? -1 : Number(match[0]);
+  };
+
+  test('the count deep link opens the register: matching count, subtree opt-in and a preserved return', async ({
+    page,
+  }) => {
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/categories');
+    const table = page.getByTestId('category-table');
+    await expect(table).toBeVisible();
+    // The tree starts collapsed and 'Alimentari' is NOT a root row
+    // in either source's default view — expand everything FIRST so
+    // the row renders; the persisted expansion is what the return
+    // below pins.
+    await page.getByTestId('expand-all').click();
+    // 'Alimentari' exists in BOTH sources (real: thousands of
+    // transactions; fixture: two) — the exact-name filter keeps the
+    // «alimentari…» siblings out (the #28 pattern).
+    const row = table
+      .getByTestId('category-row')
+      .filter({ has: page.locator('.name-cell__text', { hasText: /^Alimentari$/ }) })
+      .first();
+    await expect(row).toBeVisible();
+    const countButton = row.getByTestId('category-activity');
+    const displayed = Number((await countButton.innerText()).trim());
+    expect(displayed).toBeGreaterThan(0);
+
+    // The count IS the deep link.
+    await countButton.click();
+    await expect(page).toHaveURL(/\/transactions\?category=\d+/);
+
+    // The register's default filter is direct-only: its count matches
+    // the displayed one by construction (the acceptance's clause).
+    await expect
+      .poll(() => registerCount(page))
+      .toBe(displayed);
+
+    // The descendants opt-in shows only while a category is selected,
+    // and grows the count (subtree ≥ direct; the real source's
+    // Alimentari may carry no descendants, so ≥ is the honest pin).
+    const subtree = page.locator('[data-testid="filter-subtree"] input');
+    await expect(subtree).toBeVisible();
+    await expect(subtree).not.toBeChecked();
+    await subtree.check();
+    await expect.poll(() => registerCount(page)).toBeGreaterThanOrEqual(displayed);
+
+    // Return: the SPA history goes back to the (re-created) categories
+    // page — the expansion survives (persisted), the target row's
+    // count button receives focus and the persisted target clears.
+    await page.goBack();
+    const deepLeaf = REAL_SOURCE ? 'Alimentazione' : 'Supermercato';
+    await expect(table).toContainText(deepLeaf);
+    await expect
+      .poll(() => page.evaluate(() => document.activeElement?.getAttribute('data-testid')))
+      .toBe('category-activity');
+    await expect
+      .poll(() => page.evaluate(() => localStorage.getItem('categories.activityTarget')))
+      .toBe('null');
+  });
+
+  test('moves a category through the Sposta dialog — the subtree follows', async ({ page }) => {
+    const suffix = Date.now();
+    const parentName = `E2E Genitore ${suffix}`;
+    const childName = `E2E Figlio ${suffix}`;
+
+    await page.goto('/categories');
+    const table = page.getByTestId('category-table');
+    await expect(table).toBeVisible();
+
+    // A parent with a child, both uniquely named (the volume keeps
+    // every run's rows — the accumulate family).
+    await page.getByTestId('categories-new').click();
+    await page.getByTestId('dialog-name').fill(parentName);
+    await page.getByTestId('dialog-save').click();
+    await expect(page.getByTestId('category-dialog-title')).toBeHidden();
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+
+    await page.getByTestId('categories-new').click();
+    await page.getByTestId('dialog-name').fill(childName);
+    await page.getByTestId('dialog-parent').click();
+    const parentOption = page
+      .locator('mat-option')
+      .filter({ hasText: parentName })
+      .last();
+    await parentOption.click();
+    await page.getByTestId('dialog-save').click();
+    await expect(page.getByTestId('category-dialog-title')).toBeHidden();
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+
+    // The move target: the other root (real: REDDITO, fixture:
+    // Stipendio — both unique names in their source).
+    const targetName = REAL_SOURCE ? 'REDDITO' : 'Stipendio';
+
+    const parentRow = table
+      .getByTestId('category-row')
+      .filter({ has: page.locator('.name-cell__text', { hasText: parentName }) })
+      .last();
+    await parentRow.getByTestId('category-move').click();
+    const moveDialog = page.getByTestId('category-move-dialog-title');
+    await expect(moveDialog).toBeVisible();
+    await expect(page.getByTestId('dialog-move-name')).toHaveText(parentName);
+    await page.getByTestId('dialog-move-parent').click();
+    // The picker indents every option ('  · name', the move dialog's
+    // indentFor): anchor on the separator so 'IMMA-REDDITO' — a real
+    // root whose name CONTAINS 'REDDITO' — cannot win the filter,
+    // and take the LAST match (the move dialog's panel is the newest
+    // in the DOM; a closed edit-dialog panel may linger).
+    const targetOption = page
+      .locator('mat-option')
+      .filter({ hasText: new RegExp(`· ${targetName}\\s*$`) })
+      .last();
+    await targetOption.click();
+    await page.getByTestId('dialog-move-save').click();
+    await expect(moveDialog).toBeHidden();
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toContainText(/Categoria spostata|Category moved/);
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+
+    // The moved category left the root level: collapsed, its row is
+    // gone from the visible list.
+    await expect(
+      table
+        .getByTestId('category-row')
+        .filter({ has: page.locator('.name-cell__text', { hasText: parentName }) }),
+    ).toHaveCount(0);
+
+    // The subtree follows by construction: expanding the target
+    // reveals the moved parent, and expanding IT still reveals the
+    // child underneath (references key on the id, never the path).
+    const targetRow = table
+      .getByTestId('category-row')
+      .filter({ has: page.locator('.name-cell__text', { hasText: new RegExp(`^${targetName}$`) }) })
+      .first();
+    await targetRow.getByTestId('category-toggle').click();
+    const movedRow = table
+      .getByTestId('category-row')
+      .filter({ has: page.locator('.name-cell__text', { hasText: parentName }) })
+      .last();
+    await expect(movedRow).toBeVisible();
+    await movedRow.getByTestId('category-toggle').click();
+    await expect(
+      table
+        .getByTestId('category-row')
+        .filter({ has: page.locator('.name-cell__text', { hasText: childName }) })
+        .last(),
+    ).toBeVisible();
+  });
+
+  test('a zero-transaction category opens an empty register and duplicate leaf names stay separate', async ({
+    page,
+  }) => {
+    const suffix = Date.now();
+    const emptyName = `E2E Vuoto ${suffix}`;
+    const dupName = `E2E Duplicato ${suffix}`;
+
+    await page.goto('/categories');
+    const table = page.getByTestId('category-table');
+    await expect(table).toBeVisible();
+
+    // A category with no transactions: its count is 0 and the deep
+    // link opens the register's empty state (the acceptance's
+    // «zero results»).
+    await page.getByTestId('categories-new').click();
+    await page.getByTestId('dialog-name').fill(emptyName);
+    await page.getByTestId('dialog-save').click();
+    await expect(page.getByTestId('category-dialog-title')).toBeHidden();
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+
+    const emptyRow = table
+      .getByTestId('category-row')
+      .filter({ has: page.locator('.name-cell__text', { hasText: emptyName }) })
+      .last();
+    await expect(emptyRow.getByTestId('category-activity')).toHaveText('0');
+    await emptyRow.getByTestId('category-activity').click();
+    await expect(page).toHaveURL(/\/transactions\?category=\d+/);
+    await expect(
+      page.getByTestId('xm-empty-state').filter({ hasText: /corrisponde|matches/ }).first(),
+    ).toBeVisible();
+    // The descendants opt-in is offered (a category IS selected).
+    await expect(page.locator('[data-testid="filter-subtree"]')).toBeVisible();
+
+    // Duplicate leaf names: the backend has no name guard (stable ids
+    // disambiguate) — the dialog accepts the second one and both rows
+    // render with their own deep link.
+    await page.goto('/categories');
+    await page.getByTestId('categories-new').click();
+    await page.getByTestId('dialog-name').fill(dupName);
+    await page.getByTestId('dialog-save').click();
+    await expect(page.getByTestId('category-dialog-title')).toBeHidden();
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+    await page.getByTestId('categories-new').click();
+    await page.getByTestId('dialog-name').fill(dupName);
+    await page.getByTestId('dialog-save').click();
+    await expect(page.getByTestId('category-dialog-title')).toBeHidden();
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+
+    const dupRows = table
+      .getByTestId('category-row')
+      .filter({ has: page.locator('.name-cell__text', { hasText: dupName }) });
+    await expect(dupRows).toHaveCount(2);
+    await expect(dupRows.first().getByTestId('category-activity')).toHaveCount(1);
+    await expect(dupRows.last().getByTestId('category-activity')).toHaveCount(1);
+  });
+});
+
 test.describe('Category groups (issue #28)', () => {
   test('creates a group, assigns it at creation, filters by it and deletes it', async ({
     page,

@@ -3180,3 +3180,93 @@ in MiB and %) is measured in issue #12.
   (the desktop overrides exist since #20); both themes ride the
   `--xmoney-chart-*` tokens (ADR-032). Synthetic data only per
   the acceptance (the e2e asserts shapes, never figures).
+
+## ADR-050 — Category activity deep link and the safe subtree move: one recursive-CTE opt-in behind a stable query flag (issue #29)
+
+- **Status**: accepted (2026-12-30, wave 5)
+- **Context**: the Categories page shows a per-category transaction
+  count as plain text and the edit dialog already changes the parent;
+  the acceptance asks for «Vai alla categoria» through the count and
+  an accessible row action (opening the register filtered by STABLE
+  category ids), count-matched by default with an explicit
+  include-descendants option, tree expansion/filters/focus preserved
+  on return, «Sposta» reusing the parent-picker logic (subtree to
+  another parent or back to root, cycles prevented, levels and
+  displayed paths maintained, transaction and budget references
+  retained), and protected deletion for referenced categories.
+  Verified on Web and Windows (Tauri), it/en, light/dark, source
+  immutable, synthetic data only.
+- **Decision**:
+  - **One Rust flag, two transports** (shared logic per the
+    acceptance): `OwnedTransactionQuery.category_subtree` (default
+    `false` = direct-only) set through a `with_category_subtree`
+    setter — the eleven-argument `new` stays stable for every call
+    site. Persistence expands the category predicate through a
+    `WITH RECURSIVE subtree(id)` walk of `categories.parent_id`
+    (the same vocabulary as the create/update cycle guard and the
+    frontend's `collectDescendantIds`). REST gains the wire param
+    `subtree` on `OwnedTransactionsParams`; the Tauri command gains
+    the matching `subtree: Option<bool>` argument — the lockstep
+    contract keeps both transports byte-identical (the command count
+    stays 105: no new command, one wider argument).
+  - **Direct-only is the default** because the categories page's
+    displayed count is the direct count: the deep link
+    `/transactions?category=<id>` therefore MATCHES the count out of
+    the box, and the register's «incl. sottoalberi» checkbox (shown
+    only while a category filter is active — `filter-subtree`) is
+    the explicit opt-in that re-queries with `subtree=true`. The
+    checkbox resets on category change and on «Azzera filtri» (the
+    param is never sent as `false` — absence IS direct-only).
+  - **The deep link rides the stable id, never the name**: the
+    count cell is a real button (`category-activity` testid,
+    `aria-label` «Vai alla categoria {name}») and the row actions
+    carry `category-go` (open_in_new) beside `category-move`
+    (open_with) — duplicate leaf names stay separate because the
+    query keys on `categories.id` (the accounts→register deep-link
+    pattern; no name matching anywhere).
+  - **Return preservation**: tree expansion (`categories.expanded`,
+    a persisted `number[]` rehydrated into a computed `Set`) and the
+    group filter (`categories.groupFilter`) survive the register
+    visit across navigations; the FOCUS restoration is one-shot —
+    the navigation writes `categories.activityTarget` (the id) and
+    the re-created categories component runs a bounded retry chain
+    (25 ms × 80 = 2 s, widened for the e2e stack's slower first
+    paint) that re-focuses the matching count button once and clears
+    the target to null. The tax filter and the search box stay
+    ephemeral (the #31 family) — only what «preserve on return»
+    names is persisted.
+  - **«Sposta» is a full-echo dialog**: `CategoryMoveDialogComponent`
+    reuses the edit dialog's parent-picker vocabulary but (a) echoes
+    the WHOLE `CategoryInput` (name/tax/group — the #31 trap: a
+    PATCH of only `parent_id` would silently clear the group
+    assignment) and (b) excludes the editing category's own id AND
+    its descendants from the picker (`collectDescendantIds`), so a
+    cycle cannot be selected in the first place — the server's level
+    recompute (recursive CTE after every write) and the cycle guard
+    remain the authority. Moving back to root is the picker's
+    «— livello principale —» entry. Transaction and budget
+    references survive because they key on the category id, which
+    the move never touches (only `parent_id`/`level` change); the
+    subtree follows by FK. Protected deletion for referenced
+    categories (the delete-in-use 409) is untouched.
+- **Consequences**: cargo workspace 283 → **285** (the api
+  `owned_transactions_category_subtree` test and the persistence
+  `register_category_subtree_expansion` test — direct-only default,
+  expanded subtree, leaf-is-itself, no-category no-op all pinned).
+  Vitest 637 → **653** (41 files — the transactions spec +5: the
+  `?category=` seed, the subtree opt-in round trip, both reset
+  paths, the zero-results state; the categories spec +11: the count
+  navigation, the row action, the focus restoration, the expansion
+  and group-filter persistence across re-creation, the move flow
+  end to end, the duplicate-leaf separation, and the dialog's
+  4-unit spec incl. cycle exclusion). E2e 84 → **87** (the count
+  deep link with exact-count match and the preserved return; the
+  Sposta flow with the subtree following under the new parent; the
+  zero-transaction category and the duplicate leaf names). Smoke
+  128 → **129** (the `?category=<id>&subtree=true` value-regex
+  probe). Desktop **6**, commands **105**, schema **15** — all
+  unchanged (no migration: the subtree is a query-time walk).
+  Initial bundle 762.45 → **763.35 kB** (warn-only against the
+  600 kB line — the new i18n keys; the 1 MB error budget holds).
+  The source stays immutable; synthetic data only per the
+  acceptance (the e2e asserts shapes, never figures).

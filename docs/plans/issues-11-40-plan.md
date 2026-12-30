@@ -1307,3 +1307,51 @@ schema version 15 · version 0.1.0 · initial bundle 762.45 kB
 
 **Wave 4 (EPIC Home #17) is COMPLETE** — #14 → #13 → #15 → #16,
 all `ai:verified`. Next: **wave 5 — #29 → #35 → #32 → #33 → #34**.
+
+### Wave 5 — #29 complete (2026-12-30); Vai alla categoria + Sposta are in
+
+- **Issue #29 — category activity & safe move (ADR-050)**: the
+  categories page's transaction count becomes a real button
+  («Vai alla categoria») that deep-links `/transactions?category=<id>`
+  — stable ids, never names (duplicate leaf names stay separate).
+  The register seeds the category filter from `?category=` once (the
+  `?new=1`/schedule-prefill family) and **matches the displayed
+  count by default** (direct-only); an explicit `filter-subtree`
+  checkbox (visible only while a category filter is active) opts
+  into the descendants via the new `subtree=true` wire param —
+  `OwnedTransactionQuery.category_subtree` expanded by a
+  `WITH RECURSIVE` walk in persistence, mirrored on the Tauri
+  command (same argument list +1, count stays 105). Selection
+  change and «Azzera filtri» reset the opt-in.
+- **Return preservation**: tree expansion and the group filter are
+  persisted (`categories.expanded`/`categories.groupFilter`); the
+  focus restoration is a one-shot `categories.activityTarget` read
+  by the re-created component with a bounded retry chain (2 s).
+  Tax filter and search stay ephemeral.
+- **«Sposta»**: `CategoryMoveDialogComponent` reuses the edit
+  dialog's parent picker but echoes the WHOLE `CategoryInput` (the
+  #31 group-clearing trap) and excludes self + descendants
+  (`collectDescendantIds`) — cycles are unselectable; the server's
+  level recompute stays the authority. Move-to-root is the picker's
+  «livello principale» entry. Transaction/budget references key on
+  the category id, which the move never touches; the delete-in-use
+  409 is untouched.
+- **Acceptance matrix**: zero results (empty register for a
+  0-count category), duplicate leaf names (id-keyed navigation),
+  parent with direct transactions (exact-count match in e2e),
+  moved subtree (the child follows under the new parent, e2e).
+
+Tests: cargo workspace 283 → **285** (api subtree test +
+persistence `register_category_subtree_expansion`) · desktop **6** ·
+vitest 637 → **653** (41 files — transactions spec +5, categories
+spec +11) · e2e 84 → **87** (3 new, clean volumes, shape-based) ·
+smoke 128 → **129** · commands **105** · schema **15** (no
+migration) · version 0.1.0 · initial bundle **763.35 kB** (warn-only
+vs 600 kB; the 1 MB error budget holds). Synthetic data only.
+
+**Post-#29 baseline**: cargo workspace 285 · desktop 6 · vitest 653
+(41 files) · e2e 87 · smoke 129 · desktop commands 105 · schema
+version 15 · version 0.1.0 · initial bundle 763.35 kB (warn-only).
+
+**Wave 5 continues**: next **#35 — schedule import fidelity**
+(#29 → #35 → #32 → #33 → #34).
