@@ -1177,3 +1177,205 @@ fn lineages_coexist_and_reconcile_their_own_namespace() {
         .unwrap();
     assert_eq!(n, 14, "the re-run replaced, never duplicated");
 }
+
+/// Issue #35: `TRN.htrnSrc` is the authoritative schedule identity —
+/// a **paired** scheduled row is a rule of its own (two independent
+/// obligations sharing account/category/payee/frequency keep distinct
+/// identities even on the same due date with varying amounts), while
+/// NULL/dangling links fall back to the family heuristic. The re-run
+/// preserves recorded, skipped and manually adjusted occurrences
+/// without duplicating transactions.
+#[test]
+fn paired_identities_and_the_family_fallback() {
+    let dir = std::env::temp_dir().join("xmone-etl-tests");
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let db = dir.join(format!("pairsrc-{}.sqlite", std::process::id()));
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", db.display()));
+    }
+    std::fs::copy(fixture_path(), &db).expect("copy fixture");
+    {
+        let conn = rusqlite::Connection::open(&db).expect("open copy");
+        // The link column the real export carries (the fixture's does
+        // not): NULL everywhere until the mutation below.
+        conn.execute("ALTER TABLE TRN ADD COLUMN htrnSrc INTEGER", [])
+            .expect("add htrnSrc");
+        // 1001 (stipendio test, 1500.00, 2026-02-01, frq 3) pairs
+        // with copy 1009; 1007 — a SECOND scheduled row in the same
+        // family, SAME due date, different amount — pairs with 1008.
+        // 1004 (frq 5) stays unpaired → the family fallback.
+        conn.execute("UPDATE TRN SET htrnSrc = 1009 WHERE htrn = 1001", [])
+            .expect("pair 1001");
+        conn.execute(
+            "INSERT INTO TRN (htrn, hacct, hcat, hpay, dt, amt, mMemo, frq, htrnSrc) \
+             VALUES (1007, 1, 12, 101, '2026-02-01', 200.00, 'second deposit', 3, 1008)",
+            [],
+        )
+        .expect("insert paired 1007");
+        conn.execute(
+            "INSERT INTO TRN (htrn, hacct, hcat, hpay, dt, amt, mMemo, frq, htrnSrc) \
+             VALUES (1008, 1, 12, 101, '2026-02-01', 200.00, 'second deposit', -1, 1007)",
+            [],
+        )
+        .expect("insert copy 1008");
+        conn.execute(
+            "INSERT INTO TRN (htrn, hacct, hcat, hpay, dt, amt, mMemo, frq, htrnSrc) \
+             VALUES (1009, 1, 12, 101, '2026-02-01', 1500.00, 'stipendio test', -1, 1001)",
+            [],
+        )
+        .expect("insert copy 1009");
+    }
+    let source = SqliteDatabase::new(&db).expect("source must open");
+    let owned = fresh_owned("pair");
+    let report = xmoney_persistence::run_etl(&source, &owned).expect("etl must succeed");
+    assert!(
+        report.ok,
+        "failing checks: {:?}",
+        report.checks.iter().filter(|c| !c.ok).collect::<Vec<_>>()
+    );
+
+    let recs = owned.recurrences().expect("recurrences");
+    assert_eq!(recs.len(), 3, "paired rows + one fallback family");
+    let mut by_src: BTreeMap<i64, &xmoney_core::owned::OwnedRecurrence> = BTreeMap::new();
+    for r in &recs {
+        by_src.insert(r.source_id.expect("ETL rules carry provenance"), r);
+    }
+    // Distinct identities: 1001 and 1007 are rules of their own — the
+    // same-day varying-amount scenario keeps both amounts and memos.
+    let stip = by_src.get(&1001).expect("1001 is its own rule");
+    let second = by_src.get(&1007).expect("1007 is its own rule");
+    assert_eq!(stip.frequency, xmoney_core::owned::RecurrenceFrequency::Monthly);
+    assert_eq!(second.frequency, xmoney_core::owned::RecurrenceFrequency::Monthly);
+    assert_ne!(stip.amount, second.amount, "distinct identities keep amounts");
+    assert_eq!(stip.memo.as_deref(), Some("stipendio test"));
+    assert_eq!(second.memo.as_deref(), Some("second deposit"));
+    assert_eq!(stip.start_date, "2026-02-01");
+    assert_eq!(second.start_date, "2026-02-01");
+    // The unpaired row keeps the family fallback (1004, yearly).
+    let fallback = by_src.get(&1004).expect("1004 anchors its family");
+    assert_eq!(
+        fallback.frequency,
+        xmoney_core::owned::RecurrenceFrequency::Yearly
+    );
+    assert_eq!(fallback.start_date, "2026-04-20");
+
+    // Materialise the grid, then make the three user decisions:
+    // record 1001's first occurrence, skip 1007's, move 1004's.
+    let query = || {
+        xmoney_core::owned::OccurrenceQuery::new(None, None, None).expect("query")
+    };
+    let occ = owned.occurrences(&query()).expect("occurrences");
+    let o1 = occ
+        .iter()
+        .find(|o| o.recurrence_id == stip.id)
+        .expect("1001 materialises occurrences");
+    let o2 = occ
+        .iter()
+        .find(|o| o.recurrence_id == second.id)
+        .expect("1007 materialises occurrences");
+    let o3 = occ
+        .iter()
+        .find(|o| o.recurrence_id == fallback.id)
+        .expect("1004 materialises occurrences");
+    let txn = owned.record_occurrence(o1.id).expect("record");
+    owned
+        .update_occurrence(
+            o2.id,
+            &xmoney_core::owned::OccurrenceInput {
+                due_date: None,
+                status: Some(xmoney_core::owned::OccurrenceStatus::Skipped),
+            },
+        )
+        .expect("skip");
+    // A manual adjustment: the same month, day 15 — no clash with the
+    // grid's own dates (day 20 for a yearly rule anchored on the 20th).
+    let moved = format!("{}-15", &o3.due_date[..7]);
+    owned
+        .update_occurrence(
+            o3.id,
+            &xmoney_core::owned::OccurrenceInput {
+                due_date: Some(moved.clone()),
+                status: None,
+            },
+        )
+        .expect("move");
+
+    // Re-import: rules converge, the three decisions survive, the
+    // moved date is not resurrected, no duplicate transaction.
+    let report2 = xmoney_persistence::run_etl(&source, &owned).expect("second run");
+    assert!(
+        report2.ok,
+        "failing checks: {:?}",
+        report2.checks.iter().filter(|c| !c.ok).collect::<Vec<_>>()
+    );
+    let recs2 = owned.recurrences().expect("recurrences");
+    assert_eq!(recs2.len(), 3, "the re-run converged, never duplicated");
+    let occ2 = owned.occurrences(&query()).expect("occurrences");
+    let r1 = occ2.iter().find(|o| o.id == o1.id).expect("recorded survives");
+    assert_eq!(
+        r1.status,
+        xmoney_core::owned::OccurrenceStatus::Recorded
+    );
+    assert_eq!(r1.transaction_id, Some(txn.id), "the same transaction");
+    let recorded: Vec<_> = occ2
+        .iter()
+        .filter(|o| o.status == xmoney_core::owned::OccurrenceStatus::Recorded)
+        .collect();
+    assert_eq!(recorded.len(), 1, "no duplicate transaction");
+    let r2 = occ2.iter().find(|o| o.id == o2.id).expect("skipped survives");
+    assert_eq!(
+        r2.status,
+        xmoney_core::owned::OccurrenceStatus::Skipped
+    );
+    let r3 = occ2.iter().find(|o| o.id == o3.id).expect("moved survives");
+    assert_eq!(r3.due_date, moved);
+    assert!(
+        !occ2
+            .iter()
+            .any(|o| o.recurrence_id == fallback.id && o.due_date == o3.due_date),
+        "the original date was not resurrected"
+    );
+
+    let _ = std::fs::remove_file(&db);
+}
+
+/// Issue #35: the column alone changes nothing — a source that
+/// carries `htrnSrc` but no pairing falls back to the family
+/// heuristic exactly as a source without the column (the fixture's
+/// own behaviour), and the reconcile mirrors it.
+#[test]
+fn pairing_column_without_pairs_falls_back() {
+    let dir = std::env::temp_dir().join("xmone-etl-tests");
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let db = dir.join(format!("nullsrc-{}.sqlite", std::process::id()));
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", db.display()));
+    }
+    std::fs::copy(fixture_path(), &db).expect("copy fixture");
+    {
+        let conn = rusqlite::Connection::open(&db).expect("open copy");
+        conn.execute("ALTER TABLE TRN ADD COLUMN htrnSrc INTEGER", [])
+            .expect("add htrnSrc");
+    }
+    let source = SqliteDatabase::new(&db).expect("source must open");
+    let owned = fresh_owned("nullpair");
+    let report = xmoney_persistence::run_etl(&source, &owned).expect("etl must succeed");
+    assert!(
+        report.ok,
+        "failing checks: {:?}",
+        report.checks.iter().filter(|c| !c.ok).collect::<Vec<_>>()
+    );
+
+    let recs = owned.recurrences().expect("recurrences");
+    let mut ids: Vec<i64> = recs.iter().filter_map(|r| r.source_id).collect();
+    ids.sort();
+    assert_eq!(ids, vec![1001, 1004], "the two family anchors");
+    let c = report
+        .checks
+        .iter()
+        .find(|c| c.name == "rows/recurrences")
+        .expect("recurrence check present");
+    assert!(c.ok && c.source == 2.0 && c.owned == 2.0);
+
+    let _ = std::fs::remove_file(&db);
+}

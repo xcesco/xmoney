@@ -286,8 +286,13 @@ financial data into logs.
 **Consequences.** After a volume wipe the database is refilled by one
 POST (or by `scripts/smoke.sh`, which probes it). The source remains
 immutable and is never written by the ETL. `TRN.htrnSrc` (import
-provenance, non-null on 59 rows) is *not* carried — 0001 has no column
-for it; it lands with migration 0002. The ETL report is the contract
+provenance, non-null on **58** rows — re-probed 2026-12-30, the
+original "59" was a miscount) is *not* carried as a column — 0001 has
+none, and the promised "lands with migration 0002" never materialised
+(0002 has no htrnSrc column either). Issue #35 (ADR-051) consumes it
+at **ETL time only** — probed per source with `table_has_column`,
+never stored — so the source column stays a read-path-only fact. The
+ETL report is the contract
 the frontend (Task 006+) and the smoke test can rely on: counts,
 checks and a boolean, nothing else.
 
@@ -3270,3 +3275,102 @@ in MiB and %) is measured in issue #12.
   600 kB line — the new i18n keys; the 1 MB error budget holds).
   The source stays immutable; synthetic data only per the
   acceptance (the e2e asserts shapes, never figures).
+
+## ADR-051 — Schedule fidelity: paired `TRN.htrnSrc` identities first, family fallback otherwise (issue #35)
+
+**Context.** The ETL's `upsert_recurrences` fallback (Task 010 /
+ADR-021) grouped every dated `TRN` row with `frq IN (3,4,5)` by
+`(hacct, hcat, hpay, frq)` — one rule per family, anchored on the
+**last** transaction (ORDER BY `dt, htrn`, the BTreeMap insert
+overwrites). Two facts break that model on the real source:
+
+- **Distinct obligations collapse**: family `(100, 172, 168, 3)`
+  holds htrn 12462 (*«mese di gennaio 2019»*, −5.99) and 14942
+  (*«carta maria»*, −6.99) on the **same day** (2026-06-06) — two
+  obligations with matching grouping fields, which one anchor rule
+  silently merges into one. The BTP families `(98, 312, 11, 4)` (n=3)
+  and `(98, 312, 11, 5)` (n=2) merge distinct bonds the same way.
+- **The source carries an authoritative schedule link**: `TRN.htrnSrc`
+  is non-null on exactly 58 rows (re-probed 2026-12-30), all 58
+  resolve inside TRN, the relation is **bidirectional 1:1**, and every
+  partner is an `frq = −1` copy row. The scheduled row and its linked
+  copy are two identities of the same Money record — the link is the
+  recorded schedule identifier the fallback never consulted.
+
+**Audit (real `data/money.sqlite`, read-only).** TRN: 12,988 rows /
+46 columns. `frq` distribution: −1×12959, 3×10, 4×4, 5×15 → **29
+scheduled rows** (24 fallback families after grouping). `szId` is
+non-null on 12,514 rows (628 distinct) but **NULL on all 29 scheduled
+rows** — no explicit per-schedule identifier beyond `htrnSrc`. `cFrqInst`
+is non-null on **exactly the 29 scheduled rows** (1.0×19, 0.5×6,
+2.0×4; it splits only family `(98, 312, 11, 5)`) — an amount-split
+factor with no counterpart in the rule vocabulary: **flagged for
+review, not modelled** (the acceptance's "flag ambiguous inferences
+instead of inventing certainty"). Rule fields are constant across the
+scheduled rows (`fDefPmt = 0`, `cpmtsRemaining = −1`, `fDebtPlan = 0`,
+`fCCPmt = 0`, `fDefBillAmt = 0`, `fDefBillDate = 0`) → **no next
+dates, no estimates, no end conditions, no exceptions** exist in the
+source; `end_date` stays NULL. `PMT`/`AUTO`/`TAXLINE`/`PORT_REC`/
+`TRN_INVOICE`/`TRN_OL`/`TRN_SPLIT` are **0 rows** (honest-empty);
+`XPAY` carries 203 payment rows (outside the schedule family). No
+scheduled row appears in `TRN_XFER` (0 via `htrnFrom`, 0 via
+`htrnLink`). `instt`: −1×11268 / 3×1691 / 0×29 (the 29 `instt = 0`
+rows are the copies).
+
+**Decision — paired identities first, family fallback otherwise.**
+
+- `upsert_recurrences` **probes the source** with
+  `table_has_column(src, "TRN", "htrnSrc")`. When the column exists it
+  loads the partner set (`SELECT htrn FROM TRN` into a `HashSet`) and
+  **partitions before grouping** (the two passes are disjoint ⇒ no
+  `source_id` collision):
+  - a scheduled row whose `htrnSrc` is `Some` **and in the partner
+    set** becomes **its own rule** — `source_id` = its own `htrn` +
+    lineage offset, with its own `dt`/amount/vat/memo. Distinct
+    identities survive matching grouping fields (the acceptance
+    scenario above); the anchor is the row itself, never a sibling.
+  - unpaired scheduled rows (`htrnSrc` NULL **or dangling**) fall to
+    the family `BTreeMap` grouping exactly as before (last row by
+    `(dt, htrn)` = anchor).
+- A source **without** the column (the fixture — its TRN has 15
+  columns, no `htrnSrc`) takes the pure fallback: byte-identical
+  behaviour to ADR-021. The golden export's TRN.jsonl *does* carry
+  `htrnSrc` (all NULL) so `built_source` exercises the has_link path
+  with zero pairs.
+- Both passes share one helper `upsert_recurrence_rule` (account
+  resolution → UPSERT → previous-anchor check): the conflict clause
+  **never touches** `paused`/`end_date`/`materialized_until` (the
+  ADR-018 `status` family), and a moved/skipped due date only drops
+  **pending** occurrences (`drop_pending_for`) + resets the cursor —
+  recorded and skipped occurrences survive every re-run.
+- The reconcile's `rows/recurrences` check **mirrors the policy**:
+  when the column exists it counts paired rules (link in the partner
+  set ∧ resolvable account) + unpaired family groups against the
+  source's own partition; without the column it keeps the plain family
+  formula. The check name is unchanged → the `checks.len() == 30`
+  pins hold.
+- **No migration, no new column**: `htrnSrc` is an ETL-time fact
+  probed per source (ADR-014's "lands with migration 0002" is
+  corrected here — it never landed, and does not need to). Schema
+  stays at **15**.
+
+**Consequences.** The live stack's schedule goes from **24 family
+rules to 29 per-row rules**; the old anchor-keyed rules are a subset
+of the new set, so re-import updates them **in place** (ON CONFLICT —
+paused/end_date/materialized_until untouched, no orphans). Cargo
+workspace 285 → **287** (two tests:
+`paired_identities_and_the_family_fallback` — the acceptance scenario
+with two independent same-day deposits of varying amounts plus a
+missing source rule, a recorded occurrence, a skipped occurrence and
+a moved due date all surviving a repeat import;
+`pairing_column_without_pairs_falls_back` — the column present with
+zero pairs degrades to the family anchors). ETL tests 14 → **16**.
+The ETL is transport-neutral shared Rust (REST + Tauri call the same
+`run_etl`), so Web and installed Windows stay aligned by
+construction; the schedule page's pins are shape-only (backend-only
+issue — no frontend change, no IT/EN or theme surface). Desktop **6**,
+commands **105**, schema **15** unchanged. Coordination with #11:
+schedule fidelity is tested **separately** from Windows file opening
+(the #36 native reader is the file path; this ADR is the ETL policy).
+The source stays read-only; synthetic data only (the fixture +
+copy-and-ALTER mutations).

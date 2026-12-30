@@ -1355,3 +1355,77 @@ version 15 · version 0.1.0 · initial bundle 763.35 kB (warn-only).
 
 **Wave 5 continues**: next **#35 — schedule import fidelity**
 (#29 → #35 → #32 → #33 → #34).
+
+### Wave 5 — #35 complete (2026-12-30); paired schedule identities land
+
+- **Issue #35 — schedule import fidelity (ADR-051)**: the ETL's
+  recurrence fallback grouped every dated `TRN` row with
+  `frq IN (3,4,5)` by `(account, category, payee, frequency)` — one
+  rule per family anchored on the last transaction. The real source
+  carries an authoritative schedule link instead: `TRN.htrnSrc` is
+  non-null on exactly 58 rows (29 scheduled + their 29 `frq = −1`
+  copies), bidirectional 1:1, all resolvable. `upsert_recurrences`
+  now **probes the source** (`table_has_column(src, "TRN",
+  "htrnSrc")`): when the column exists, every scheduled row whose
+  link resolves **becomes its own rule** (own `source_id` = own
+  `htrn` + lineage offset, own date/amount/memo) — distinct
+  obligations with matching grouping fields keep distinct identities
+  (the acceptance scenario: family `(100, 172, 168, 3)` holds htrn
+  12462 *mese di gennaio 2019* −5.99 and 14942 *carta maria* −6.99
+  on the SAME day 2026-06-06). Unpaired rows (NULL or dangling link)
+  fall to the family grouping exactly as before; a source without the
+  column (the fixture) takes the pure fallback — byte-identical
+  behaviour. Partition runs BEFORE grouping (disjoint ⇒ no
+  `source_id` collision); both passes share
+  `upsert_recurrence_rule`.
+- **Audit documented (ADR-051)**: `szId` NULL on all 29 scheduled
+  rows (no explicit schedule identifier beyond `htrnSrc`); `cFrqInst`
+  non-null on exactly the scheduled rows (1.0×19 / 0.5×6 / 2.0×4) —
+  an amount-split factor with no rule-vocabulary counterpart,
+  **flagged for review, not modelled**; rule fields constant
+  (`fDefPmt`/`cpmtsRemaining`/`fDebtPlan`/`fCCPmt`/`fDefBillAmt`/
+  `fDefBillDate`) → no next dates, estimates, end conditions or
+  exceptions exist in the source (`end_date` stays NULL);
+  `PMT`/`AUTO`/`TAXLINE`/`PORT_REC`/`TRN_INVOICE`/`TRN_OL`/
+  `TRN_SPLIT` honest-empty; 0 scheduled rows in `TRN_XFER`. ADR-014's
+  "htrnSrc lands with migration 0002" corrected (58 not 59; it never
+  landed — #35 consumes it at ETL time only, no column, no
+  migration; schema stays **15**).
+- **Re-import fidelity**: the reconcile's `rows/recurrences` check
+  mirrors the policy (paired count + unpaired family count vs the
+  source's own partition; the plain family formula without the
+  column) — check name unchanged, the `checks.len() == 30` pins hold.
+  The UPSERT conflict clause never touches
+  `paused`/`end_date`/`materialized_until`; a moved/skipped due date
+  drops only PENDING occurrences. Live-stack verified: the real
+  source's 24 family rules → **29 per-row rules**, the old anchors a
+  subset updated in place (no orphans), reconcile `ok:true`, source
+  checksum unchanged.
+- **Acceptance matrix**: two independent recurring items with
+  matching grouping fields + same-day deposits + varying amounts +
+  missing source rules (`paired_identities_and_the_family_fallback` —
+  3 rules from the mutated fixture, distinct identities asserted via
+  `assert_ne!` on amounts); recorded/skipped/manually-adjusted
+  occurrences preserved across a repeat import (same test: record →
+  skip → move-due-date → re-ETL → all survive, the original date not
+  resurrected); the column without pairs degrades to the family
+  anchors (`pairing_column_without_pairs_falls_back`); the golden
+  export (has the column, all NULL links) exercises the has_link path
+  through `lineages_coexist_and_reconcile_their_own_namespace`.
+
+Tests: cargo workspace 285 → **287** (ETL tests 14 → 16) · desktop
+**6** (re-verified) · smoke **129/129** (re-run on the rebuilt
+backend; the live-stack rule count probed: 29 paired + 4
+fixture-lineage) · vitest 653 · e2e 87 · commands **105** · schema
+**15** (no migration) · version 0.1.0 — all unchanged (backend-only
+issue; the schedule page's pins are shape-only, REST and Tauri share
+the same transport-neutral `run_etl`). Synthetic data only (fixture
++ copy-and-ALTER mutations); the source stays read-only.
+
+**Post-#35 baseline**: cargo workspace 287 (plain AND JRE-augmented)
+· desktop 6 · vitest 653 (41 files) · e2e 87 · smoke 129 · commands
+105 · schema 15 · version 0.1.0 · initial bundle 763.35 kB
+(warn-only).
+
+**Wave 5 continues**: next **#32 — agenda** (#29 → #35 → #32 →
+#33 → #34).

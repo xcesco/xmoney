@@ -2462,3 +2462,55 @@ stay deferred).
   schema **15** (no migration) · initial bundle **763.35 kB**
   (warn-only vs 600 kB — the new i18n keys; the 1 MB error budget
   holds).
+
+## Backend pitfalls (issue #35 — schedule fidelity, ADR-051)
+
+- **`upsert_recurrences` probes the source per run**:
+  `table_has_column(src, "TRN", "htrnSrc")` decides between the
+  paired-identity pass and the family fallback — a source WITH the
+  column but zero pairs (the golden export: all links NULL) still
+  takes the has_link path and produces family anchors. Never assume
+  the column's presence from the fixture alone.
+- **Partition BEFORE grouping**: the paired pass consumes rows whose
+  `htrnSrc` resolves in the partner set (`SELECT htrn FROM TRN` —
+  every htrn, not just copies); the rest go to the family
+  `BTreeMap` (ORDER BY `(dt, htrn)`, last row = anchor). The two
+  passes are disjoint ⇒ no `source_id` collision; both share
+  `upsert_recurrence_rule`. A `&String` destructured from a
+  `&ScheduledRow` compares with `!=` only via `.as_str()` (E0277
+  `String` vs `&String`).
+- **The reconcile mirrors the policy**: check `rows/recurrences`
+  branches on `has_link` (paired count + unpaired family count vs
+  the source's own partition; the plain family formula otherwise).
+  The check NAME is unchanged — the `checks.len() == 30` pins hold.
+- **The live stack's owned DB accumulates lineage rules**: an e2e
+  import run leaves fixture recurrences at offsets 1/2 (source_ids
+  1001001/1001004/2001001/2001004 = the fixture anchors 1001/1004 ×
+  LINEAGE_STEP). A live-stack probe of `/owned/recurrences` therefore
+  reads **33** (29 real paired + 4 fixture-lineage), never 29 —
+  compare source_ids against the paired set, not the raw count.
+- **The real source's schedule facts** (re-probed 2026-12-30):
+  `htrnSrc` non-null on **58** rows (ADR-014's "59" was a
+  miscount — corrected there), all resolvable, bidirectional 1:1,
+  partners all `frq = −1` copies; 29 scheduled rows (frq −1×12959 /
+  3×10 / 4×4 / 5×15); `szId` NULL on all scheduled rows; `cFrqInst`
+  non-null on exactly the scheduled rows (ambiguous — flagged, not
+  modelled); `PMT`/`AUTO`/`TAXLINE`/`PORT_REC`/`TRN_INVOICE`/
+  `TRN_OL`/`TRN_SPLIT` 0 rows; 0 scheduled rows in `TRN_XFER`
+  (its columns are `htrnFrom`/`htrnLink` — there is no `htrn`).
+- **The package spelling trap inverted**: the cargo **package** is
+  `xmoney-persistence` (`cargo test -p xmone-persistence` fails
+  "did not match any packages"); the **cache volume** keeps the
+  historic `xmone-cargo-cache`.
+- **Backend-only issue, but smoke still re-runs**: smoke POSTs the
+  ETL itself and probes `],"ok":true` — the rebuild
+  (`docker compose build xmoney-backend && up -d`) plus smoke is the
+  live-stack verification (129/129, source checksum unchanged).
+- Baselines after #35: cargo workspace **287** (plain AND
+  JRE-augmented — the 2 new ETL tests:
+  `paired_identities_and_the_family_fallback`,
+  `pairing_column_without_pairs_falls_back`; etl tests 14 → 16) ·
+  desktop **6** (re-verified) · vitest **653** · e2e **87** · smoke
+  **129** · commands **105** · schema **15** (no migration) ·
+  version 0.1.0 · initial bundle **763.35 kB** (warn-only; unchanged
+  — no frontend surface).

@@ -15,8 +15,9 @@
 //!   owned-database transaction, in foreign-key order
 //!   (currencies → categories → payees → sic_codes → accounts →
 //!   securities → transactions → transfers → budgets → budget_items),
-//!   followed by the Task 010 recurrence backfill (grouped, not a
-//!   row-per-row family — see [`upsert_recurrences`]). A failure
+//!   followed by the Task 010 recurrence backfill (issue #35: one rule
+//!   per paired `TRN.htrnSrc` row where the column exists, family
+//!   grouping otherwise — see [`upsert_recurrences`]). A failure
 //!   rolls the whole run back.
 //! - **Quirk mapping is shared, not duplicated**: names/amounts/dates go
 //!   through the same [`crate::domain`] helpers the read-only domain
@@ -36,7 +37,7 @@
 //!   exactly; the reconcile filters are uniformly range-based, so a
 //!   run at any offset reconciles **its own** namespace.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use rusqlite::{params, Connection, Transaction};
 use xmoney_core::domain::Amount;
@@ -952,27 +953,180 @@ fn upsert_budget_items(src: &Connection, tx: &Transaction, offset: i64) -> Resul
     Ok(n)
 }
 
-/// The recurrence backfill (Task 010, ADR-021): one rule per source
-/// TRN **family** — rows with `frq IN (3,4,5)` and a real date,
-/// grouped by (account, category, payee, frequency). Money's own rule
-/// fields (`fDefPmt`, `fDefBillAmt`, `fDefBillDate`,
-/// `cpmtsRemaining`) are all off in the export, so the family's
-/// **last** transaction (max `(dt, htrn)`) is the best-effort anchor:
-/// its date seeds the grid, its amount/VAT/memo seed the rule.
-/// `source_id` is the anchor's `htrn` — stable across re-runs. The
-/// frq heuristic (3 → monthly, 4 → quarterly, 5 → yearly) is the
-/// export's own enum.
+/// One scheduled source TRN row as the recurrence backfill sees it
+/// (issue #35): the pairing pass and the family heuristic share this
+/// shape, and every rule's anchor is one of these rows.
+struct ScheduledRow {
+    htrn: i64,
+    hacct: Option<i64>,
+    hcat: Option<i64>,
+    hpay: Option<i64>,
+    frq: i64,
+    dt: String,
+    amount: Amount,
+    vat: Option<Amount>,
+    memo: Option<String>,
+}
+
+/// The recurrence backfill (Task 010, ADR-021; issue #35): scheduled
+/// rows (`frq IN (3,4,5)` with a real date) become rules under an
+/// **authoritative identity first** policy.
+///
+/// When the source carries `TRN.htrnSrc` — the self-referential link
+/// Money writes between a scheduled row and its copy (verified
+/// bidirectional 1:1 on the real export: every paired row's partner
+/// is an `frq = -1` copy) — each **paired** row (link non-NULL and
+/// resolving to a TRN row) becomes a rule of its own: `source_id` is
+/// the row's own `htrn`, and its own date/amount/VAT/memo seed it.
+/// Two independent obligations that share (account, category, payee,
+/// frequency) — even the same due date with varying amounts — keep
+/// **distinct identities** instead of collapsing into one anchor.
+///
+/// Rows with a NULL or dangling link (and sources without the column,
+/// like the fixture) fall back to the family heuristic: group by
+/// (account, category, payee, frequency); Money's own rule fields
+/// (`fDefPmt`, `fDefBillAmt`, `fDefBillDate`, `cpmtsRemaining`) are
+/// all off in the export, so the family's **last** transaction (max
+/// `(dt, htrn)`) is the best-effort anchor. The partition runs
+/// **before** grouping, so the two passes are disjoint and no
+/// `source_id` can collide. `source_id` is stable across re-runs on
+/// both paths. The frq heuristic (3 → monthly, 4 → quarterly,
+/// 5 → yearly) is the export's own enum.
 ///
 /// Conflict policy: source-derived fields re-sync on every run;
-/// `paused` and `end_date` are XMoney-native and never touched; a
-/// group whose account is dangling (or NULL) skips — the rule's
-/// `account_id` is NOT NULL (same resolve-first idiom as
-/// [`upsert_sic_codes`]). A changed anchor date/frequency drops the
-/// rule's **pending** occurrences (recorded/skipped survive) and
-/// resets the grid cursor; the read endpoints re-materialise.
+/// `paused`, `end_date` and `materialized_until` are XMoney-native
+/// and never touched; a row whose account is dangling (or NULL)
+/// skips — the rule's `account_id` is NOT NULL (same resolve-first
+/// idiom as [`upsert_sic_codes`]). A changed anchor date/frequency
+/// drops the rule's **pending** occurrences (recorded/skipped
+/// survive) and resets the grid cursor; the read endpoints
+/// re-materialise.
 fn upsert_recurrences(src: &Connection, tx: &Transaction, offset: i64) -> Result<i64> {
     const SELECT: &str = "SELECT htrn, hacct, hcat, hpay, frq, dt, amt, amtVat, mMemo \
          FROM TRN WHERE frq IN (3, 4, 5) AND dt IS NOT NULL ORDER BY dt, htrn";
+    const SELECT_WITH_LINK: &str = "SELECT htrn, hacct, hcat, hpay, frq, dt, amt, amtVat, \
+         mMemo, htrnSrc \
+         FROM TRN WHERE frq IN (3, 4, 5) AND dt IS NOT NULL ORDER BY dt, htrn";
+
+    let has_link = table_has_column(src, "TRN", "htrnSrc")?;
+    // The partner set: every TRN handle a link may resolve to. A
+    // dangling link falls back to the family heuristic (an unresolvable
+    // handle is a recorded fact the ETL must not invent around).
+    let partners: HashSet<i64> = if has_link {
+        let mut stmt = r(src.prepare("SELECT htrn FROM TRN"))?;
+        let rows = r(stmt.query_map([], |row| row.get::<_, i64>(0)))?;
+        let mut set = HashSet::new();
+        for h in rows {
+            set.insert(r(h)?);
+        }
+        set
+    } else {
+        HashSet::new()
+    };
+
+    // Group in Rust: the ORDER BY (dt, htrn) makes the **last** row of
+    // each family its anchor, and the map keeps one entry per family.
+    let mut groups: BTreeMap<
+        (Option<i64>, Option<i64>, Option<i64>, i64),
+        ScheduledRow,
+    > = BTreeMap::new();
+    let mut n = 0;
+    if has_link {
+        let mut stmt = r(src.prepare(SELECT_WITH_LINK))?;
+        let rows = r(stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                opt_i64(row, 1)?,
+                opt_i64(row, 2)?,
+                opt_i64(row, 3)?,
+                row.get::<_, i64>(4)?,
+                text_opt(row, 5)?,
+                amt(row, 6)?,
+                amt_opt(row, 7)?,
+                text_opt(row, 8)?,
+                opt_i64(row, 9)?,
+            ))
+        }))?;
+        for row in rows {
+            let (htrn, hacct, hcat, hpay, frq, dt, amount, vat, memo, link) = r(row)?;
+            // Defensive: the WHERE already excludes NULL dates, but the
+            // anchor needs a real date (the grid is anchored at it).
+            let Some(dt) = dt else { continue };
+            let row = ScheduledRow {
+                htrn,
+                hacct,
+                hcat,
+                hpay,
+                frq,
+                dt,
+                amount,
+                vat,
+                memo,
+            };
+            if let Some(link) = link {
+                if partners.contains(&link) {
+                    // Authoritative identity: the row is its own rule.
+                    if upsert_recurrence_rule(tx, offset, &row)? {
+                        n += 1;
+                    }
+                    continue;
+                }
+            }
+            // Unpaired (NULL or dangling link): the family heuristic.
+            groups.insert((hacct, hcat, hpay, frq), row);
+        }
+    } else {
+        let mut stmt = r(src.prepare(SELECT))?;
+        let rows = r(stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                opt_i64(row, 1)?,
+                opt_i64(row, 2)?,
+                opt_i64(row, 3)?,
+                row.get::<_, i64>(4)?,
+                text_opt(row, 5)?,
+                amt(row, 6)?,
+                amt_opt(row, 7)?,
+                text_opt(row, 8)?,
+            ))
+        }))?;
+        for row in rows {
+            let (htrn, hacct, hcat, hpay, frq, dt, amount, vat, memo) = r(row)?;
+            let Some(dt) = dt else { continue };
+            groups.insert(
+                (hacct, hcat, hpay, frq),
+                ScheduledRow {
+                    htrn,
+                    hacct,
+                    hcat,
+                    hpay,
+                    frq,
+                    dt,
+                    amount,
+                    vat,
+                    memo,
+                },
+            );
+        }
+    }
+    for (_, row) in groups {
+        if upsert_recurrence_rule(tx, offset, &row)? {
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// Writes one rule (a paired row or a family anchor — issue #35):
+/// resolves the account first, upserts on `source_id`, and — when the
+/// grid anchor or the frequency changed since the previous run —
+/// drops the rule's **pending** occurrences and resets the grid
+/// cursor (the ADR-021 invalidation idiom). Returns `false` when the
+/// row skips (NULL/dangling `hacct`: the rule's `account_id` is NOT
+/// NULL, or an `frq` outside 3/4/5 — unreachable from the WHEREs).
+/// The handles stay raw (namespace-independent); the offset is applied
+/// at every owned-side bind below.
+fn upsert_recurrence_rule(tx: &Transaction, offset: i64, row: &ScheduledRow) -> Result<bool> {
     // `paused`/`end_date`/`materialized_until` are absent from the
     // conflict clause: XMoney-native fields the ETL never touches
     // (the insert seeds them; the update preserves them).
@@ -988,90 +1142,67 @@ fn upsert_recurrences(src: &Connection, tx: &Transaction, offset: i64) -> Result
            payee_id = excluded.payee_id, amount_minor = excluded.amount_minor, \
            vat_minor = excluded.vat_minor, memo = excluded.memo, \
            frequency = excluded.frequency, start_date = excluded.start_date";
-    // (htrn, hacct, hcat, hpay, frq, dt, amount, vat, memo)
-    let mut stmt = r(src.prepare(SELECT))?;
-    let rows = r(stmt.query_map([], |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            opt_i64(row, 1)?,
-            opt_i64(row, 2)?,
-            opt_i64(row, 3)?,
-            row.get::<_, i64>(4)?,
-            text_opt(row, 5)?,
-            amt(row, 6)?,
-            amt_opt(row, 7)?,
-            text_opt(row, 8)?,
-        ))
-    }))?;
-    // Group in Rust: the ORDER BY (dt, htrn) makes the **last** row of
-    // each group its anchor, and the map keeps one entry per family.
-    let mut groups: BTreeMap<
-        (Option<i64>, Option<i64>, Option<i64>, i64),
-        (i64, String, Amount, Option<Amount>, Option<String>),
-    > = BTreeMap::new();
-    for row in rows {
-        let (htrn, hacct, hcat, hpay, frq, dt, amount, vat, memo) = r(row)?;
-        // Defensive: the WHERE already excludes NULL dates, but the
-        // anchor needs a real date (the grid is anchored at it).
-        let Some(dt) = dt else { continue };
-        groups.insert((hacct, hcat, hpay, frq), (htrn, dt, amount, vat, memo));
-    }
-    let mut n = 0;
-    for ((hacct, hcat, hpay, frq), (htrn, dt, amount, vat, memo)) in groups {
-        let frequency = match frq {
-            3 => RecurrenceFrequency::Monthly,
-            4 => RecurrenceFrequency::Quarterly,
-            5 => RecurrenceFrequency::Yearly,
-            _ => continue, // the WHERE admits only 3/4/5; unreachable
-        };
-        // Resolve the account first: a dangling/NULL `hacct` skips the
-        // group instead of tripping the NOT NULL constraint. The group
-        // keys stay raw handles (namespace-independent); the offset is
-        // applied at every owned-side bind below.
-        let Some(hacct) = hacct else { continue };
-        let account_id: Option<i64> = tx
-            .query_row(
-                "SELECT id FROM accounts WHERE source_id = ?1",
-                params![hacct + offset],
-                |r| r.get(0),
-            )
-            .ok();
-        let Some(account_id) = account_id else { continue };
-        // The previous anchor, when the rule already exists: a changed
-        // grid anchor invalidates the pending occurrences.
-        let previous: Option<(i64, String, String)> = tx
-            .query_row(
-                "SELECT id, start_date, frequency FROM recurrences WHERE source_id = ?1",
-                params![htrn + offset],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .ok();
-        r(tx.execute(
-            UPSERT,
-            params![
-                htrn + offset,
-                account_id,
-                hcat.map(|c| c + offset),
-                hpay.map(|p| p + offset),
-                amount.minor_units(),
-                vat.map(|v| v.minor_units()),
-                memo,
-                frequency.as_str(),
-                dt,
-            ],
-        ))?;
-        if let Some((id, old_start, old_frequency)) = previous {
-            if old_start != dt || old_frequency != frequency.as_str() {
-                drop_pending_for(tx, id)?;
-                r(tx.execute(
-                    "UPDATE recurrences SET materialized_until = NULL WHERE id = ?",
-                    params![id],
-                ))?;
-            }
+    let ScheduledRow {
+        htrn,
+        hacct,
+        hcat,
+        hpay,
+        frq,
+        dt,
+        amount,
+        vat,
+        memo,
+    } = row;
+    let frequency = match frq {
+        3 => RecurrenceFrequency::Monthly,
+        4 => RecurrenceFrequency::Quarterly,
+        5 => RecurrenceFrequency::Yearly,
+        _ => return Ok(false), // the WHERE admits only 3/4/5; unreachable
+    };
+    let Some(hacct) = hacct else { return Ok(false) };
+    let account_id: Option<i64> = tx
+        .query_row(
+            "SELECT id FROM accounts WHERE source_id = ?1",
+            params![hacct + offset],
+            |r| r.get(0),
+        )
+        .ok();
+    let Some(account_id) = account_id else {
+        return Ok(false);
+    };
+    // The previous rule, when one already exists: a changed grid
+    // anchor invalidates the pending occurrences.
+    let previous: Option<(i64, String, String)> = tx
+        .query_row(
+            "SELECT id, start_date, frequency FROM recurrences WHERE source_id = ?1",
+            params![htrn + offset],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .ok();
+    r(tx.execute(
+        UPSERT,
+        params![
+            htrn + offset,
+            account_id,
+            hcat.map(|c| c + offset),
+            hpay.map(|p| p + offset),
+            amount.minor_units(),
+            vat.map(|v| v.minor_units()),
+            memo,
+            frequency.as_str(),
+            dt,
+        ],
+    ))?;
+    if let Some((id, old_start, old_frequency)) = previous {
+        if old_start != dt.as_str() || old_frequency != frequency.as_str() {
+            drop_pending_for(tx, id)?;
+            r(tx.execute(
+                "UPDATE recurrences SET materialized_until = NULL WHERE id = ?",
+                params![id],
+            ))?;
         }
-        n += 1;
     }
-    Ok(n)
+    Ok(true)
 }
 
 /// Reconciles the owned database against the source: per-table row
@@ -1195,23 +1326,51 @@ fn reconcile(src: &Connection, own: &Connection, offset: i64) -> Result<Vec<EtlC
         item_own as f64,
     ));
 
-    // 1b. Recurrence families (Task 010): the owned count is the
-    // group count of the source (one rule per account/category/payee/
-    // frequency family), not a row-per-row mirror — hence its own
-    // check. The source side applies the same skip policy as the
-    // backfill: a group whose account is dangling (or NULL) never
-    // becomes a rule.
-    let s: i64 = r(src.query_row(
-        "SELECT COUNT(*) FROM ( \
-           SELECT hacct FROM TRN \
-            WHERE frq IN (3, 4, 5) AND dt IS NOT NULL \
-            GROUP BY hacct, hcat, hpay, frq \
-         ) g \
-         WHERE g.hacct IS NOT NULL \
-           AND g.hacct IN (SELECT hacct FROM ACCT)",
-        [],
-        |row| row.get(0),
-    ))?;
+    // 1b. Recurrences (Task 010, issue #35): the owned count mirrors
+    // the backfill's own partition — with `TRN.htrnSrc` present every
+    // paired row is a rule of its own (same skip policy) and unpaired
+    // rows still collapse into (account, category, payee, frequency)
+    // families; without the column the count is the plain family
+    // count. Hence its own check: neither side is a row-per-row mirror
+    // of `TRN`.
+    let has_link = table_has_column(src, "TRN", "htrnSrc")?;
+    let s: i64 = if has_link {
+        let paired: i64 = r(src.query_row(
+            "SELECT COUNT(*) FROM TRN \
+              WHERE frq IN (3, 4, 5) AND dt IS NOT NULL \
+                AND htrnSrc IS NOT NULL \
+                AND htrnSrc IN (SELECT htrn FROM TRN) \
+                AND hacct IS NOT NULL \
+                AND hacct IN (SELECT hacct FROM ACCT)",
+            [],
+            |row| row.get(0),
+        ))?;
+        let families: i64 = r(src.query_row(
+            "SELECT COUNT(*) FROM ( \
+               SELECT hacct FROM TRN \
+                WHERE frq IN (3, 4, 5) AND dt IS NOT NULL \
+                  AND (htrnSrc IS NULL OR htrnSrc NOT IN (SELECT htrn FROM TRN)) \
+                GROUP BY hacct, hcat, hpay, frq \
+             ) g \
+             WHERE g.hacct IS NOT NULL \
+               AND g.hacct IN (SELECT hacct FROM ACCT)",
+            [],
+            |row| row.get(0),
+        ))?;
+        paired + families
+    } else {
+        r(src.query_row(
+            "SELECT COUNT(*) FROM ( \
+               SELECT hacct FROM TRN \
+                WHERE frq IN (3, 4, 5) AND dt IS NOT NULL \
+                GROUP BY hacct, hcat, hpay, frq \
+             ) g \
+             WHERE g.hacct IS NOT NULL \
+               AND g.hacct IN (SELECT hacct FROM ACCT)",
+            [],
+            |row| row.get(0),
+        ))?
+    };
     let o: i64 = r(own.query_row(
         "SELECT COUNT(*) FROM recurrences WHERE source_id >= ?1 AND source_id < ?2",
         params![lo, hi],
