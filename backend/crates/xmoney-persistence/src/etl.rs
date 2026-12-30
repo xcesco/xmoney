@@ -1195,7 +1195,10 @@ fn upsert_recurrence_rule(tx: &Transaction, offset: i64, row: &ScheduledRow) -> 
     ))?;
     if let Some((id, old_start, old_frequency)) = previous {
         if old_start != dt.as_str() || old_frequency != frequency.as_str() {
-            drop_pending_for(tx, id)?;
+            // The anchor moved: every pending row is stale (issue
+            // #34's two-tier policy — `true` here, the ETL's own
+            // condition is the anchor change itself).
+            drop_pending_for(tx, id, true)?;
             r(tx.execute(
                 "UPDATE recurrences SET materialized_until = NULL WHERE id = ?",
                 params![id],

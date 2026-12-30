@@ -26,6 +26,9 @@ function occurrence(
     memo: null,
     frequency: 'monthly',
     paused: false,
+    category_id: null,
+    payee_id: null,
+    estimated: true,
     ...overrides,
   };
 }

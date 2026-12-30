@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use rusqlite::types::Value as SqlValue;
-use rusqlite::{params, params_from_iter, Connection, OpenFlags};
+use rusqlite::{params, params_from_iter, Connection, OpenFlags, TransactionBehavior};
 use xmoney_core::owned::{
     AccountInput, AccountKind, add_months, AnnualReport, BudgetInput, BudgetItemInput,
     BudgetVariance, BudgetVarianceItem, CashFlowProjection, CategoryInput, ClassificationInput,
@@ -194,6 +194,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 15,
         name: "0015_account_details",
         sql: include_str!("migrations/0015_account_details.sql"),
+    },
+    Migration {
+        version: 16,
+        name: "0016_one_off_overrides",
+        sql: include_str!("migrations/0016_one_off_overrides.sql"),
     },
 ];
 
@@ -1533,6 +1538,20 @@ impl OwnedAccess for OwnedDatabase {
         if let Some(p) = input.payee_id {
             require_payee_ref(&conn, p)?;
         }
+        // Issue #34: the grid's anchor is start_date + frequency — a
+        // change there makes EVERY pending row stale (reviewed ones
+        // included; a `once` rule must be able to re-anchor), while a
+        // managed-field-only edit keeps the reviewed rows (the
+        // two-tier `drop_pending_for` policy).
+        let (old_start, old_frequency): (String, String) = conn
+            .query_row(
+                "SELECT start_date, frequency FROM recurrences WHERE id = ?",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(map_err)?;
+        let anchor_changed =
+            old_start != input.start_date.trim() || old_frequency != input.frequency.as_str();
         // Full replace of the managed fields; `paused` is its own
         // endpoint (and the ETL never touches it — ADR-021).
         conn.execute(
@@ -1558,8 +1577,9 @@ impl OwnedAccess for OwnedDatabase {
         // change invalidates every **pending** occurrence (dropped and
         // re-materialised); recorded/skipped ones survive — the
         // UNIQUE(recurrence_id, due_date) + INSERT OR IGNORE keeps a
-        // survivor on its date.
-        drop_pending_for(&conn, id)?;
+        // survivor on its date. Issue #34 narrows the no-anchor-change
+        // case to the untouched rows (the reviewed ones survive).
+        drop_pending_for(&conn, id, anchor_changed)?;
         conn.execute(
             "UPDATE recurrences SET materialized_until = NULL WHERE id = ?",
             params![id],
@@ -1607,7 +1627,10 @@ impl OwnedAccess for OwnedDatabase {
         let mut cond = String::from(" AND r.paused = 0");
         let mut vals: Vec<SqlValue> = Vec::new();
         if let Some(a) = q.account {
-            cond.push_str(" AND r.account_id = ?");
+            // Issue #34: the filter follows the RESOLVED account — a
+            // review override re-homes the occurrence into the chosen
+            // account's schedule.
+            cond.push_str(" AND COALESCE(o.account_id, r.account_id) = ?");
             vals.push(SqlValue::Integer(a));
         }
         if let Some(f) = &q.from {
@@ -1639,6 +1662,18 @@ impl OwnedAccess for OwnedDatabase {
             return Err(Error::Conflict(format!(
                 "occurrence {id} is recorded (its transaction is in the register)"
             )));
+        }
+        // Issue #34: the review overrides are validated BEFORE any
+        // write (an unknown handle must not leave a half-applied
+        // edit); `require_*` answers 400, same as the rule's guards.
+        if let Some(account) = input.account_id {
+            require_account_ref(&conn, account)?;
+        }
+        if let Some(category) = input.category_id {
+            require_category_ref(&conn, category)?;
+        }
+        if let Some(payee) = input.payee_id {
+            require_payee_ref(&conn, payee)?;
         }
         if let Some(due) = &input.due_date {
             let due = due.trim().to_string();
@@ -1675,51 +1710,125 @@ impl OwnedAccess for OwnedDatabase {
             )
             .map_err(map_err)?;
         }
+        if let Some(account) = input.account_id {
+            conn.execute(
+                "UPDATE recurrence_occurrences SET account_id = ? WHERE id = ?",
+                params![account, id],
+            )
+            .map_err(map_err)?;
+        }
+        if let Some(category) = input.category_id {
+            conn.execute(
+                "UPDATE recurrence_occurrences SET category_id = ? WHERE id = ?",
+                params![category, id],
+            )
+            .map_err(map_err)?;
+        }
+        if let Some(payee) = input.payee_id {
+            conn.execute(
+                "UPDATE recurrence_occurrences SET payee_id = ? WHERE id = ?",
+                params![payee, id],
+            )
+            .map_err(map_err)?;
+        }
+        if let Some(amount) = &input.amount {
+            conn.execute(
+                "UPDATE recurrence_occurrences SET amount_minor = ? WHERE id = ?",
+                params![amount.minor_units(), id],
+            )
+            .map_err(map_err)?;
+        }
+        if let Some(memo) = &input.memo {
+            conn.execute(
+                "UPDATE recurrence_occurrences SET memo = ? WHERE id = ?",
+                params![optional_trim(Some(memo.as_str())), id],
+            )
+            .map_err(map_err)?;
+        }
+        if let Some(confirmed) = input.confirmed {
+            // The review's verdict: `confirmed` clears the estimate
+            // marker (the actual amount and posting date are now
+            // confirmed); `false` puts it back.
+            conn.execute(
+                "UPDATE recurrence_occurrences SET estimated = ? WHERE id = ?",
+                params![i64::from(!confirmed), id],
+            )
+            .map_err(map_err)?;
+        }
         fetch_occurrence(&conn, id)
     }
 
     fn record_occurrence(&self, id: i64) -> Result<OwnedTransaction> {
-        let conn = self.connect()?;
-        require_occurrence(&conn, id)?;
-        let status = occurrence_status(&conn, id)?;
-        if status != OccurrenceStatus::Pending {
-            return Err(Error::Conflict(format!(
-                "occurrence {id} is already {}",
-                status.as_str()
-            )));
-        }
-        let (recurrence_id, due_date): (i64, String) = conn
+        let mut conn = self.connect()?;
+        // Issue #34's idempotency pin: the status re-check and the
+        // insert commit atomically (Immediate), so a retry or a double
+        // click can never create a second transaction — the second
+        // call returns the first one (BIL-001's "record once", now
+        // enforced by the transaction rather than by the caller).
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_err)?;
+        require_occurrence(&tx, id)?;
+        let (status, transaction_id, due_date): (OccurrenceStatus, Option<i64>, String) = tx
             .query_row(
-                "SELECT recurrence_id, due_date FROM recurrence_occurrences WHERE id = ?",
+                "SELECT status, transaction_id, due_date FROM recurrence_occurrences WHERE id = ?",
                 params![id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| {
+                    let raw: String = r.get(0)?;
+                    Ok((
+                        OccurrenceStatus::from_wire(&raw).unwrap_or(OccurrenceStatus::Pending),
+                        r.get(1)?,
+                        r.get(2)?,
+                    ))
+                },
             )
             .map_err(map_err)?;
-        // BIL-001's "record once": the rule's fields are copied onto a
-        // new transaction — the first user-created one (`source_id`
-        // NULL); `status` is omitted so the DEFAULT 'uncleared' seeds
-        // it (same policy as the ETL upsert, ADR-018).
-        conn.execute(
-            "INSERT INTO transactions \
-               (id, source_id, account_id, category_id, payee_id, date, \
-                amount_minor, vat_minor, memo, security_id, \
-                original_currency_id, original_amount_minor) \
-             SELECT (SELECT COALESCE(MAX(id), 0) + 1 FROM transactions), NULL, \
-               r.account_id, r.category_id, r.payee_id, ?1, r.amount_minor, \
-               r.vat_minor, r.memo, NULL, NULL, NULL \
-               FROM recurrences r WHERE r.id = ?2",
-            params![due_date, recurrence_id],
-        )
-        .map_err(map_err)?;
-        let txn_id: i64 = conn
-            .query_row("SELECT MAX(id) FROM transactions", [], |r| r.get(0))
-            .map_err(map_err)?;
-        conn.execute(
-            "UPDATE recurrence_occurrences \
-                SET status = 'recorded', transaction_id = ?1 WHERE id = ?2",
-            params![txn_id, id],
-        )
-        .map_err(map_err)?;
+        let txn_id = match status {
+            OccurrenceStatus::Recorded => transaction_id.ok_or_else(|| {
+                Error::Database(format!("occurrence {id} is recorded without a transaction"))
+            })?,
+            OccurrenceStatus::Skipped => {
+                return Err(Error::Conflict(format!("occurrence {id} is skipped")));
+            }
+            OccurrenceStatus::Pending => {
+                // BIL-001's "record once": the RESOLVED fields are
+                // copied onto a new transaction — the first
+                // user-created one (`source_id` NULL); `status` is
+                // omitted so the DEFAULT 'uncleared' seeds it (same
+                // policy as the ETL upsert, ADR-018). Recording IS
+                // the final confirmation, so `estimated` clears (the
+                // posted transaction carries the reviewed amount).
+                tx.execute(
+                    "INSERT INTO transactions \
+                       (id, source_id, account_id, category_id, payee_id, date, \
+                        amount_minor, vat_minor, memo, security_id, \
+                        original_currency_id, original_amount_minor) \
+                     SELECT (SELECT COALESCE(MAX(id), 0) + 1 FROM transactions), NULL, \
+                       COALESCE(o.account_id, r.account_id), \
+                       COALESCE(o.category_id, r.category_id), \
+                       COALESCE(o.payee_id, r.payee_id), ?1, \
+                       COALESCE(o.amount_minor, r.amount_minor), \
+                       r.vat_minor, COALESCE(o.memo, r.memo), NULL, NULL, NULL \
+                       FROM recurrence_occurrences o \
+                       JOIN recurrences r ON r.id = o.recurrence_id \
+                       WHERE o.id = ?2",
+                    params![due_date, id],
+                )
+                .map_err(map_err)?;
+                let txn_id: i64 = tx
+                    .query_row("SELECT MAX(id) FROM transactions", [], |r| r.get(0))
+                    .map_err(map_err)?;
+                tx.execute(
+                    "UPDATE recurrence_occurrences \
+                        SET status = 'recorded', transaction_id = ?1, estimated = 0 \
+                        WHERE id = ?2",
+                    params![txn_id, id],
+                )
+                .map_err(map_err)?;
+                txn_id
+            }
+        };
+        tx.commit().map_err(map_err)?;
         fetch_owned_transaction(&conn, txn_id)
     }
 
@@ -1756,10 +1865,11 @@ impl OwnedAccess for OwnedDatabase {
         // never-opened schedule projects too).
         let mut stmt = conn
             .prepare(
-                "SELECT o.due_date, o.recurrence_id, r.amount_minor \
+                "SELECT o.due_date, o.recurrence_id, COALESCE(o.amount_minor, r.amount_minor) \
                    FROM recurrence_occurrences o \
                    JOIN recurrences r ON r.id = o.recurrence_id \
-                 WHERE r.account_id = ? AND r.paused = 0 AND o.status = 'pending' \
+                 WHERE COALESCE(o.account_id, r.account_id) = ? \
+                   AND r.paused = 0 AND o.status = 'pending' \
                    AND o.due_date >= ? AND o.due_date <= ? \
                  ORDER BY o.due_date, o.id",
             )
@@ -4533,23 +4643,32 @@ fn recurrence_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OwnedRecurre
 /// through the join — amounts and memos are **not** stored on the
 /// occurrence rows, so editing a rule propagates to its pending
 /// occurrences for free.
+/// The occurrence read model (issue #34): every review-overridable
+/// column COALESCEs the occurrence's override over the rule's, so the
+/// UI sees ONE resolved row. The currency follows the resolved
+/// account (an overridden account's currency is the row's); VAT has
+/// no override (the rule's stays — documented in ADR-054).
 const OCCURRENCES_SELECT: &str = "SELECT o.id, o.recurrence_id, o.due_date, o.status, \
-       o.transaction_id, r.account_id, a.name, cur.iso_code, cat.name, pay.name, \
-       r.amount_minor, r.memo, r.frequency, r.paused \
+       o.transaction_id, COALESCE(o.account_id, r.account_id), a.name, cur.iso_code, \
+       COALESCE(o.category_id, r.category_id), cat.name, \
+       COALESCE(o.payee_id, r.payee_id), pay.name, \
+       COALESCE(o.amount_minor, r.amount_minor), r.vat_minor, \
+       COALESCE(o.memo, r.memo), r.frequency, r.paused, o.estimated \
   FROM recurrence_occurrences o \
   JOIN recurrences r ON r.id = o.recurrence_id \
-  JOIN accounts a ON a.id = r.account_id \
+  JOIN accounts a ON a.id = COALESCE(o.account_id, r.account_id) \
   LEFT JOIN currencies cur ON cur.id = a.currency_id \
-  LEFT JOIN categories cat ON cat.id = r.category_id \
-  LEFT JOIN payees pay ON pay.id = r.payee_id";
+  LEFT JOIN categories cat ON cat.id = COALESCE(o.category_id, r.category_id) \
+  LEFT JOIN payees pay ON pay.id = COALESCE(o.payee_id, r.payee_id)";
 
 fn occurrence_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OwnedOccurrence> {
     let status: String = row.get(3)?;
     let status = OccurrenceStatus::from_wire(&status).unwrap_or(OccurrenceStatus::Pending);
-    let frequency: String = row.get(12)?;
+    let frequency: String = row.get(15)?;
     let frequency =
         RecurrenceFrequency::from_wire(&frequency).unwrap_or(RecurrenceFrequency::Monthly);
-    let paused: i64 = row.get(13)?;
+    let paused: i64 = row.get(16)?;
+    let estimated: i64 = row.get(17)?;
     Ok(OwnedOccurrence {
         id: row.get(0)?,
         recurrence_id: row.get(1)?,
@@ -4559,12 +4678,15 @@ fn occurrence_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OwnedOccurre
         account_id: row.get(5)?,
         account_name: row.get(6)?,
         currency_iso: row.get(7)?,
-        category_name: row.get(8)?,
-        payee_name: row.get(9)?,
-        amount: Amount(row.get(10)?),
-        memo: row.get(11)?,
+        category_id: row.get(8)?,
+        category_name: row.get(9)?,
+        payee_id: row.get(10)?,
+        payee_name: row.get(11)?,
+        amount: Amount(row.get(12)?),
+        memo: row.get(14)?,
         frequency,
         paused: paused != 0,
+        estimated: estimated != 0,
     })
 }
 
@@ -4620,13 +4742,37 @@ fn occurrence_status(conn: &Connection, id: i64) -> Result<OccurrenceStatus> {
     Ok(OccurrenceStatus::from_wire(&raw).unwrap_or(OccurrenceStatus::Pending))
 }
 
-/// Drops the **pending** occurrences of a rule (recorded/skipped
-/// survive — ADR-021) and is reused by the ETL re-sync too.
-pub(crate) fn drop_pending_for(conn: &Connection, recurrence_id: i64) -> Result<()> {
+/// Drops the **stale pending** occurrences of a rule and is reused by
+/// the ETL re-sync too (recorded/skipped always survive — ADR-021).
+/// Issue #34's two-tier policy:
+///
+///   * `anchor_changed = false` (a rule edit that keeps the grid's
+///     anchor, or an ETL re-sync without one): only **untouched**
+///     rows are dropped — a pending row that carries any review
+///     override (account/category/payee/amount/memo set, or
+///     `estimated = 0` — the review confirmed it) survives
+///     regeneration with its edits; the untouched estimates re-sync
+///     from the rule (ADR-021's propagation stays true for them). A
+///     bare due-date move through the API leaves the row estimated
+///     and override-free, so it is still dropped — the review dialog
+///     is the UI path for dates, and it confirms.
+///   * `anchor_changed = true` (start_date/frequency moved — the
+///     ETL's own condition, or the rule editor's): every pending row
+///     is stale and goes, reviewed ones included; the grid is
+///     re-materialised clean (a `once` rule must be able to re-anchor
+///     onto a new date even when its single entry was reviewed).
+pub(crate) fn drop_pending_for(
+    conn: &Connection,
+    recurrence_id: i64,
+    anchor_changed: bool,
+) -> Result<()> {
     conn.execute(
         "DELETE FROM recurrence_occurrences \
-         WHERE recurrence_id = ? AND status = 'pending'",
-        params![recurrence_id],
+         WHERE recurrence_id = ?1 AND status = 'pending' \
+           AND (?2 = 1 OR (estimated = 1 \
+             AND account_id IS NULL AND category_id IS NULL \
+             AND payee_id IS NULL AND amount_minor IS NULL AND memo IS NULL))",
+        params![recurrence_id, anchor_changed as i64],
     )
     .map_err(map_err)?;
     Ok(())
@@ -4719,6 +4865,14 @@ pub(crate) fn materialize_occurrences(conn: &Connection) -> Result<()> {
 /// due dates past the cursor and inside the window. The cursor advances
 /// over every **considered** date — including the ones skipped as older
 /// than the window — so a re-run never rescans (or resurrects) them.
+///
+/// Issue #34's `once` rules branch out first: the grid IS the single
+/// `start_date` (no stepping, `end_date` ignored). The once branch
+/// deliberately ignores the −60 d lookback — a one-off item the user
+/// placed on a past date is their own entry and stays visible as
+/// overdue (the agenda's overdue group is unbounded); only the horizon
+/// gates it, and a date beyond the horizon leaves the cursor NULL so a
+/// later run materialises it once the horizon catches up.
 #[allow(clippy::too_many_arguments)]
 fn materialize_rule(
     conn: &Connection,
@@ -4730,6 +4884,31 @@ fn materialize_rule(
     window_start: &str,
     horizon: &str,
 ) -> Result<()> {
+    if frequency == RecurrenceFrequency::Once.as_str() {
+        if cursor.is_some_and(|c| start_date <= c) || start_date > horizon {
+            return Ok(());
+        }
+        // A once rule owns exactly ONE occurrence row: INSERT OR IGNORE
+        // (UNIQUE(recurrence_id, due_date)) plus the NOT EXISTS guard
+        // — a reviewed (date-moved), recorded or skipped entry survives
+        // a rule edit and is never re-anchored beside it.
+        conn.execute(
+            "INSERT OR IGNORE INTO recurrence_occurrences \
+               (id, recurrence_id, due_date, status, transaction_id) \
+             SELECT (SELECT COALESCE(MAX(id), 0) + 1 FROM recurrence_occurrences), \
+               ?1, ?2, 'pending', NULL \
+             WHERE NOT EXISTS \
+               (SELECT 1 FROM recurrence_occurrences WHERE recurrence_id = ?1)",
+            params![id, start_date],
+        )
+        .map_err(map_err)?;
+        conn.execute(
+            "UPDATE recurrences SET materialized_until = ?1 WHERE id = ?2",
+            params![start_date, id],
+        )
+        .map_err(map_err)?;
+        return Ok(());
+    }
     let step = RecurrenceFrequency::from_wire(frequency)
         .map(|f| f.months())
         .unwrap_or(1);
@@ -4918,8 +5097,8 @@ mod tests {
         assert!(path.exists(), "database file must be created");
         assert_eq!(owned.path(), path);
         let info = owned.info().expect("info");
-        assert_eq!(info.schema_version, 15);
-        assert_eq!(info.migrations.len(), 15);
+        assert_eq!(info.schema_version, 16);
+        assert_eq!(info.migrations.len(), 16);
         assert_eq!(info.migrations[0].name, "0001_init");
         assert_eq!(info.migrations[1].name, "0002_accounts_write");
         assert_eq!(info.migrations[2].name, "0003_transaction_status");
@@ -4935,6 +5114,7 @@ mod tests {
         assert_eq!(info.migrations[12].name, "0013_category_groups");
         assert_eq!(info.migrations[13].name, "0014_classifications");
         assert_eq!(info.migrations[14].name, "0015_account_details");
+        assert_eq!(info.migrations[15].name, "0016_one_off_overrides");
         let names: Vec<&str> = info.tables.iter().map(|t| t.name.as_str()).collect();
         for expected in [
             "accounts",
@@ -4974,8 +5154,8 @@ mod tests {
         drop(first);
         let second = OwnedDatabase::open(&path).expect("second open");
         let info = second.info().expect("info");
-        assert_eq!(info.schema_version, 15);
-        assert_eq!(info.migrations.len(), 15, "migrations must not re-apply");
+        assert_eq!(info.schema_version, 16);
+        assert_eq!(info.migrations.len(), 16, "migrations must not re-apply");
         assert_eq!(info.migrations[0].applied_at, applied);
         cleanup(&path);
     }
@@ -5202,7 +5382,7 @@ mod tests {
         assert_eq!(count("transactions"), 2);
         assert_eq!(count("transfers"), 1);
         assert_eq!(count("transaction_splits"), 0);
-        assert_eq!(count("schema_migrations"), 15);
+        assert_eq!(count("schema_migrations"), 16);
         cleanup(&path);
     }
 
@@ -5707,7 +5887,7 @@ mod tests {
         // fail on the FK, and the row (with its balance) must survive.
         let owned = OwnedDatabase::open(&path).expect("0002 over populated v1");
         let info = owned.info().expect("info");
-        assert_eq!(info.schema_version, 15, "0002…0015 all apply");
+        assert_eq!(info.schema_version, 16, "0002…0016 all apply");
         let accounts = owned.accounts().expect("accounts");
         assert_eq!(accounts.len(), 1);
         assert_eq!(accounts[0].name, "Conto test");
@@ -5762,7 +5942,7 @@ mod tests {
 
         let owned = OwnedDatabase::open(&path).expect("0007 over populated v6");
         let info = owned.info().expect("info");
-        assert_eq!(info.schema_version, 15);
+        assert_eq!(info.schema_version, 16);
         let budgets = owned.budgets().expect("budgets");
         assert_eq!(budgets.len(), 1, "the seeded budget survived");
         assert_eq!(budgets[0].name.as_deref(), Some("Vecchio budget"));
@@ -5796,6 +5976,118 @@ mod tests {
                 params![a.id],
             )
             .expect_err("negative plan");
+        assert!(err.to_string().to_uppercase().contains("CHECK"), "{err}");
+
+        cleanup(&path);
+    }
+
+    /// 0016 (issue #34): the recurrences rebuild preserves the v15
+    /// rows, the occurrences' ADD COLUMNs keep the two indexes and
+    /// default `estimated` to 1, and the frequency CHECK now admits
+    /// 'once' (while still rejecting anything else).
+    #[test]
+    fn one_off_rebuild_preserves_rows_and_pins_the_check() {
+        let path = temp_path("oneoff");
+        {
+            // A populated version-15 database: 0001…0015 applied and
+            // stamped, one rule + one pending occurrence.
+            let conn = Connection::open_with_flags(
+                &path,
+                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+            )
+            .expect("open v15");
+            conn.pragma_update(None, "foreign_keys", 1).expect("pragma");
+            conn.execute_batch(MIGRATIONS_TABLE).expect("migrations table");
+            for (i, migration) in MIGRATIONS[..15].iter().enumerate() {
+                conn.execute_batch(migration.sql).expect("migration");
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at)
+                     VALUES (?1, ?2, '2026-01-01T00:00:00Z')",
+                    params![i as i64 + 1, migration.name],
+                )
+                .expect("stamp");
+            }
+            conn.execute_batch(
+                "INSERT INTO currencies (id, source_id, name, iso_code)
+                 VALUES (1, 43, 'Euro', 'EUR');
+                 INSERT INTO accounts (id, source_id, name, currency_id)
+                 VALUES (1, 100, 'Conto test', 1);
+                 INSERT INTO recurrences (id, source_id, account_id, category_id,
+                                          payee_id, amount_minor, vat_minor, memo,
+                                          frequency, start_date, end_date, paused,
+                                          materialized_until)
+                 VALUES (1, NULL, 1, NULL, NULL, 1234500, NULL, 'canone',
+                         'monthly', '2026-01-20', NULL, 0, NULL);
+                 INSERT INTO recurrence_occurrences (id, recurrence_id, due_date,
+                                                     status, transaction_id)
+                 VALUES (10, 1, '2026-01-20', 'pending', NULL);",
+            )
+            .expect("seed v15 recurrence family");
+        }
+
+        let owned = OwnedDatabase::open(&path).expect("0016 over populated v15");
+        let info = owned.info().expect("info");
+        assert_eq!(info.schema_version, 16);
+
+        let conn = owned.connect().expect("connect");
+        // The rows survived the rebuild, verbatim.
+        let (rules, occurrences): (i64, i64) = conn
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM recurrences),
+                        (SELECT COUNT(*) FROM recurrence_occurrences)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("counts");
+        assert_eq!((rules, occurrences), (1, 1), "the seeded rows survived");
+        let memo: String = conn
+            .query_row(
+                "SELECT memo FROM recurrences WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .expect("memo");
+        assert_eq!(memo, "canone");
+
+        // ADD COLUMN keeps the two occurrence indexes alive.
+        let indexes: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'index' AND name IN
+                   ('idx_occurrences_recurrence', 'idx_occurrences_due')",
+                [],
+                |row| row.get(0),
+            )
+            .expect("index count");
+        assert_eq!(indexes, 2, "the occurrence indexes survived");
+
+        // Every existing occurrence defaults to the estimate marker.
+        let estimated: i64 = conn
+            .query_row(
+                "SELECT estimated FROM recurrence_occurrences WHERE id = 10",
+                [],
+                |row| row.get(0),
+            )
+            .expect("estimated");
+        assert_eq!(estimated, 1);
+
+        // The rebuild's CHECK admits 'once' — and only 'once' beyond
+        // the three recurring frequencies.
+        conn.execute(
+            "INSERT INTO recurrences (id, source_id, account_id, amount_minor,
+                                      frequency, start_date)
+             VALUES (2, NULL, 1, 50000, 'once', '2026-06-01')",
+            [],
+        )
+        .expect("once accepted");
+        let err = conn
+            .execute(
+                "INSERT INTO recurrences (id, source_id, account_id, amount_minor,
+                                          frequency, start_date)
+                 VALUES (3, NULL, 1, 50000, 'weekly', '2026-06-01')",
+                [],
+            )
+            .expect_err("weekly rejected");
         assert!(err.to_string().to_uppercase().contains("CHECK"), "{err}");
 
         cleanup(&path);
@@ -6768,7 +7060,7 @@ mod tests {
 
         let owned = OwnedDatabase::open(&path).expect("0012 over populated v11");
         let info = owned.info().expect("info");
-        assert_eq!(info.schema_version, 15);
+        assert_eq!(info.schema_version, 16);
         let secs = owned.securities().expect("securities");
         assert_eq!(secs.len(), 1, "the seeded security survived");
         assert_eq!(secs[0].source_id, Some(200));

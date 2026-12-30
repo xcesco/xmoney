@@ -1284,6 +1284,7 @@ fn paired_identities_and_the_family_fallback() {
             &xmoney_core::owned::OccurrenceInput {
                 due_date: None,
                 status: Some(xmoney_core::owned::OccurrenceStatus::Skipped),
+                ..Default::default()
             },
         )
         .expect("skip");
@@ -1296,6 +1297,7 @@ fn paired_identities_and_the_family_fallback() {
             &xmoney_core::owned::OccurrenceInput {
                 due_date: Some(moved.clone()),
                 status: None,
+                ..Default::default()
             },
         )
         .expect("move");

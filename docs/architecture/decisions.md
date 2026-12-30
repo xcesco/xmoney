@@ -3565,3 +3565,111 @@ Windows Tauri by construction (frontend-only, zero command/count
 change); IT/EN (26×2 keys — the English grid is Sunday-first by
 design) and both themes (existing tokens). #34 (one-off + occurrence
 edits) builds on the same module and the same dialog.
+
+## ADR-054 — One-off items, occurrence reviews and the two-tier drop policy (issue #34)
+
+**Context.** The schedule edited recurrence RULES and recorded by
+occurrence id; the acceptance asks to review an individual payment or
+deposit BEFORE posting it: a standalone scheduled item without future
+repeats (the monthly/quarterly/yearly rules keep working), a clear
+split between «only this occurrence» and editing the rule, review and
+adjustment of date/amount/account/payee/category/memo on a pending
+item with the estimate marked explicitly and the actual amount and
+posting date confirmed before recording, cancelling leaving the ledger
+unchanged, overrides persisting across regeneration and restart while
+other occurrences stay unchanged, skip/restore of one item without
+deleting the series, and recording creating exactly ONE linked
+transaction even on retry or double click — reflected in forecasts,
+calendar and #15, local records only, synthetic data, Web + installed
+Windows, IT/EN, both themes, shared Rust logic with aligned REST/IPC,
+Money read-only.
+
+**Decision — a fourth frequency, override columns, and a drop policy
+with two tiers.**
+
+- **`RecurrenceFrequency::Once`** («Una tantum»/«One-off»): `months()`
+  returns 0, so `materialize_rule` takes a dedicated once-branch — a
+  ONE-ROW grid (`NOT EXISTS` guard on the occurrence), gated on the
+  horizon only (the −60 d lookback would resurrect a past-dated
+  one-off). The frequency CHECK accepts 'once' through the migration's
+  rebuild (the 0006 lesson: the copy list carries ALL thirteen
+  recurrences columns verbatim; the two occurrence indexes are
+  recreated — the 0002/0005 index lesson).
+- **Migration `0016_one_off_overrides`** (schema **16**):
+  `recurrence_occurrences` gains `account_id`/`category_id`/`payee_id`
+  /`amount_minor`/`memo`/`estimated` (the review columns, nullable
+  except `estimated NOT NULL DEFAULT 1 CHECK (estimated IN (0, 1))`).
+  `OCCURRENCES_SELECT` COALESCEs every reviewable column over the
+  rule's value — the read model always answers RESOLVED values, so
+  the frontend never learns whether a value is inherited or set. VAT
+  is deliberately NOT overridable (the rule's VAT is a rate, not a
+  per-occurrence fact — documented, not modelled).
+- **`OccurrenceInput`'s null semantics**: `Some(x)` WRITES the
+  override; `None` LEAVES the column unchanged (no clearing of an
+  inherited value) — the exception is memo, where the review dialog
+  sends the trimmed string and an empty string writes NULL (= inherit
+  the rule's memo). `update_occurrence` validates the override
+  references BEFORE any write (an unknown category 400s with the
+  ledger untouched — the `require_ref` precedent), rejects a Recorded
+  occurrence with `Conflict` (409), and `confirmed: true` clears
+  `estimated`.
+- **The two-tier drop policy** (`drop_pending_for`): editing a rule
+  recomputes the grid; a rule whose ANCHOR moved (`update_recurrence`
+  compares the old and new start_date/frequency) drops ALL its pending
+  occurrences (a moved rule re-derives everything, estimates included
+  — the api test pins the re-anchored row coming back fresh/estimated
+  under the new date), while a non-anchor edit (memo, amount, …)
+  drops only the UNTOUCHED ESTIMATED rows — a reviewed (confirmed) or
+  user-adjusted occurrence survives the rule edit, and other
+  occurrences of the rule are untouched by definition (per-row
+  overrides). The ETL backfill and the read endpoints share the same
+  `materialize_occurrences`, so regeneration and restart cannot lose
+  an override.
+- **Recording is idempotent by transaction**: `record_occurrence`
+  runs an Immediate transaction — an already-Recorded occurrence
+  answers the SAME transaction (retry/double click), a Pending one
+  inserts the COALESCE-resolved row and clears `estimated` in the same
+  statement. The frontend adds the UI half: a `recordingIds` signal
+  guards the click (the record button carries `[disabled]` while the
+  POST is in flight) — the acceptance's "exactly one linked
+  transaction even on retry or double click" is pinned on BOTH sides.
+- **The projection follows the review**: `cash_flow_projection`'s
+  items COALESCE amount and filter by `COALESCE(o.account_id,
+  r.account_id)` — but ONLY pending occurrences project; a recorded
+  one leaves the projection for the ledger (the api test's ordering
+  proves it: project BEFORE record).
+- **Frontend**: the recurrence dialog grows the `once` option behind a
+  `toSignal` mirror of the frequency control (the #38
+  computed-vs-plain family — a computed never tracks
+  `FormControl.value`): once-mode hides the end-date field, shows the
+  hint and forces `end_date = ''` on save (a leftover end never rides
+  along); `periodOf` shows a one-off's single date. The NEW
+  `OccurrenceReviewDialogComponent` pre-fills the RESOLVED values,
+  shows the estimate hint only while `estimated`, always shows the
+  scope hint («the rule stays as it is»), and its save PATCHes the
+  whole review with `confirmed: true` — cancel changes nothing.
+  `isEstimated` now reads `occurrence.estimated` (ADR-053's
+  pending-derived marker is SUPERSEDED: the review confirmation, not
+  the status, is what clears «Prevista»). The register verification
+  path is unchanged (the recorded transaction's deep link).
+
+**Consequences.** Migration bumps schema **15 → 16** at the SIX
+probe sites (the recurring trap, extended: `owned.rs` tests —
+including `seed_data_round_trips_through_info`'s
+`count("schema_migrations")`, a row-count pin the "five sites" note
+missed — `api.rs` `owned_info_endpoint`, `smoke.sh` (+ the 0016 name
+probe), `tests/e2e/app.spec.ts` and the desktop `setup.rs` bootstrap
+test). Desktop commands stay **105** (`OccurrenceInput` grows in
+place; the services are pass-through — REST and IPC stay aligned by
+construction). Baselines: cargo workspace 287 → **289** (plain AND
+JRE-augmented — the api `owned_one_off_and_review_flow` and the
+persistence `one_off_rebuild_preserves_rows_and_pins_the_check`) ·
+desktop **6** · vitest 707 → **721** (44 files — the new
+`occurrence-review-dialog` spec 7, the schedule spec +7: review flow,
+record guard, once period, four once-dialog tests) · e2e 91 → **92**
+(+1: the one-off review→confirm→record→retry flow on clean volumes,
+shape-based) · smoke 129 → **130** · initial bundle **767.66 kB**
+(warn-only vs 600 kB — the 17×2 new i18n keys; the 1 MB error budget
+holds) · `schedule.component.scss` **7.43 kB** (unchanged — the
+review dialog's styles are inline). Money data read-only; synthetic
+data only; IT/EN (17×2 keys) and both themes (existing tokens).

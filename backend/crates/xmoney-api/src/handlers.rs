@@ -2050,7 +2050,9 @@ pub async fn owned_occurrences(
 }
 
 /// `PATCH /api/v1/owned/occurrences/{id}` — moves a pending occurrence
-/// or flips it between pending and skipped (recorded is terminal).
+/// or flips it between pending and skipped (recorded is terminal), or
+/// **reviews** it (issue #34): override the account/category/payee/
+/// amount/memo and confirm the actual figures (`confirmed`).
 #[utoipa::path(
     patch,
     path = "/api/v1/owned/occurrences/{id}",
@@ -2081,16 +2083,18 @@ pub async fn owned_occurrence_update(
 /// `POST /api/v1/owned/occurrences/{id}/record` — BIL-001's "record
 /// once": creates the transaction (the first user-created one —
 /// `source_id` stays `NULL`, status defaults to `uncleared`) and marks
-/// the occurrence recorded.
+/// the occurrence recorded. **Idempotent** (issue #34): a retry or a
+/// double click returns the SAME transaction (201), never a second
+/// one — the status re-check and the insert commit atomically.
 #[utoipa::path(
     post,
     path = "/api/v1/owned/occurrences/{id}/record",
     tag = "owned",
     params(("id" = i64, Path, description = "Owned occurrence handle")),
     responses(
-        (status = 201, description = "The created transaction", body = OwnedTransaction),
+        (status = 201, description = "The transaction (created, or the existing one on a retry)", body = OwnedTransaction),
         (status = 404, description = "Unknown occurrence", body = ErrorResponse),
-        (status = 409, description = "The occurrence is already recorded or skipped", body = ErrorResponse),
+        (status = 409, description = "The occurrence is skipped", body = ErrorResponse),
         (status = 500, description = "Unexpected error", body = ErrorResponse),
     )
 )]

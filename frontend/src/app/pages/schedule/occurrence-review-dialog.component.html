@@ -1,0 +1,88 @@
+<h2 mat-dialog-title data-testid="review-dialog-title">
+  {{ settings.t('schedule.review.title') }}
+</h2>
+<mat-dialog-content>
+  <form class="review-form">
+    @if (estimated) {
+      <p class="review-hint" data-testid="review-estimated-hint">
+        {{ settings.t('schedule.review.estimated') }}
+      </p>
+    }
+    <p class="review-hint" data-testid="review-scope-hint">
+      {{ settings.t('schedule.review.scope') }}
+    </p>
+
+    <mat-form-field>
+      <mat-label>{{ settings.t('schedule.review.date') }}</mat-label>
+      <input matInput type="date" [formControl]="dueDate" data-testid="review-date" />
+      @if (dueDate.invalid && dueDate.touched) {
+        <mat-error data-testid="review-date-error">
+          {{ settings.t('schedule.dialog.startDateError') }}
+        </mat-error>
+      }
+    </mat-form-field>
+
+    <mat-form-field>
+      <mat-label>{{ settings.t('schedule.review.amount') }}</mat-label>
+      <input
+        matInput
+        type="number"
+        step="0.01"
+        [formControl]="amount"
+        data-testid="review-amount"
+      />
+      @if (amount.invalid && amount.touched) {
+        <mat-error data-testid="review-amount-error">
+          {{ settings.t('schedule.review.amountError') }}
+        </mat-error>
+      }
+    </mat-form-field>
+
+    <mat-form-field>
+      <mat-label>{{ settings.t('schedule.review.account') }}</mat-label>
+      <mat-select [formControl]="accountId" data-testid="review-account">
+        @for (account of data.accounts; track account.id) {
+          <mat-option [value]="account.id">{{ account.name }}</mat-option>
+        }
+      </mat-select>
+      @if (accountId.invalid && accountId.touched) {
+        <mat-error data-testid="review-account-error">
+          {{ settings.t('schedule.dialog.accountError') }}
+        </mat-error>
+      }
+    </mat-form-field>
+
+    <mat-form-field>
+      <mat-label>{{ settings.t('schedule.review.category') }}</mat-label>
+      <mat-select [formControl]="categoryId" data-testid="review-category">
+        <mat-option [value]="null">{{ settings.t('schedule.review.categoryNone') }}</mat-option>
+        @for (category of data.categories; track category.id) {
+          <mat-option [value]="category.id">{{ category.name }}</mat-option>
+        }
+      </mat-select>
+    </mat-form-field>
+
+    <mat-form-field>
+      <mat-label>{{ settings.t('schedule.review.payee') }}</mat-label>
+      <mat-select [formControl]="payeeId" data-testid="review-payee">
+        <mat-option [value]="null">{{ settings.t('schedule.review.payeeNone') }}</mat-option>
+        @for (payee of data.payees; track payee.id) {
+          <mat-option [value]="payee.id">{{ payee.name }}</mat-option>
+        }
+      </mat-select>
+    </mat-form-field>
+
+    <mat-form-field>
+      <mat-label>{{ settings.t('schedule.review.memo') }}</mat-label>
+      <input matInput [formControl]="memo" data-testid="review-memo" />
+    </mat-form-field>
+  </form>
+</mat-dialog-content>
+<mat-dialog-actions align="end">
+  <button mat-button type="button" (click)="cancel()" data-testid="review-cancel">
+    {{ settings.t('common.cancel') }}
+  </button>
+  <button mat-flat-button type="button" (click)="save()" data-testid="review-save">
+    {{ settings.t('schedule.review.save') }}
+  </button>
+</mat-dialog-actions>

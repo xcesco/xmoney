@@ -307,9 +307,18 @@
                 <td class="actions-cell">
                   @if (occurrence.status === 'pending') {
                     <button
+                      mat-stroked-button
+                      type="button"
+                      data-testid="schedule-review"
+                      (click)="review(occurrence)"
+                    >
+                      {{ settings.t('schedule.occurrences.review') }}
+                    </button>
+                    <button
                       mat-flat-button
                       type="button"
                       data-testid="schedule-record"
+                      [disabled]="isRecording(occurrence.id)"
                       (click)="record(occurrence)"
                     >
                       {{ settings.t('schedule.occurrences.record') }}
@@ -513,9 +522,18 @@
                       <td class="actions-cell">
                         @if (entry.status === 'pending') {
                           <button
+                            mat-stroked-button
+                            type="button"
+                            data-testid="schedule-review"
+                            (click)="review(entry)"
+                          >
+                            {{ settings.t('schedule.occurrences.review') }}
+                          </button>
+                          <button
                             mat-flat-button
                             type="button"
                             data-testid="schedule-record"
+                            [disabled]="isRecording(entry.id)"
                             (click)="record(entry)"
                           >
                             {{ settings.t('schedule.occurrences.record') }}

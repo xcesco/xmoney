@@ -21,6 +21,9 @@ function occurrence(overrides: Partial<OwnedOccurrence> & { id: number }): Owned
     memo: overrides.memo ?? null,
     frequency: overrides.frequency ?? 'monthly',
     paused: overrides.paused ?? false,
+    category_id: overrides.category_id ?? null,
+    payee_id: overrides.payee_id ?? null,
+    estimated: overrides.estimated ?? true,
   };
 }
 

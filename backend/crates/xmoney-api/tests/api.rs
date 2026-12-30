@@ -634,9 +634,9 @@ async fn domain_master_data_endpoints() {
 async fn owned_info_endpoint() {
     let (status, body) = get(test_app(), "/api/v1/owned/info").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["schema_version"], 15);
+    assert_eq!(body["schema_version"], 16);
     let migrations = body["migrations"].as_array().unwrap();
-    assert_eq!(migrations.len(), 15);
+    assert_eq!(migrations.len(), 16);
     assert_eq!(migrations[0]["name"], "0001_init");
     assert_eq!(migrations[1]["name"], "0002_accounts_write");
     assert_eq!(migrations[2]["name"], "0003_transaction_status");
@@ -652,6 +652,7 @@ async fn owned_info_endpoint() {
     assert_eq!(migrations[12]["name"], "0013_category_groups");
     assert_eq!(migrations[13]["name"], "0014_classifications");
     assert_eq!(migrations[14]["name"], "0015_account_details");
+    assert_eq!(migrations[15]["name"], "0016_one_off_overrides");
     assert!(body["migrations"][0]["applied_at"].as_str().is_some());
     let tables = body["tables"].as_array().expect("tables array");
     let transactions = tables
@@ -2256,7 +2257,7 @@ async fn owned_recurrence_flow() {
     assert_eq!(body["status"], "uncleared");
     assert_eq!(body["date"], first["due_date"]);
     assert_eq!(body["memo"], first["memo"]);
-    // The occurrence is now recorded; recording again is a conflict.
+    // The occurrence is now recorded.
     let (status, body) = get(app.clone(), "/api/v1/owned/occurrences").await;
     assert_eq!(status, StatusCode::OK);
     let recorded = body
@@ -2268,10 +2269,16 @@ async fn owned_recurrence_flow() {
         .clone();
     assert_eq!(recorded["status"], "recorded");
     assert!(recorded["transaction_id"].as_i64().is_some());
-    let (status, body) =
+    // Issue #34: recording again is IDEMPOTENT — the same transaction
+    // comes back (201), never a second one (the status re-check and
+    // the insert commit atomically).
+    let txn_id = recorded["transaction_id"].as_i64().unwrap();
+    let (status, retry) =
         post(app.clone(), &format!("/api/v1/owned/occurrences/{first_id}/record")).await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(body["error"]["code"], "in_use");
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(retry["id"], txn_id, "a double click re-posts the same transaction");
+    // …and the recording cleared the estimate marker.
+    assert_eq!(recorded["estimated"], false);
 
     // Skip (BIL-001's missed payments): a pending occurrence flips to
     // skipped and stays visible; a recorded one is terminal (409).
@@ -2428,6 +2435,263 @@ async fn owned_recurrence_flow() {
     assert_eq!(body["error"]["code"], "invalid_parameter");
     let (status, _) = get(app.clone(), "/api/v1/owned/occurrences?from=2026-02-01&to=2026-01-01").await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "reversed range");
+}
+
+// ---------------------------------------------------------------------------
+// One-off items & occurrence review (issue #34)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn owned_one_off_and_review_flow() {
+    let app = fresh_app("oneoff");
+    let (_, _) = post(app.clone(), "/api/v1/owned/etl").await;
+
+    // The fixture's handles: account 1 (EUR) / 3 (ITL), payee 101,
+    // category 10 — resolved to owned ids through the read models.
+    let (_, accounts) = get(app.clone(), "/api/v1/owned/accounts").await;
+    let account_of = |source_id: i64| {
+        accounts
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["source_id"] == source_id)
+            .unwrap()["id"]
+            .as_i64()
+            .unwrap()
+    };
+    let account_eur = account_of(1);
+    let account_itl = account_of(3);
+    let (_, payees) = get(app.clone(), "/api/v1/owned/payees").await;
+    let payee_id = payees
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["source_id"] == 101)
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let (_, categories) = get(app.clone(), "/api/v1/owned/categories").await;
+    let category_id = categories
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["source_id"] == 10)
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let rule = |account: i64, amount: f64, memo: &str, start: &str| {
+        serde_json::json!({
+            "account_id": account,
+            "category_id": null,
+            "payee_id": null,
+            "amount": amount,
+            "vat": null,
+            "memo": memo,
+            "frequency": "once",
+            "start_date": start,
+            "end_date": null
+        })
+    };
+    let occurrences_of = |rid: i64| {
+        let app = app.clone();
+        async move {
+            let (_, body) = get(app, "/api/v1/owned/occurrences").await;
+            body.as_array()
+                .unwrap()
+                .iter()
+                .filter(|o| o["recurrence_id"] == rid)
+                .cloned()
+                .collect::<Vec<_>>()
+        }
+    };
+
+    // A one-off rule: the grid IS the single due date — no repeats,
+    // and a past date stays visible (the once branch ignores the
+    // −60 d lookback; only the horizon gates it).
+    let (status, body) =
+        send_json(app.clone(), "POST", "/api/v1/owned/recurrences", rule(account_eur, 42.5, "una tantum", "2026-06-01")).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["frequency"], "once");
+    assert_eq!(body["source_id"], serde_json::Value::Null);
+    let rid = body["id"].as_i64().unwrap();
+    let mine = occurrences_of(rid).await;
+    assert_eq!(mine.len(), 1, "a once rule owns exactly one occurrence");
+    let occ = &mine[0];
+    assert_eq!(occ["due_date"], "2026-06-01");
+    assert_eq!(occ["status"], "pending");
+    assert_eq!(occ["estimated"], true, "fresh occurrences carry the estimate");
+    assert_eq!(occ["account_id"], account_eur);
+    let occ_id = occ["id"].as_i64().unwrap();
+
+    // Review: override every field and confirm. The currency follows
+    // the overridden account (ITL here).
+    let (status, body) = send_json(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/owned/occurrences/{occ_id}"),
+        serde_json::json!({
+            "account_id": account_itl,
+            "category_id": category_id,
+            "payee_id": payee_id,
+            "amount": 99.99,
+            "memo": "revisionata",
+            "confirmed": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["estimated"], false);
+    assert_eq!(body["account_id"], account_itl);
+    assert_eq!(body["currency_iso"], "ITL", "the currency follows the override");
+    assert_eq!(body["amount"], 99.99);
+    assert_eq!(body["memo"], "revisionata");
+    assert_eq!(body["category_name"], "Alimentari");
+    assert_eq!(body["payee_name"], "Datore Test");
+
+    // Unknown override handles are rejected BEFORE any write (400,
+    // the rule's guard spelling); an empty body is a 400 too.
+    let (status, body) = send_json(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/owned/occurrences/{occ_id}"),
+        serde_json::json!({ "category_id": 999 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_parameter");
+    let (status, _) = send_json(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/owned/occurrences/{occ_id}"),
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // The projection reflects the override while the occurrence is
+    // still pending (the COALESCE'd amount, under the overridden
+    // account — a recorded occurrence leaves the projection for the
+    // ledger, so this runs BEFORE `record`).
+    let (status, body) = get(
+        app.clone(),
+        &format!("/api/v1/owned/projection?account={account_itl}&from=2026-01-01&to=2026-12-31"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let items = body["items"].as_array().unwrap();
+    assert!(
+        items.iter().any(|i| i["amount"] == 99.99 && i["due_date"] == "2026-06-01"),
+        "the reviewed occurrence projects under the overridden account"
+    );
+
+    // Record: the transaction carries the REVIEWED figures, and a
+    // retry re-posts the same transaction (idempotent).
+    let (status, body) = post(app.clone(), &format!("/api/v1/owned/occurrences/{occ_id}/record")).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["account_id"], account_itl);
+    assert_eq!(body["amount"], 99.99);
+    assert_eq!(body["date"], "2026-06-01");
+    assert_eq!(body["memo"], "revisionata");
+    let txn_id = body["id"].as_i64().unwrap();
+    let (status, retry) = post(app.clone(), &format!("/api/v1/owned/occurrences/{occ_id}/record")).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(retry["id"], txn_id, "a double click re-posts the same transaction");
+
+    // A PENDING review survives a rule edit without an anchor change
+    // (the two-tier drop policy); an untouched pending row re-syncs.
+    let (status, body) = send_json(app.clone(), "POST", "/api/v1/owned/recurrences", rule(account_eur, 10.0, "bollettino", "2026-08-01")).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let rid2 = body["id"].as_i64().unwrap();
+    let occ2_id = occurrences_of(rid2).await[0]["id"].as_i64().unwrap();
+    let (status, _) = send_json(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/owned/occurrences/{occ2_id}"),
+        serde_json::json!({ "amount": 12.34, "confirmed": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    // Edit the rule WITHOUT moving the anchor (memo only).
+    let (_, before) = get(app.clone(), "/api/v1/owned/recurrences").await;
+    let rule2 = before
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == rid2)
+        .unwrap()
+        .clone();
+    let mut edited = rule2.clone();
+    edited["memo"] = serde_json::json!("bollettino editato");
+    let (status, _) = send_json(app.clone(), "PATCH", &format!("/api/v1/owned/recurrences/{rid2}"), edited).await;
+    assert_eq!(status, StatusCode::OK);
+    let mine2 = occurrences_of(rid2).await;
+    assert_eq!(mine2.len(), 1);
+    assert_eq!(mine2[0]["id"], occ2_id, "the reviewed row survives the edit");
+    assert_eq!(mine2[0]["estimated"], false);
+    assert_eq!(mine2[0]["amount"], 12.34);
+
+    // An anchor change drops EVERY pending row (reviewed ones
+    // included) and re-materialises the grid on the new date.
+    let (status, body) = send_json(app.clone(), "POST", "/api/v1/owned/recurrences", rule(account_eur, 5.0, "rittiro", "2026-09-01")).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let rid3 = body["id"].as_i64().unwrap();
+    let occ3_id = occurrences_of(rid3).await[0]["id"].as_i64().unwrap();
+    let (status, _) = send_json(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/owned/occurrences/{occ3_id}"),
+        serde_json::json!({ "amount": 7.5, "confirmed": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, before) = get(app.clone(), "/api/v1/owned/recurrences").await;
+    let rule3 = before
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == rid3)
+        .unwrap()
+        .clone();
+    let mut reanchored = rule3.clone();
+    reanchored["start_date"] = serde_json::json!("2026-10-01");
+    let (status, _) = send_json(app.clone(), "PATCH", &format!("/api/v1/owned/recurrences/{rid3}"), reanchored).await;
+    assert_eq!(status, StatusCode::OK);
+    let mine3 = occurrences_of(rid3).await;
+    assert_eq!(mine3.len(), 1, "the once rule re-anchors onto its own rule");
+    assert_eq!(mine3[0]["id"], occ3_id);
+    assert_eq!(mine3[0]["due_date"], "2026-10-01");
+    assert_eq!(mine3[0]["estimated"], true, "the re-anchored row is fresh");
+
+    // A bare due-date move (no overrides, still estimated) is still
+    // dropped by a rule edit — the review dialog is the UI path for
+    // dates, and it confirms.
+    let (status, body) = send_json(app.clone(), "POST", "/api/v1/owned/recurrences", rule(account_eur, 3.0, "fideiussione", "2026-11-01")).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let rid4 = body["id"].as_i64().unwrap();
+    let occ4_id = occurrences_of(rid4).await[0]["id"].as_i64().unwrap();
+    let (status, _) = send_json(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/owned/occurrences/{occ4_id}"),
+        serde_json::json!({ "due_date": "2026-11-15" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, before) = get(app.clone(), "/api/v1/owned/recurrences").await;
+    let rule4 = before
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == rid4)
+        .unwrap()
+        .clone();
+    let mut edited4 = rule4.clone();
+    edited4["memo"] = serde_json::json!("fideiussione v2");
+    let (status, _) = send_json(app.clone(), "PATCH", &format!("/api/v1/owned/recurrences/{rid4}"), edited4).await;
+    assert_eq!(status, StatusCode::OK);
+    let mine4 = occurrences_of(rid4).await;
+    assert_eq!(mine4.len(), 1);
+    assert_eq!(mine4[0]["due_date"], "2026-11-01", "the untouched move re-synced");
 }
 
 // ---------------------------------------------------------------------------

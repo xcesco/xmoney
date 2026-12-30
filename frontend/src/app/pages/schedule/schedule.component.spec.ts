@@ -1,5 +1,5 @@
 import { HttpClientTestingModule, HttpTestingController } from '@angular/common/http/testing';
-import { TestBed } from '@angular/core/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
 import {
   provideZonelessChangeDetection,
   WritableSignal,
@@ -106,6 +106,9 @@ function occurrence(
     memo: null,
     frequency: 'monthly',
     paused: false,
+    category_id: null,
+    payee_id: null,
+    estimated: false,
     ...overrides,
   };
 }
@@ -296,6 +299,114 @@ describe('ScheduleComponent', () => {
     );
     expect(recorded?.getAttribute('data-status')).toBe('recorded');
     expect(recorded?.querySelector('[data-testid="schedule-record"]')).toBeNull();
+  });
+
+  // --- Issue #34: review before posting ------------------------------------
+
+  it('«Revisiona» opens a pre-filled review; saving PATCHes the whole review with confirmed', async () => {
+    const { fixture, root } = render([
+      occurrence({ id: 11, due_date: '2026-11-01', estimated: true }),
+      occurrence({ id: 12, due_date: '2027-01-01' }),
+    ]);
+    root.querySelector<HTMLButtonElement>('[data-testid="schedule-review"]')!.click();
+    fixture.detectChanges();
+
+    // The dialog renders into document.body (the overlay family).
+    const dialog = document.querySelector('app-occurrence-review-dialog')!;
+    expect(
+      dialog.querySelector('[data-testid="review-dialog-title"]')?.textContent,
+    ).toContain('Revisiona scadenza');
+    expect(dialog.querySelector('[data-testid="review-estimated-hint"]')).toBeTruthy();
+    expect(dialog.querySelector('[data-testid="review-scope-hint"]')).toBeTruthy();
+    expect(dialog.querySelector<HTMLInputElement>('[data-testid="review-date"]')!.value).toBe(
+      '2026-11-01',
+    );
+    expect(dialog.querySelector<HTMLInputElement>('[data-testid="review-amount"]')!.value).toBe(
+      '1500',
+    );
+
+    // Adjust the amount and confirm — afterClosed SCHEDULES the PATCH
+    // (the D11 family): the grab lives inside a waitFor.
+    const amount = dialog.querySelector<HTMLInputElement>('[data-testid="review-amount"]')!;
+    amount.value = '99.99';
+    amount.dispatchEvent(new Event('input'));
+    dialog.querySelector<HTMLButtonElement>('[data-testid="review-save"]')!.click();
+    fixture.detectChanges();
+
+    await vi.waitFor(() => {
+      const patch = http.expectOne((req) => req.method === 'PATCH');
+      expect(patch.request.body).toEqual({
+        due_date: '2026-11-01',
+        amount: 99.99,
+        account_id: 1,
+        category_id: null,
+        payee_id: null,
+        memo: '',
+        confirmed: true,
+      });
+      patch.flush(
+        occurrence({ id: 11, due_date: '2026-11-01', amount: 99.99, estimated: false }),
+      );
+    });
+
+    // The review announces itself and reloads the page.
+    flushLoad(RECURRENCES, [
+      occurrence({ id: 11, due_date: '2026-11-01', amount: 99.99, estimated: false }),
+      occurrence({ id: 12, due_date: '2027-01-01' }),
+    ]);
+    fixture.detectChanges();
+    await vi.waitFor(() => {
+      expect(document.querySelector('mat-snack-bar-container')?.textContent).toContain(
+        'Scadenza revisionata',
+      );
+    });
+  });
+
+  it('a record POST in flight disables the button — one click, one transaction', () => {
+    const { fixture, root } = render();
+    const recordBtn = root.querySelector<HTMLButtonElement>('[data-testid="schedule-record"]')!;
+    recordBtn.click();
+    const post = http.expectOne('/api/v1/owned/occurrences/11/record');
+    expect(post.request.method).toBe('POST');
+    fixture.detectChanges();
+    expect(recordBtn.hasAttribute('disabled')).toBe(true);
+
+    // A second click while the POST is in flight fires nothing (the
+    // component guard AND the disabled attribute): the consumed POST
+    // leaves `open` empty, and a stray second POST would show up here.
+    recordBtn.click();
+    fixture.detectChanges();
+    expect(http.match(() => true).length).toBe(0);
+
+    post.flush(TRANSACTION);
+    flushLoad(RECURRENCES, [
+      occurrence({ id: 11, due_date: '2026-11-01', status: 'recorded', transaction_id: 50 }),
+      occurrence({ id: 12, due_date: '2027-01-01' }),
+    ]);
+    fixture.detectChanges();
+    expect(http.match(() => true).length).toBe(0);
+  });
+
+  it('a one-off rule shows its single date as the period', () => {
+    const fixture = TestBed.createComponent(ScheduleComponent);
+    flushLoad(
+      [
+        recurrence({
+          id: 3,
+          frequency: 'once',
+          start_date: '2027-03-01',
+          end_date: null,
+          payee_name: null,
+          memo: 'una tantum',
+        }),
+      ],
+      [],
+    );
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    const ruleRow = root.querySelector('[data-testid="schedule-rule-row"]')!;
+    expect(ruleRow.querySelector('.period-cell')?.textContent).toBe('2027-03-01');
+    expect(ruleRow.textContent).toContain('Una tantum');
   });
 
   it('highlights the deep-linked occurrence (dashboard reminders, issue #15)', async () => {
@@ -745,13 +856,14 @@ describe('ScheduleComponent', () => {
 
   it('opens the day panel listing every distinct entry of the day', () => {
     const items = [
-      occurrence({ id: 21, due_date: '2026-03-02', amount: 1500 }),
+      occurrence({ id: 21, due_date: '2026-03-02', amount: 1500, estimated: true }),
       occurrence({
         id: 22,
         due_date: '2026-03-02',
         amount: -40,
         account_id: 2,
         account_name: 'Altro Conto',
+        estimated: true,
       }),
       occurrence({ id: 23, due_date: '2026-03-02', status: 'recorded', transaction_id: 50 }),
       occurrence({ id: 24, due_date: '2026-03-02', status: 'skipped' }),
@@ -1096,5 +1208,89 @@ describe('RecurrenceDialogComponent', () => {
     );
     root.querySelector<HTMLButtonElement>('[data-testid="dialog-save"]')!.click();
     expect(closed.length).toBe(0);
+  });
+
+  // --- Issue #34: the one-off («Una tantum») frequency --------------------
+
+  /** Fills the required trio through the controls (the account select's
+   *  overlay panel is lazy in happy-dom — the cast idiom above). */
+  function fillRequired(
+    fixture: ComponentFixture<RecurrenceDialogComponent>,
+  ): void {
+    const component = fixture.componentInstance as unknown as {
+      accountId: { setValue: (value: number) => void };
+      amount: { setValue: (value: number) => void };
+      startDate: { setValue: (value: string) => void };
+      frequency: { setValue: (value: string) => void };
+      endDate: { setValue: (value: string) => void };
+    };
+    component.accountId.setValue(1);
+    component.amount.setValue(1500);
+    component.startDate.setValue('2027-01-01');
+  }
+
+  it('selecting «once» shows the hint and hides the end-date field', () => {
+    const { fixture, root, closed } = setup(blankData);
+    expect(root.querySelector('[data-testid="dialog-end-date"]')).toBeTruthy();
+    expect(root.querySelector('[data-testid="recurrence-dialog-once-hint"]')).toBeNull();
+
+    fillRequired(fixture);
+    (fixture.componentInstance as unknown as {
+      frequency: { setValue: (value: string) => void };
+    }).frequency.setValue('once');
+    fixture.detectChanges();
+
+    expect(root.querySelector('[data-testid="recurrence-dialog-once-hint"]')).toBeTruthy();
+    expect(root.querySelector('[data-testid="dialog-end-date"]')).toBeNull();
+    expect(closed.length).toBe(0);
+  });
+
+  it('a one-off save drops any leftover end date', () => {
+    const { fixture, root, closed } = setup(blankData);
+    fillRequired(fixture);
+    const component = fixture.componentInstance as unknown as {
+      frequency: { setValue: (value: string) => void };
+      endDate: { setValue: (value: string) => void };
+    };
+    component.endDate.setValue('2027-12-31'); // a leftover from an earlier frequency
+    component.frequency.setValue('once');
+    fixture.detectChanges();
+
+    root.querySelector<HTMLButtonElement>('[data-testid="dialog-save"]')!.click();
+    expect(closed.length).toBe(1);
+    const result = closed[0].input as { input: Record<string, unknown> };
+    expect(result.input['frequency']).toBe('once');
+    expect(result.input['end_date']).toBeNull();
+  });
+
+  it('the period check stays gated off for one-off items', () => {
+    const { fixture, root, closed } = setup(blankData);
+    fillRequired(fixture);
+    const component = fixture.componentInstance as unknown as {
+      frequency: { setValue: (value: string) => void };
+      endDate: { setValue: (value: string) => void };
+    };
+    component.endDate.setValue('2026-01-01'); // before the 2027-01-01 start
+    component.frequency.setValue('once');
+    fixture.detectChanges();
+
+    root.querySelector<HTMLButtonElement>('[data-testid="dialog-save"]')!.click();
+    // The end<start guard only runs for non-one-off rules.
+    expect(closed.length).toBe(1);
+    expect((closed[0].input as { input: Record<string, unknown> }).input['end_date']).toBeNull();
+  });
+
+  it('editing an existing one-off rule keeps its shape', () => {
+    const { root } = setup({
+      ...blankData,
+      recurrence: {
+        ...RECURRENCES[0],
+        frequency: 'once',
+        start_date: '2027-03-01',
+        end_date: null,
+      },
+    });
+    expect(root.querySelector('[data-testid="recurrence-dialog-once-hint"]')).toBeTruthy();
+    expect(root.querySelector('[data-testid="dialog-end-date"]')).toBeNull();
   });
 });

@@ -76,6 +76,12 @@
       </mat-select>
     </mat-form-field>
 
+    @if (isOnce()) {
+      <p class="once-hint" data-testid="recurrence-dialog-once-hint">
+        {{ settings.t('schedule.dialog.onceHint') }}
+      </p>
+    }
+
     <mat-form-field>
       <mat-label>{{ settings.t('schedule.dialog.startDate') }}</mat-label>
       <input matInput type="date" [formControl]="startDate" data-testid="dialog-start-date" />
@@ -86,15 +92,17 @@
       }
     </mat-form-field>
 
-    <mat-form-field>
-      <mat-label>{{ settings.t('schedule.dialog.endDate') }}</mat-label>
-      <input matInput type="date" [formControl]="endDate" data-testid="dialog-end-date" />
-      @if (endDate.touched && endDate.value && startDate.value && endDate.value < startDate.value) {
-        <mat-error data-testid="dialog-end-date-error">
-          {{ settings.t('schedule.dialog.endDateError') }}
-        </mat-error>
-      }
-    </mat-form-field>
+    @if (!isOnce()) {
+      <mat-form-field>
+        <mat-label>{{ settings.t('schedule.dialog.endDate') }}</mat-label>
+        <input matInput type="date" [formControl]="endDate" data-testid="dialog-end-date" />
+        @if (endDate.touched && endDate.value && startDate.value && endDate.value < startDate.value) {
+          <mat-error data-testid="dialog-end-date-error">
+            {{ settings.t('schedule.dialog.endDateError') }}
+          </mat-error>
+        }
+      </mat-form-field>
+    }
   </form>
 </mat-dialog-content>
 <mat-dialog-actions align="end">

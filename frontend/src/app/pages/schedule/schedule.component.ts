@@ -77,6 +77,11 @@ import {
   RecurrenceDialogResult,
   RecurrencePrefill,
 } from './recurrence-dialog.component';
+import {
+  OccurrenceReviewDialogComponent,
+  OccurrenceReviewDialogData,
+  OccurrenceReviewDialogResult,
+} from './occurrence-review-dialog.component';
 
 /** Today as ISO `YYYY-MM-DD` (the grid's horizon reference). */
 export function todayIso(now: Date = new Date()): string {
@@ -384,9 +389,12 @@ export class ScheduleComponent {
       ?.scrollIntoView?.({ block: 'start' });
   }
 
-  /** Period cell: `start – end` or the open-ended label. */
+  /** Period cell: `start – end`, the open-ended label, or a
+   *  one-off's single date (issue #34 — a `once` rule has no
+   *  period; its start date IS the due date). */
   protected periodOf(recurrence: OwnedRecurrence): string {
     const start = recurrence.start_date;
+    if (recurrence.frequency === 'once') return start;
     return recurrence.end_date === null
       ? `${start} — ${this.settings.t('schedule.rules.periodOpen')}`
       : `${start} — ${recurrence.end_date}`;
@@ -540,14 +548,70 @@ export class ScheduleComponent {
 
   // -- Occurrences -------------------------------------------------------------
 
+  // -- Occurrence review & recording (issue #34) -----------------------------
+
+  /** Ids with a `record` POST in flight: the backend is idempotent
+   *  (a retry re-posts the same transaction), but the UI never fires
+   *  a second POST while one is running — the acceptance's "exactly
+   *  one linked transaction even on retry or double click". */
+  private readonly recordingIds = signal<ReadonlySet<number>>(new Set());
+
+  protected isRecording(id: number): boolean {
+    return this.recordingIds().has(id);
+  }
+
+  private dropRecording(id: number): void {
+    this.recordingIds.update((ids) => {
+      const next = new Set(ids);
+      next.delete(id);
+      return next;
+    });
+  }
+
   protected record(occurrence: OwnedOccurrence): void {
+    if (this.isRecording(occurrence.id)) return;
+    this.recordingIds.update((ids) => new Set(ids).add(occurrence.id));
     this.api.recordOwnedOccurrence(occurrence.id).subscribe({
       next: () => {
+        this.dropRecording(occurrence.id);
         this.notify(this.settings.t('schedule.recorded'));
         this.load();
       },
-      error: () => this.notify(this.settings.t('schedule.actionFailed')),
+      error: () => {
+        this.dropRecording(occurrence.id);
+        this.notify(this.settings.t('schedule.actionFailed'));
+      },
     });
+  }
+
+  /** «Revisiona» on a pending row: review one occurrence before
+   *  posting it — the dialog pre-fills the resolved values and its
+   *  save PATCHes the whole review with `confirmed: true` (the
+   *  recording itself is the final confirmation). Cancelling changes
+   *  nothing: the ledger and the rule stay as they are. */
+  protected review(occurrence: OwnedOccurrence): void {
+    const data: OccurrenceReviewDialogData = {
+      occurrence,
+      accounts: this.accounts(),
+      categories: this.categories(),
+      payees: this.payees(),
+    };
+    const ref = this.dialog.open(OccurrenceReviewDialogComponent, {
+      width: 'min(480px, 92vw)',
+      data,
+    });
+    ref
+      .afterClosed()
+      .subscribe((result: OccurrenceReviewDialogResult | undefined) => {
+        if (!result) return;
+        this.api.updateOwnedOccurrence(occurrence.id, result.input).subscribe({
+          next: () => {
+            this.notify(this.settings.t('schedule.reviewed'));
+            this.load();
+          },
+          error: () => this.notify(this.settings.t('schedule.actionFailed')),
+        });
+      });
   }
 
   protected skip(occurrence: OwnedOccurrence): void {
@@ -622,10 +686,12 @@ export class ScheduleComponent {
     return dayOverflow(this.dayEntries(iso)).overflow;
   }
 
-  /** The estimated marker: pending items are estimates until
-   *  recorded (#34 owns the explicit estimated/actual overrides). */
+  /** The estimated marker: the row still carries the rule's
+   *  UNCONFIRMED estimate (issue #34) — the review's confirmation
+   *  and the recording itself clear it; a recorded row is never
+   *  estimated, a pending-but-reviewed one is not either. */
   protected isEstimated(occurrence: OwnedOccurrence): boolean {
-    return occurrence.status === 'pending';
+    return occurrence.estimated;
   }
 
   protected openDay(iso: string): void {

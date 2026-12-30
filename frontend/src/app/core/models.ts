@@ -998,8 +998,9 @@ export interface ReportAccountHistory {
 // editing a rule propagates to its pending occurrences.
 // ---------------------------------------------------------------------------
 
-/** The repetition frequency of a rule (Money's `TRN.frq` 3/4/5). */
-export type RecurrenceFrequency = 'monthly' | 'quarterly' | 'yearly';
+/** The repetition frequency of a rule (Money's `TRN.frq` 3/4/5, or
+ * `once` — a one-off item that never repeats, issue #34). */
+export type RecurrenceFrequency = 'monthly' | 'quarterly' | 'yearly' | 'once';
 
 /** The state of one materialised due date. */
 export type OccurrenceStatus = 'pending' | 'recorded' | 'skipped';
@@ -1044,7 +1045,9 @@ export interface RecurrenceInput {
   end_date: string | null;
 }
 
-/** One materialised occurrence, rule fields resolved for the UI. */
+/** One materialised occurrence, rule fields resolved for the UI.
+ * Every managed field is the review **override** when set, the
+ * rule's otherwise (the backend COALESCEs server-side). */
 export interface OwnedOccurrence {
   id: number;
   recurrence_id: number;
@@ -1056,7 +1059,11 @@ export interface OwnedOccurrence {
   account_id: number;
   account_name: string;
   currency_iso: string | null;
+  /** Category handle, resolved the same way as the account. */
+  category_id: number | null;
   category_name: string | null;
+  /** Payee handle, resolved the same way as the account. */
+  payee_id: number | null;
   payee_name: string | null;
   /** Amount in the account currency. */
   amount: number;
@@ -1064,14 +1071,33 @@ export interface OwnedOccurrence {
   frequency: RecurrenceFrequency;
   /** Whether the rule is paused (paused rules leave the schedule). */
   paused: boolean;
+  /** Whether the row still carries the rule's unconfirmed estimate —
+   * `true` until the review confirms it or `record` runs (the
+   * recording itself is the final confirmation, issue #34). */
+  estimated: boolean;
 }
 
-/** The managed fields of an occurrence (move date / skip / restore). */
+/** The managed fields of an occurrence: move date / skip / restore
+ * (Task 010) plus the review overrides (issue #34 — `null`/absent =
+ * inherit the rule's value). */
 export interface OccurrenceInput {
   /** New due date (ISO `YYYY-MM-DD`); pending occurrences only. */
   due_date?: string | null;
   /** New status; only `pending` ⇄ `skipped` transitions apply. */
   status?: OccurrenceStatus | null;
+  /** Account override (owned handle). */
+  account_id?: number | null;
+  /** Category override (owned handle). */
+  category_id?: number | null;
+  /** Payee override (owned handle). */
+  payee_id?: number | null;
+  /** Amount override (currency units). */
+  amount?: number | null;
+  /** Memo override (trimmed; empty = no override). */
+  memo?: string | null;
+  /** `true` = the review confirmed the actual figures (clears
+   * `estimated`); `false` = back to estimate. */
+  confirmed?: boolean | null;
 }
 
 /** One line of a cash-flow projection (an occurrence or the aggregate). */

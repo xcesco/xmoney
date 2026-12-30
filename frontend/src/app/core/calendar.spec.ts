@@ -38,6 +38,9 @@ function occurrence(id: number, dueDate: string, status: OwnedOccurrence['status
     memo: null,
     frequency: 'monthly',
     paused: false,
+    category_id: null,
+    payee_id: null,
+    estimated: true,
   };
 }
 

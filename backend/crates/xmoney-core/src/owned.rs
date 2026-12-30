@@ -695,6 +695,11 @@ pub enum RecurrenceFrequency {
     Quarterly,
     /// `TRN.frq = 5` — every twelve months.
     Yearly,
+    /// Issue #34 — a standalone item: the grid is the single due date
+    /// at `start_date` (no repeats, `end_date` ignored). The ETL never
+    /// writes it (the source families are frq 3/4/5); it is only ever
+    /// created inside XMoney.
+    Once,
 }
 
 impl RecurrenceFrequency {
@@ -704,6 +709,7 @@ impl RecurrenceFrequency {
             Self::Monthly => "monthly",
             Self::Quarterly => "quarterly",
             Self::Yearly => "yearly",
+            Self::Once => "once",
         }
     }
 
@@ -713,17 +719,21 @@ impl RecurrenceFrequency {
             "monthly" => Some(Self::Monthly),
             "quarterly" => Some(Self::Quarterly),
             "yearly" => Some(Self::Yearly),
+            "once" => Some(Self::Once),
             _ => None,
         }
     }
 
     /// How many calendar months one period spans (the occurrence grid
-    /// step: 1 / 3 / 12).
+    /// step: 1 / 3 / 12). `Once` never steps — the grid is the single
+    /// `start_date` (the materialiser branches on it before this is
+    /// ever consulted); the 0 keeps the match exhaustive.
     pub fn months(&self) -> i64 {
         match self {
             Self::Monthly => 1,
             Self::Quarterly => 3,
             Self::Yearly => 12,
+            Self::Once => 0,
         }
     }
 }
@@ -853,9 +863,10 @@ impl RecurrenceInput {
 }
 
 /// One materialised occurrence (Task 010): a due date with its state
-/// and the rule's fields resolved for the UI. The amount/memo live on
-/// the rule (the read model joins it), so editing a rule propagates to
-/// every pending occurrence.
+/// and its fields resolved for the UI. The account/category/payee/
+/// amount/memo are the **review overrides** when set (issue #34),
+/// otherwise the rule's — the read model COALESCEs them, so editing a
+/// rule still propagates to every untouched pending occurrence.
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
 pub struct OwnedOccurrence {
     /// Owned-database handle.
@@ -868,42 +879,86 @@ pub struct OwnedOccurrence {
     pub status: OccurrenceStatus,
     /// The transaction created by `record`, when recorded.
     pub transaction_id: Option<i64>,
-    /// Account handle (owned `accounts.id`).
+    /// Account handle (owned `accounts.id`) — the override when set,
+    /// the rule's otherwise.
     pub account_id: i64,
     /// Account name (denormalised for the UI).
     pub account_name: String,
     /// ISO code of the account currency, for formatting.
     pub currency_iso: Option<String>,
+    /// Category handle (owned `categories.id`), resolved the same way.
+    pub category_id: Option<i64>,
     /// Category name of the rule, when set.
     pub category_name: Option<String>,
+    /// Payee handle (owned `payees.id`), resolved the same way.
+    pub payee_id: Option<i64>,
     /// Payee name of the rule, when set.
     pub payee_name: Option<String>,
-    /// Amount in the account currency (currency units on the wire).
+    /// Amount in the account currency (currency units on the wire) —
+    /// the override when set, the rule's otherwise.
     pub amount: Amount,
-    /// Free-text memo of the rule, when set.
+    /// Free-text memo of the rule, when set (the override when set).
     pub memo: Option<String>,
     /// The rule's frequency (denormalised for the UI).
     pub frequency: RecurrenceFrequency,
     /// Whether the rule is paused (paused rules leave the schedule).
     pub paused: bool,
+    /// Whether the row still carries the rule's **unconfirmed**
+    /// estimate (issue #34): `true` until the review dialog confirms
+    /// it (`confirmed`) or `record` runs — the recording itself is
+    /// the final confirmation, so the posted transaction carries the
+    /// reviewed amount.
+    pub estimated: bool,
 }
 
-/// The input of an occurrence update (Task 010): move a pending
-/// occurrence (`due_date`) or dismiss/restore one (`status`,
-/// pending ⇄ skipped). At least one field must be present. `Recorded`
-/// is terminal — a recorded occurrence accepts neither change.
-#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+/// The input of an occurrence update (Task 010 + issue #34): move a
+/// pending occurrence (`due_date`), dismiss/restore one (`status`,
+/// pending ⇄ skipped), or **review** it — override the
+/// account/category/payee/amount/memo and confirm the actual figures
+/// (`confirmed`, which clears `estimated`). Every field is optional;
+/// at least one must be present. `Recorded` is terminal — a recorded
+/// occurrence accepts nothing.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq, Default)]
 pub struct OccurrenceInput {
     /// New due date (ISO `YYYY-MM-DD`); pending occurrences only.
     pub due_date: Option<String>,
     /// New status; only `pending` ⇄ `skipped` transitions apply.
     pub status: Option<OccurrenceStatus>,
+    /// Account override (owned handle); `None` = inherit the rule.
+    #[serde(default)]
+    pub account_id: Option<i64>,
+    /// Category override (owned handle); `None` = inherit the rule.
+    #[serde(default)]
+    pub category_id: Option<i64>,
+    /// Payee override (owned handle); `None` = inherit the rule.
+    #[serde(default)]
+    pub payee_id: Option<i64>,
+    /// Amount override (currency units on the wire).
+    #[serde(default)]
+    pub amount: Option<Amount>,
+    /// Memo override (trimmed; empty/whitespace = no override — the
+    /// rule's memo is inherited, the codebase-wide `optional_trim`
+    /// convention).
+    #[serde(default)]
+    pub memo: Option<String>,
+    /// `true` = the review confirmed the actual amount and posting
+    /// date (clears `estimated`); `false` = back to estimate.
+    #[serde(default)]
+    pub confirmed: Option<bool>,
 }
 
 impl OccurrenceInput {
     /// Validates: at least one field, ISO-shaped date when present.
     pub fn validate(&self) -> Result<()> {
-        if self.due_date.is_none() && self.status.is_none() {
+        if self.due_date.is_none()
+            && self.status.is_none()
+            && self.account_id.is_none()
+            && self.category_id.is_none()
+            && self.payee_id.is_none()
+            && self.amount.is_none()
+            && self.memo.is_none()
+            && self.confirmed.is_none()
+        {
             return Err(Error::InvalidParameter(
                 "occurrence update needs 'due_date' or 'status'".into(),
             ));
@@ -2490,18 +2545,49 @@ mod tests {
 
     #[test]
     fn occurrence_input_needs_a_field() {
-        assert!(OccurrenceInput { due_date: None, status: None }
-            .validate()
-            .is_err());
+        let empty = || OccurrenceInput {
+            due_date: None,
+            status: None,
+            account_id: None,
+            category_id: None,
+            payee_id: None,
+            amount: None,
+            memo: None,
+            confirmed: None,
+        };
+        assert!(empty().validate().is_err());
         assert!(
-            OccurrenceInput { due_date: Some("2026-02-01".into()), status: None }
-                .validate()
-                .is_ok()
+            OccurrenceInput {
+                due_date: Some("2026-02-01".into()),
+                ..empty()
+            }
+            .validate()
+            .is_ok()
         );
         assert!(
-            OccurrenceInput { due_date: Some("2026-02-1".into()), status: None }
-                .validate()
-                .is_err()
+            OccurrenceInput {
+                due_date: Some("2026-02-1".into()),
+                ..empty()
+            }
+            .validate()
+            .is_err()
+        );
+        // The review fields (issue #34) each count as «a field».
+        assert!(
+            OccurrenceInput {
+                amount: Some(Amount::from_currency_units(1.0)),
+                ..empty()
+            }
+            .validate()
+            .is_ok()
+        );
+        assert!(
+            OccurrenceInput {
+                confirmed: Some(true),
+                ..empty()
+            }
+            .validate()
+            .is_ok()
         );
     }
 

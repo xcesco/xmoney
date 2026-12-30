@@ -1,4 +1,5 @@
 import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
 import {
   MatDialogActions,
   MatDialogContent,
@@ -90,6 +91,12 @@ export interface RecurrenceDialogResult {
         font-size: var(--xmoney-text-xs-size, 12px);
         color: var(--xmoney-text-muted);
       }
+
+      .once-hint {
+        margin: 0;
+        font-size: var(--xmoney-text-xs-size, 12px);
+        color: var(--xmoney-text-muted);
+      }
     `,
   ],
 })
@@ -98,11 +105,14 @@ export class RecurrenceDialogComponent {
   protected readonly data = inject<RecurrenceDialogData>(MAT_DIALOG_DATA);
   private readonly dialogRef = inject(MatDialogRef<RecurrenceDialogComponent>);
 
-  /** The pickers' fixed vocabulary (the backend CHECK accepts these). */
+  /** The pickers' fixed vocabulary (the backend CHECK accepts these;
+   * `once` is the one-off frequency of issue #34 — a rule that never
+   * repeats, its single due date being the start date). */
   protected readonly frequencies: readonly RecurrenceFrequency[] = [
     'monthly',
     'quarterly',
     'yearly',
+    'once',
   ];
 
   protected readonly title = computed(() =>
@@ -158,6 +168,14 @@ export class RecurrenceDialogComponent {
   /** The source transaction's memo, shown as a hint when prefilled. */
   protected readonly prefilled = computed(() => this.source !== null);
 
+  /** `once`-mode mirror: a computed never tracks `FormControl.value`
+   *  (the #38 family), so the signal mirror drives the template — the
+   *  end-date field hides and the hint shows for one-off items. */
+  private readonly frequencyMirror = toSignal(this.frequency.valueChanges, {
+    initialValue: this.frequency.value,
+  });
+  protected readonly isOnce = computed(() => this.frequencyMirror() === 'once');
+
   protected frequencyLabel(frequency: RecurrenceFrequency): string {
     // Concatenation leaves the literal union as `string` (TS2345 trap) —
     // cast through TranslationKey, the accounts-page pattern.
@@ -173,9 +191,11 @@ export class RecurrenceDialogComponent {
       }
     }
     if (invalid) return;
-    const end = (this.endDate.value ?? '').trim();
+    // A one-off rule has no period: the hidden end-date value (a
+    // leftover from an earlier frequency) never rides along.
+    const end = this.isOnce() ? '' : (this.endDate.value ?? '').trim();
     const start = (this.startDate.value ?? '').trim();
-    if (end.length > 0 && end < start) {
+    if (!this.isOnce() && end.length > 0 && end < start) {
       this.endDate.markAsTouched();
       return;
     }

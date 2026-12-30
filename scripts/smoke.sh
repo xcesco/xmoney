@@ -113,8 +113,8 @@ accounts_json="$(curl -fsS "${BASE}/api/v1/domain/accounts")"
 check "domain accounts carry computed balances" \
   sh -c "echo '$accounts_json' | grep -q '\"balance\":'"
 owned_json="$(curl -fsS "${BASE}/api/v1/owned/info")"
-check "owned database migrated to schema version 15 (account details)" \
-  sh -c "echo '$owned_json' | grep -q '\"schema_version\":15'"
+check "owned database migrated to schema version 16 (one-off overrides)" \
+  sh -c "echo '$owned_json' | grep -q '\"schema_version\":16'"
 check "owned database records the 0002_accounts_write migration" \
   sh -c "echo '$owned_json' | grep -q '\"name\":\"0002_accounts_write\"'"
 check "owned database records the 0003_transaction_status migration" \
@@ -143,6 +143,8 @@ check "owned database records the 0014_classifications migration" \
   sh -c "echo '$owned_json' | grep -q '\"name\":\"0014_classifications\"'"
 check "owned database records the 0015_account_details migration" \
   sh -c "echo '$owned_json' | grep -q '\"name\":\"0015_account_details\"'"
+check "owned database records the 0016_one_off_overrides migration" \
+  sh -c "echo '$owned_json' | grep -q '\"name\":\"0016_one_off_overrides\"'"
 # Market data (issue #7): the listings and the freshness report answer
 # without a provider round-trip — the offline reading the dashboard
 # relies on (`configured` reflects the wired provider).

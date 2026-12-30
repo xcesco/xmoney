@@ -669,10 +669,11 @@ test.describe('Owned database (Task 003) + ETL (Task 004)', () => {
     // family (Task 012), the currencies write path (issue #1), the
     // import lineage (issue #1), the market-data listings (issue #7),
     // the securities write path (issue #38), the category groups
-    // (issue #28), the classifications (issue #30) and the account
-    // details (issue #21), all migrations recorded.
-    expect(body.schema_version).toBe(15);
-    expect(body.migrations).toHaveLength(15);
+    // (issue #28), the classifications (issue #30), the account
+    // details (issue #21) and the one-off overrides (issue #34), all
+    // migrations recorded.
+    expect(body.schema_version).toBe(16);
+    expect(body.migrations).toHaveLength(16);
     expect(body.migrations[0].name).toBe('0001_init');
     expect(body.migrations[1].name).toBe('0002_accounts_write');
     expect(body.migrations[2].name).toBe('0003_transaction_status');
@@ -688,6 +689,7 @@ test.describe('Owned database (Task 003) + ETL (Task 004)', () => {
     expect(body.migrations[12].name).toBe('0013_category_groups');
     expect(body.migrations[13].name).toBe('0014_classifications');
     expect(body.migrations[14].name).toBe('0015_account_details');
+    expect(body.migrations[15].name).toBe('0016_one_off_overrides');
     for (const migration of body.migrations) {
       expect(typeof migration.applied_at).toBe('string');
     }
@@ -2941,6 +2943,124 @@ test.describe('Schedule', () => {
     await expect
       .poll(async () => pendingRow().getAttribute('data-status'))
       .toBe('skipped');
+  });
+
+  test('one-off occurrence: review before posting, record exactly once (issue #34)', async ({
+    page,
+  }) => {
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    // The one-off rule goes through the API (the dialog's once flow
+    // is pinned in vitest); the memo stamp keeps the accumulated
+    // volume's runs apart.
+    const accounts = await (
+      await page.request.get('/api/v1/owned/accounts', authHeaders())
+    ).json();
+    const memo = `E2E una tantum ${Date.now()}`;
+    const created = await page.request.post('/api/v1/owned/recurrences', {
+      ...authHeaders(),
+      data: {
+        account_id: accounts[0].id,
+        category_id: null,
+        payee_id: null,
+        amount: 12.34,
+        vat: null,
+        memo,
+        frequency: 'once',
+        start_date: '2027-06-15',
+        end_date: null,
+      },
+    });
+    expect(created.ok()).toBeTruthy();
+    const rule = await created.json();
+    expect(rule.frequency).toBe('once');
+
+    // Its single occurrence: the start date IS the due date, and the
+    // amount rides as an estimate until a review confirms it.
+    const occurrences = await (
+      await page.request.get('/api/v1/owned/occurrences', authHeaders())
+    ).json();
+    const occ = occurrences.find(
+      (o: { recurrence_id: number; due_date: string; estimated: boolean }) =>
+        o.recurrence_id === rule.id,
+    );
+    expect(occ).toBeTruthy();
+    expect(occ.due_date).toBe('2027-06-15');
+    expect(occ.estimated).toBe(true);
+
+    // Review it in the agenda: the horizon deep link lifts the bound
+    // (the due date sits months out).
+    await page.goto('/schedule?horizon=all');
+    const table = page.getByTestId('schedule-occurrences-table');
+    const row = table.locator(`tr[data-id="${occ.id}"]`);
+    await expect(row).toBeVisible();
+    await row.getByTestId('schedule-review').click();
+    const dialog = page.locator('app-occurrence-review-dialog');
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByTestId('review-estimated-hint')).toBeVisible();
+    await expect(dialog.getByTestId('review-amount')).toHaveValue('12.34');
+
+    // Adjust the amount and confirm: the estimate marker clears.
+    await dialog.getByTestId('review-amount').fill('20.5');
+    await dialog.getByTestId('review-save').click();
+    await expect(
+      page
+        .locator('.mdc-snackbar, mat-snack-bar-container')
+        .filter({ hasText: /revisionata|reviewed/i })
+        .first(),
+    ).toBeVisible();
+    await expect
+      .poll(async () => {
+        const list = await (
+          await page.request.get('/api/v1/owned/occurrences', authHeaders())
+        ).json();
+        return list.find((o: { id: number }) => o.id === occ.id)?.estimated;
+      })
+      .toBe(false);
+
+    // A memo-only rule edit keeps the reviewed occurrence (the
+    // two-tier drop policy: only untouched estimates re-sync).
+    const patched = await page.request.patch(`/api/v1/owned/recurrences/${rule.id}`, {
+      ...authHeaders(),
+      data: {
+        account_id: accounts[0].id,
+        category_id: null,
+        payee_id: null,
+        amount: 12.34,
+        vat: null,
+        memo: `${memo} (editata)`,
+        frequency: 'once',
+        start_date: '2027-06-15',
+        end_date: null,
+      },
+    });
+    expect(patched.ok()).toBeTruthy();
+    await expect
+      .poll(async () => {
+        const list = await (
+          await page.request.get('/api/v1/owned/occurrences', authHeaders())
+        ).json();
+        const mine = list.find((o: { id: number }) => o.id === occ.id);
+        return mine ? `${mine.amount}/${mine.due_date}` : 'gone';
+      })
+      .toBe('20.5/2027-06-15');
+
+    // Record: exactly one transaction, even on retry — the UI click
+    // and two API replays all answer the same transaction.
+    await row.getByTestId('schedule-record').click();
+    await expect(
+      page.locator('.mdc-snackbar, mat-snack-bar-container').first(),
+    ).toBeHidden({ timeout: 8000 });
+    const first = await (
+      await page.request.post(`/api/v1/owned/occurrences/${occ.id}/record`, authHeaders())
+    ).json();
+    const second = await (
+      await page.request.post(`/api/v1/owned/occurrences/${occ.id}/record`, authHeaders())
+    ).json();
+    expect(first.id).toBe(second.id);
+    expect(first.amount).toBe(20.5);
+    expect(first.memo).toContain('E2E una tantum');
   });
 
   test('the register deep-links a new rule, prefilled from the row', async ({ page }) => {

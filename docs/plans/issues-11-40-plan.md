@@ -1548,5 +1548,87 @@ Synthetic data only; the source stays read-only.
 0.1.0 · initial bundle 765.93 kB (warn-only) ·
 `schedule.component.scss` 7.43 kB (warn-only).
 
-**Wave 5 continues**: next **#34 — one-off items & occurrence edits**
-(#29 → #35 → #32 → #33 → #34).
+- **Issue #34 — one-off items, occurrence review, estimated amounts
+  (ADR-054)**: the schedule gains a **`once` frequency** (migration
+  `0016_one_off_overrides`, schema 16: the recurrences rebuild adds
+  `'once'` to the frequency CHECK — all 13 columns copied verbatim —
+  and `recurrence_occurrences` gains the review override columns
+  `account_id`/`category_id`/`payee_id`/`amount_minor`/`memo`/
+  `estimated`, NOT NULL DEFAULT 1/`estimated` CHECK (0,1)).
+  `RecurrenceFrequency::Once` has `months() = 0`; the materialiser's
+  once-branch is a one-row NOT EXISTS guard (horizon-only — the
+  −60 d lookback never resurrects a past one-off). A **review
+  override** is a per-occurrence COALESCE: `OCCURRENCES_SELECT`
+  resolves every reviewable column over the rule's (VAT has no
+  override — documented); `occurrences()`' account filter COALESCEs
+  the same way; the cash-flow projection COALESCEs the amount but
+  stays **pending-only** (a recorded occurrence leaves the projection
+  for the ledger).
+- **Two-tier drop policy** (the acceptance's «keep other occurrences
+  unchanged»): editing a rule recomputes `anchor_changed` from the
+  old start date/frequency — an anchor change drops ALL pendings,
+  any other edit drops only the untouched estimated rows. A
+  confirmed (reviewed) occurrence survives a memo-only edit and is
+  pinned end-to-end by the e2e.
+- **Review before posting**: «Revisiona» on every pending row (both
+  agenda and calendar day panel) opens `OccurrenceReviewDialog` —
+  pre-filled with the RESOLVED values, the «Prevista» estimate hint
+  while `estimated`, a scope hint separating «only this occurrence»
+  from the rule, and a save that PATCHes the whole review body with
+  `confirmed: true` (→ `estimated = 0`, «confermata»). Validation
+  runs before any write; a Recorded occurrence 409s; cancel writes
+  nothing. The estimated marker now reads the column (SUPERSEDING
+  #33's pending-derived «Prevista»).
+- **Record exactly once**: `record_occurrence` is an Immediate-
+  transaction idempotent (a Recorded occurrence returns the SAME
+  linked transaction) plus a frontend `recordingIds` guard — the
+  record button disables while its POST is in flight, so a double
+  click yields one transaction (pinned in vitest AND in the e2e,
+  which replays two raw POSTs and asserts the same id). The register
+  verification deep link is unchanged (#32's ledger window).
+- **Acceptance matrix**: standalone items without repeats (once mode
+  drops any leftover end date; the rule shows the bare date as its
+  period); separate «only this occurrence» vs rule editing (review
+  dialog vs rule dialog); review/adjust date, amount, account, payee,
+  category and memo with an explicit estimated marker and confirm-
+  before-recording; cancel leaves the ledger unchanged; overrides
+  persist across regeneration and restart (the occurrence columns +
+  COALESCE reads; the two-tier drop); skip/restore one item without
+  touching the series (the existing actions); estimated vs actual
+  amounts, a date change across months, one-off deposits and
+  repeated submissions (the new vitest/e2e tests); forecasts,
+  calendar and #15 reflect the changes (the shared `load()`/
+  occurrences query and the projection COALESCE). Web verified (e2e
+  on the real source), installed Windows Tauri by construction
+  (commands stay **105** — `OccurrenceInput` grows in place, the
+  services are pass-through; no new IPC), IT/EN (17×2 keys) and both
+  themes (existing tokens).
+
+Tests: vitest 707 → **721** (44 files — new
+`occurrence-review-dialog.component.spec.ts` 7, schedule spec +7
+(three page tests + the recurrence dialog's four once-mode tests
+inside its inline describe)) · e2e 91 → **92** (the one-off review /
+record-exactly-once test) · smoke 129 → **130** (the 0016 migration
+probe) · cargo workspace 287 → **289** (plain AND JRE-augmented —
+`owned_one_off_and_review_flow` in the api suite,
+`one_off_rebuild_preserves_rows_and_pins_the_check` in persistence) ·
+desktop **6** (re-verified — `setup.rs`'s two bootstrap schema pins
+moved 15 → 16) · commands **105** unchanged · schema **16** (the SIX
+probe sites, including `seed_data_round_trips_through_info`'s
+`count("schema_migrations")` row pin the old "five sites" note
+missed) · version 0.1.0 · initial bundle **767.66 kB** (warn-only vs
+600 kB — the 17×2 new i18n keys; the 1 MB error budget holds) ·
+`schedule.component.scss` **7.43 kB** unchanged (the review dialog's
+styles are inline). Synthetic data only; the source stays read-only.
+
+**Post-#34 baseline**: cargo workspace 289 (plain AND JRE) · desktop
+6 · vitest 721 (44 files) · e2e 92 · smoke 130 · commands 105 ·
+schema 16 · version 0.1.0 · initial bundle 767.66 kB (warn-only) ·
+`schedule.component.scss` 7.43 kB (warn-only).
+
+**Wave 5 CHIUSA — the issues #11–#40 batch is COMPLETE** (#29 →
+#35 → #32 → #33 → #34; waves 0–4 closed earlier). Every issue of the
+batch is `ai:verified` (issues stay open as registry — the no-auto-
+close protocol); the remaining open items are the deferred registries
+(REC-001 reconciliation sessions, XIRR/TWR + benchmark, the #34-era
+VAT override gap) documented in ADR-054 and the earlier ADRs.

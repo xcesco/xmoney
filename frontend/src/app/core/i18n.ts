@@ -587,7 +587,27 @@ export const it = {
   'schedule.frequency.monthly': 'Mensile',
   'schedule.frequency.quarterly': 'Trimestrale',
   'schedule.frequency.yearly': 'Annuale',
+  'schedule.frequency.once': 'Una tantum',
+  'schedule.dialog.onceHint':
+    'Operazione una tantum: non si ripete; la data di inizio è la scadenza.',
   'schedule.prefilled': 'Regola compilata dal movimento scelto nel registro.',
+  'schedule.occurrences.review': 'Revisiona',
+  'schedule.review.title': 'Revisiona scadenza',
+  'schedule.review.date': 'Data',
+  'schedule.review.amount': 'Importo effettivo',
+  'schedule.review.amountError': 'Indica un importo valido.',
+  'schedule.review.account': 'Conto',
+  'schedule.review.category': 'Categoria',
+  'schedule.review.categoryNone': '— nessuna —',
+  'schedule.review.payee': 'Controparte',
+  'schedule.review.payeeNone': '— nessuna —',
+  'schedule.review.memo': 'Annotazione',
+  'schedule.review.estimated':
+    'Importo stimato: conferma data e importo effettivi prima di registrare.',
+  'schedule.review.scope':
+    'Le modifiche valgono solo per questa scadenza; la regola non cambia.',
+  'schedule.review.save': 'Conferma',
+  'schedule.reviewed': 'Scadenza revisionata.',
 
   'budget.title': 'Budget',
   'budget.subtitle':
@@ -1947,7 +1967,27 @@ export const en: Record<TranslationKey, string> = {
   'schedule.frequency.monthly': 'Monthly',
   'schedule.frequency.quarterly': 'Quarterly',
   'schedule.frequency.yearly': 'Yearly',
+  'schedule.frequency.once': 'One-off',
+  'schedule.dialog.onceHint':
+    'One-off operation: it never repeats; the start date is its due date.',
   'schedule.prefilled': 'Rule prefilled from the register row.',
+  'schedule.occurrences.review': 'Review',
+  'schedule.review.title': 'Review occurrence',
+  'schedule.review.date': 'Date',
+  'schedule.review.amount': 'Actual amount',
+  'schedule.review.amountError': 'Enter a valid amount.',
+  'schedule.review.account': 'Account',
+  'schedule.review.category': 'Category',
+  'schedule.review.categoryNone': '— none —',
+  'schedule.review.payee': 'Payee',
+  'schedule.review.payeeNone': '— none —',
+  'schedule.review.memo': 'Memo',
+  'schedule.review.estimated':
+    'Estimated amount: confirm the actual date and amount before recording.',
+  'schedule.review.scope':
+    'Changes apply to this occurrence only; the rule stays as it is.',
+  'schedule.review.save': 'Confirm',
+  'schedule.reviewed': 'Occurrence reviewed.',
 
   'budget.title': 'Budget',
   'budget.subtitle':

@@ -2601,3 +2601,63 @@ stay deferred).
   compiled (warn-only vs 4 kB, under the 8 kB error line — the
   portfolio 7.63 / reports 7.93 precedent accepts; the NEXT scss
   addition moves to `styles.scss`).
+
+## Backend/frontend pitfalls (issue #34 — one-off items, occurrence review, ADR-054)
+
+- **The schema-probe sites are SIX**: the five known ones (`owned.rs`
+  tests, `api.rs` `owned_info_endpoint` + the `migrations[N]["name"]`
+  probe, `smoke.sh`, `tests/e2e/app.spec.ts`, the desktop `setup.rs`
+  bootstrap test) **plus** the `count("schema_migrations")` row pin
+  inside `seed_data_round_trips_through_info` — the old "five sites"
+  note missed it; migration `0016_one_off_overrides` bumped every
+  site 15 → 16 together.
+- **`http.match(() => true).length` reads `open` AFTER consumption**:
+  `expectOne` CONSUMEs (known family) — a consumed POST leaves `open`
+  empty, so the record-idempotency pin is `.toBe(0)` with the comment
+  «a stray second POST would show up here», never `.toBe(1)`.
+- **`RecurrenceDialogComponent` has its OWN inline describe inside
+  `schedule.component.spec.ts`** (the `setup(data)` → `{ fixture,
+  root, closed[] }` pattern): a standalone
+  `recurrence-dialog.component.spec.ts` was created and DELETED — the
+  once-mode tests go inside the inline describe with the cast-driven
+  `fillRequired(fixture: ComponentFixture<…>)` helper (and
+  `ComponentFixture` joins the `@angular/core/testing` import).
+- **The estimated marker reads `occurrence.estimated`** (SUPERSEDING
+  #33's pending-derived «Prevista»): a spec fixture defaulting
+  `estimated: false` renders no marker at all — the day-panel test
+  needed explicit `estimated: true` on its pending occurrences.
+- **Five occurrence fixture helpers carry their own default** (the
+  TS2322 required-field family — `category_id`/`payee_id`/
+  `estimated`): agenda/calendar/reminders/overview default
+  `estimated: true`; the schedule page spec defaults `false`
+  (neutral — the review tests override it explicitly). Keep all five
+  in sync when the model grows.
+- **The review save is ONE PATCH of the whole 7-key body** (every
+  field + `confirmed: true`) — the D11 family: grab it inside
+  `vi.waitFor` (afterClosed schedules it), compare the body with
+  `toEqual` (never re-parse inside a retrying callback — the #33
+  trap), then `flushLoad` the reload and assert the snackbar.
+- **The two-tier drop policy is pinned through an anchor edit**: a
+  memo-only rule edit (anchor unchanged) keeps the confirmed
+  occurrence; a start/frequency change drops ALL pendings — the e2e
+  confirms the occurrence, edits the memo and polls that the
+  occurrence survives with the reviewed amount/date.
+- **`once` mode hides the end date and forces `end_date` null on
+  save** (the end<start period check is gated off — a one-off's
+  «end» before its start no longer blocks); the rule row renders the
+  bare start date as its period (`periodOf`'s once branch).
+- **Record idempotency is pinned twice**: the backend Immediate-tx
+  (a Recorded occurrence returns the SAME linked transaction) + the
+  frontend `recordingIds` guard (the record button disables while its
+  POST is in flight); the e2e replays two raw POSTs and asserts the
+  same id, amount and memo.
+- Baselines after #34: cargo workspace **289** (plain AND
+  JRE-augmented) · desktop **6** (re-verified — the setup.rs
+  bootstrap pin) · vitest **721** (44 files — the review-dialog spec
+  7, schedule spec 33 → 40) · e2e **92** · smoke **130** · commands
+  **105** (unchanged — `OccurrenceInput` grows in place, the services
+  are pass-through) · schema **16** (six probe sites) · initial
+  bundle **767.66 kB** (warn-only vs the 600 kB line — the 17×2 new
+  i18n keys; the 1 MB error budget holds) ·
+  `schedule.component.scss` **7.43 kB** unchanged (the review
+  dialog's styles are inline `styles: [...]`).
