@@ -2,7 +2,9 @@
   {{ settings.t('reports.detail.title', { scope: data.title }) }}
 </h2>
 <mat-dialog-content>
-  <p class="sd-window" data-testid="sd-window">{{ data.period }} · {{ data.from }} – {{ data.to }}</p>
+  <p class="sd-window" data-testid="sd-window">
+    {{ data.period ? data.period + ' · ' : '' }}{{ data.from }} – {{ data.to }}
+  </p>
 
   @if (loading()) {
     <p data-testid="sd-loading">{{ settings.t('common.loading') }}</p>

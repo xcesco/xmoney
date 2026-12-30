@@ -332,17 +332,37 @@
                         <th class="num">{{ settings.t('reports.operations') }}</th>
                         <th class="num">{{ settings.t('reports.income') }}</th>
                         <th class="num">{{ settings.t('reports.expenses') }}</th>
+                        <th class="num">{{ settings.t('reports.activity.share') }}</th>
                         <th class="num">{{ settings.t('reports.net') }}</th>
                       </tr>
                       @for (row of report.rows; track $index) {
                         <tr class="activity-row" data-testid="activity-row">
-                          <td>{{ groupLabel(row) }}</td>
+                          <td>
+                            @if (activityRowAxis() !== null) {
+                              <!-- The overview opens its exact contributing
+                                   detail (the acceptance's clause): the row
+                                   label is the T09 dialog's trigger. -->
+                              <button
+                                type="button"
+                                class="row-link"
+                                data-testid="activity-detail"
+                                (click)="openActivityDetail(row, report)"
+                              >
+                                {{ groupLabel(row) }}
+                              </button>
+                            } @else {
+                              {{ groupLabel(row) }}
+                            }
+                          </td>
                           <td class="num">{{ row.operations }}</td>
                           <td class="num">
                             <xm-amount [value]="row.income" [currency]="baseIso()" />
                           </td>
                           <td class="num">
                             <xm-amount [value]="row.expenses" [currency]="baseIso()" />
+                          </td>
+                          <td class="num" data-testid="activity-share">
+                            {{ shareText(row, report) }}
                           </td>
                           <td class="num">
                             <xm-amount [value]="row.net" [currency]="baseIso()" />
@@ -358,6 +378,7 @@
                         <td class="num">
                           <xm-amount [value]="report.expenses" [currency]="baseIso()" />
                         </td>
+                        <td class="num">{{ totalShareText(report) }}</td>
                         <td class="num">
                           <xm-amount [value]="report.net" [currency]="baseIso()" />
                         </td>
@@ -438,6 +459,304 @@
                   [title]="settings.t('reports.activity.empty.title')"
                   data-testid="activity-empty"
                 />
+              }
+            </section>
+          }
+          @case ('spendlist') {
+            <!-- --- The grouped spending lists (issue #22 / T05): the
+                 register fold behind the «Spese personali» entries,
+                 grouped (category/payee) or flat, with the shared
+                 period filters, the account selection, the direction
+                 filter and the transfer identification. ---------------- -->
+            <section class="section">
+              <div class="controls-row" data-testid="spendlist-controls">
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('reports.presets.label') }}</mat-label>
+                  <mat-select
+                    [value]="preset()"
+                    (selectionChange)="setPreset($event.value)"
+                    data-testid="spend-preset"
+                  >
+                    @for (option of presetOptions; track option.key) {
+                      <mat-option [value]="option.key">{{ settings.t(option.label) }}</mat-option>
+                    }
+                  </mat-select>
+                </mat-form-field>
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('reports.activity.from') }}</mat-label>
+                  <input
+                    matInput
+                    type="date"
+                    [value]="activityFrom()"
+                    (change)="setCustomFrom($any($event.target).value)"
+                    data-testid="spend-from"
+                  />
+                </mat-form-field>
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('reports.activity.to') }}</mat-label>
+                  <input
+                    matInput
+                    type="date"
+                    [value]="activityTo()"
+                    (change)="setCustomTo($any($event.target).value)"
+                    data-testid="spend-to"
+                  />
+                </mat-form-field>
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('reports.spendlist.direction') }}</mat-label>
+                  <mat-select
+                    [value]="spendDirection()"
+                    (selectionChange)="setSpendDirection($event.value)"
+                    data-testid="spend-direction"
+                  >
+                    <mat-option value="all">{{ settings.t('reports.spendlist.direction.all') }}</mat-option>
+                    <mat-option value="income">{{ settings.t('reports.spendlist.direction.income') }}</mat-option>
+                    <mat-option value="expense">{{ settings.t('reports.spendlist.direction.expense') }}</mat-option>
+                  </mat-select>
+                </mat-form-field>
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('reports.filters.category') }}</mat-label>
+                  <mat-select
+                    [value]="categoryFilter()"
+                    (selectionChange)="setCategoryFilter($event.value)"
+                    data-testid="spend-category"
+                  >
+                    <mat-option [value]="null">{{ settings.t('reports.filters.none') }}</mat-option>
+                    @for (category of categories(); track category.id) {
+                      <mat-option [value]="category.id">{{ category.name }}</mat-option>
+                    }
+                  </mat-select>
+                </mat-form-field>
+                <mat-form-field subscriptSizing="dynamic">
+                  <mat-label>{{ settings.t('reports.filters.payee') }}</mat-label>
+                  <mat-select
+                    [value]="payeeFilter()"
+                    (selectionChange)="setPayeeFilter($event.value)"
+                    data-testid="spend-payee"
+                  >
+                    <mat-option [value]="null">{{ settings.t('reports.filters.none') }}</mat-option>
+                    @for (payee of payees(); track payee.id) {
+                      <mat-option [value]="payee.id">{{ payee.name }}</mat-option>
+                    }
+                  </mat-select>
+                </mat-form-field>
+                <div class="account-picker" data-testid="spend-accounts">
+                  <p class="account-picker__label">{{ settings.t('reports.spendlist.accounts') }}</p>
+                  <div class="account-picker__list">
+                    @for (account of accounts(); track account.id) {
+                      <label class="account-picker__row">
+                        <mat-checkbox
+                          [checked]="spendAccounts().includes(account.id)"
+                          (change)="toggleSpendAccount(account.id, $event.checked)"
+                          data-testid="spend-account"
+                        >
+                          {{ account.name }}
+                        </mat-checkbox>
+                      </label>
+                    }
+                  </div>
+                  @if (spendAccounts().length === 0) {
+                    <p class="account-picker__hint" data-testid="spend-all-hint">
+                      {{ settings.t('reports.spendlist.allAccounts') }}
+                    </p>
+                  }
+                </div>
+              </div>
+
+              @if (spendLoading()) {
+                <div class="state-block" data-testid="spend-loading">
+                  <mat-progress-spinner mode="indeterminate" diameter="36" />
+                </div>
+              } @else if (spendError(); as message) {
+                <div class="section-error" data-testid="spend-error">
+                  <p class="section-error__detail">{{ message }}</p>
+                  <button mat-stroked-button type="button" (click)="applySpendList()">
+                    {{ settings.t('common.retry') }}
+                  </button>
+                </div>
+              } @else if (spendRows().length === 0) {
+                <xm-empty-state
+                  icon="receipt_long"
+                  [title]="settings.t('reports.spendlist.empty')"
+                  data-testid="spend-empty"
+                />
+              } @else {
+                <div class="table-scroll">
+                  <table class="row-table" data-testid="spend-table">
+                    <tr class="head-row">
+                      <th>{{ settings.t('transactions.col.date') }}</th>
+                      <th>{{ settings.t('transactions.col.account') }}</th>
+                      <th>{{ settings.t('transactions.col.category') }}</th>
+                      <th>{{ settings.t('transactions.col.payee') }}</th>
+                      <th>{{ settings.t('transactions.col.memo') }}</th>
+                      <th class="num">{{ settings.t('transactions.col.amount') }}</th>
+                      <th class="sl-actions-col"></th>
+                    </tr>
+                    @for (block of spendBlocks(); track $index) {
+                      @if (block.kind === 'group') {
+                        <tr class="sl-group-row" data-testid="spend-group">
+                          <td colspan="7">
+                            <span class="sl-group__label">{{ block.group.label }}</span>
+                            @if (block.group.breadcrumb) {
+                              <span class="sl-group__crumb">{{ block.group.breadcrumb }}</span>
+                            }
+                            <span class="sl-group__totals">
+                              {{ settings.t('reports.operations') }}: {{ block.group.operations }}
+                              · {{ settings.t('reports.income') }}:
+                              {{ fmtGroupAmount(block.group.income, block.group.currencyIso) }}
+                              · {{ settings.t('reports.expenses') }}:
+                              {{ fmtGroupAmount(block.group.expenses, block.group.currencyIso) }}
+                              · {{ settings.t('reports.net') }}:
+                              {{ fmtGroupAmount(block.group.net, block.group.currencyIso) }}
+                            </span>
+                          </td>
+                        </tr>
+                      } @else {
+                        <tr class="sl-row" data-testid="spend-row" [attr.data-id]="block.row.id">
+                          <td>{{ block.row.date ?? settings.t('transactions.noDate') }}</td>
+                          <td>
+                            <div class="sl-account">
+                              <span class="sl-account__name">{{ block.row.account_name }}</span>
+                              @if (block.row.transfer) {
+                                <span
+                                  class="sl-transfer"
+                                  [matTooltip]="
+                                    settings.t('transactions.transferTo', {
+                                      account: block.row.transfer.account_name
+                                    })
+                                  "
+                                >
+                                  <xm-badge
+                                    [label]="settings.t('transactions.transfer')"
+                                    iconId="transaction:transfer"
+                                    tone="info"
+                                  />
+                                </span>
+                              }
+                            </div>
+                          </td>
+                          <td>{{ block.row.category_name ?? settings.t('reports.bucket.category') }}</td>
+                          <td>{{ block.row.payee_name ?? settings.t('reports.bucket.payee') }}</td>
+                          <td>{{ block.row.memo ?? '' }}</td>
+                          <td class="num">
+                            <xm-amount
+                              [value]="block.row.amount"
+                              [currency]="block.row.currency_iso"
+                            />
+                          </td>
+                          <td class="sl-actions">
+                            @if (spendSplitsOf(block.row.id).length) {
+                              <button
+                                mat-icon-button
+                                type="button"
+                                [attr.aria-label]="
+                                  settings.t('reports.detail.splitToggle', {
+                                    count: spendSplitsOf(block.row.id).length.toString()
+                                  })
+                                "
+                                [attr.aria-expanded]="spendExpandedSplitId() === block.row.id"
+                                [disabled]="spendSplitsLoading()"
+                                (click)="toggleSpendSplits(block.row.id)"
+                                data-testid="spend-split-toggle"
+                              >
+                                <span class="material-symbols-outlined" aria-hidden="true">call_split</span>
+                              </button>
+                            }
+                            <button
+                              mat-icon-button
+                              type="button"
+                              [attr.aria-label]="settings.t('reports.detail.openEntry')"
+                              (click)="openSpendRegister(block.row)"
+                              data-testid="spend-open-entry"
+                            >
+                              <span class="material-symbols-outlined" aria-hidden="true">open_in_new</span>
+                            </button>
+                          </td>
+                        </tr>
+                        @if (spendExpandedSplitId() === block.row.id) {
+                          <tr class="sl-split-row" data-testid="spend-split-portions">
+                            <td colspan="7">
+                              <span class="sl-split-caption">
+                                {{ settings.t('reports.detail.splitPortions') }}
+                              </span>
+                              <ul class="sl-split-list">
+                                @for (split of spendSplitsOf(block.row.id); track split.id) {
+                                  <li data-testid="spend-split-portion">
+                                    <span>
+                                      {{ split.category_name ?? settings.t('transactions.splits.noCategory') }}
+                                    </span>
+                                    @if (split.memo) {
+                                      <span class="sl-split-memo">{{ split.memo }}</span>
+                                    }
+                                    <xm-amount
+                                      [value]="split.amount"
+                                      [currency]="block.row.currency_iso"
+                                    />
+                                  </li>
+                                }
+                              </ul>
+                            </td>
+                          </tr>
+                        }
+                      }
+                    }
+                  </table>
+                </div>
+
+                <footer class="sl-pager" data-testid="spend-pager">
+                  <span class="sl-pager__spacer"></span>
+                  <span>
+                    {{ settings.t('common.page') }} {{ spendPageNumberLabel() }}
+                    {{ settings.t('common.of') }} {{ spendPageCountLabel() }}
+                  </span>
+                  <button
+                    mat-stroked-button
+                    type="button"
+                    (click)="prevSpendPage()"
+                    [disabled]="spendPage() === 0"
+                    data-testid="spend-page-prev"
+                  >
+                    <span class="material-symbols-outlined" aria-hidden="true">chevron_left</span>
+                    {{ settings.t('common.previous') }}
+                  </button>
+                  <button
+                    mat-stroked-button
+                    type="button"
+                    (click)="nextSpendPage()"
+                    [disabled]="spendPage() >= spendPageCount() - 1"
+                    data-testid="spend-page-next"
+                  >
+                    {{ settings.t('common.next') }}
+                    <span class="material-symbols-outlined" aria-hidden="true">chevron_right</span>
+                  </button>
+                </footer>
+
+                <p class="sl-total" data-testid="spend-total">
+                  {{
+                    settings.t('reports.detail.subtotal', {
+                      amount: fmtGroupAmount(spendTotals().net, spendTotalIso())
+                    })
+                  }}
+                </p>
+
+                @if (spendTransferCount() > 0) {
+                  <p class="report-note" data-testid="spend-transfers">
+                    {{ settings.t('reports.spendlist.transfers', { n: spendTransferCount().toString() }) }}
+                  </p>
+                }
+                @if (spendTruncated()) {
+                  <p class="report-note" data-testid="spend-truncated">
+                    {{ settings.t('reports.spendlist.truncated', { limit: spendLimitLabel }) }}
+                  </p>
+                }
+                @if (spendRows().length) {
+                  <p class="report-note" data-testid="spend-sign-note">
+                    {{ settings.t('reports.detail.signNote') }}
+                  </p>
+                  <p class="report-note" data-testid="spend-currency-note">
+                    {{ settings.t('reports.detail.currencyNote') }}
+                  </p>
+                }
               }
             </section>
           }

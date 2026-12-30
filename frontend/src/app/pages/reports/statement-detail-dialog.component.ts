@@ -46,7 +46,9 @@ export interface StatementDetailCategory {
 
 /** The dialog's scope: the exact month and category set the user
  * clicked (a slice, a legend item, an «Altre» membership, a
- * comparison row or a month's expense total). */
+ * comparison row, a month's expense total — or, issue #22, one
+ * overview row: the `axis` switches the fold's param and the null
+ * bucket's client-side filter to the payee). */
 export interface StatementDetailScope {
   readonly title: string;
   readonly period: string;
@@ -55,6 +57,9 @@ export interface StatementDetailScope {
   readonly to: string;
   readonly account: number | null;
   readonly categories: readonly StatementDetailCategory[];
+  /** The grouping axis of `categories` (default: category — every
+   * pre-#22 caller keeps the category fold). */
+  readonly axis?: 'category' | 'payee';
 }
 
 // ---------------------------------------------------------------------------
@@ -358,12 +363,17 @@ export class StatementDetailDialogComponent {
       this.loading.set(false);
       return;
     }
+    const axis = this.data.axis ?? 'category';
     const requests = categories.map((category) =>
       this.api.ownedTransactions({
         from,
         to,
         ...(account !== null ? { account } : {}),
-        ...(category.id !== null ? { category: category.id } : {}),
+        ...(category.id !== null
+          ? axis === 'payee'
+            ? { payee: category.id }
+            : { category: category.id }
+          : {}),
         limit: DETAIL_ROW_LIMIT,
       }),
     );
@@ -373,7 +383,9 @@ export class StatementDetailDialogComponent {
           const category = categories[index];
           const rows =
             category?.id === null
-              ? page.transactions.filter((row) => row.category_id === null)
+              ? page.transactions.filter((row) =>
+                  axis === 'payee' ? row.payee_id === null : row.category_id === null,
+                )
               : page.transactions;
           return rows;
         });

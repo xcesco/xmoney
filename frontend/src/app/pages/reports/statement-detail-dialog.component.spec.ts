@@ -198,6 +198,42 @@ describe('statement detail dialog (issue #26 — Elenco operazioni)', () => {
     expect(rows[0].textContent).toContain('Senza categoria');
   });
 
+  it('folds by payee when the scope says so (issue #22)', () => {
+    const { root, fixture, http } = render({
+      axis: 'payee',
+      categories: [{ id: 21, label: 'Supermercato' }],
+    });
+    const req = http.expectOne((r) => r.url === TX_URL);
+    expect(req.request.params.get('payee')).toBe('21');
+    expect(req.request.params.has('category')).toBe(false);
+    req.flush(page([tx(1, { payee_id: 21, payee_name: 'Supermercato' })]));
+    fixture.detectChanges();
+    drainSplits(http);
+    const rows = rowsOf(root);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain('Supermercato');
+  });
+
+  it('filters the null bucket by payee_id on the payee axis', () => {
+    const { root, fixture, http } = render({
+      axis: 'payee',
+      categories: [{ id: null, label: 'Senza controparte' }],
+    });
+    const req = http.expectOne((r) => r.url === TX_URL);
+    expect(req.request.params.has('payee')).toBe(false);
+    req.flush(
+      page([
+        tx(1, { payee_id: null, payee_name: null }),
+        tx(2, { payee_id: 21, payee_name: 'Supermercato' }),
+      ]),
+    );
+    fixture.detectChanges();
+    drainSplits(http);
+    const rows = rowsOf(root);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain('Senza controparte');
+  });
+
   it('merges and sorts two categories into one date-descending list', () => {
     const { root, fixture, http } = render({
       categories: [

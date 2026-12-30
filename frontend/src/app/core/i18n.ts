@@ -871,6 +871,17 @@ export const it = {
     'Cambio non disponibile per almeno una valuta: i totali convertiti sono parziali.',
   'reports.activity.subtotals': 'Subtotali per valuta (non convertiti)',
   'reports.activity.empty.title': 'Nessun movimento nel periodo',
+  'reports.activity.share': 'Quota',
+  'reports.spendlist.empty': 'Nessun movimento con questi filtri',
+  'reports.spendlist.direction': 'Direzione',
+  'reports.spendlist.direction.all': 'Tutte',
+  'reports.spendlist.direction.income': 'Entrante',
+  'reports.spendlist.direction.expense': 'Uscente',
+  'reports.spendlist.accounts': 'Conti',
+  'reports.spendlist.allAccounts': 'Tutti i conti',
+  'reports.spendlist.transfers': 'di cui {n} trasferimenti',
+  'reports.spendlist.truncated':
+    'Limite di {limit} righe per conto: alcune righe non sono mostrate.',
   'reports.asof': 'Al data',
   'reports.position.incomplete':
     'Cambio non disponibile alla data richiesta per almeno un conto: i saldi convertiti sono parziali.',
@@ -882,12 +893,21 @@ export const it = {
   'reports.group.availability': 'Disponibilità',
   'reports.group.monthly': 'Rendiconti mensili',
   'reports.group.favorites': 'Preferiti',
-  'reports.catalog.spendingCategory.title': 'Spese per categoria',
-  'reports.catalog.spendingCategory.description':
-    'Flussi degli ultimi 12 mesi ripiegati per categoria.',
-  'reports.catalog.spendingPayee.title': 'Spese per controparte',
-  'reports.catalog.spendingPayee.description':
-    'Flussi degli ultimi 12 mesi ripiegati per controparte.',
+  'reports.catalog.destinations.title': 'Destinazioni di spesa',
+  'reports.catalog.destinations.description':
+    'Le uscite del periodo ripiegate per categoria, con quota sul totale e dettaglio per voce.',
+  'reports.catalog.breakdown.title': 'Suddivisione spese',
+  'reports.catalog.breakdown.description':
+    'Confronto dei totali del periodo per controparte.',
+  'reports.catalog.spendByCategory.title': 'Spese suddivise per categoria',
+  'reports.catalog.spendByCategory.description':
+    'Elenco di transazioni raggruppato per categoria, con subtotali e gerarchia.',
+  'reports.catalog.spendByPayee.title': 'Spese suddivise per beneficiario',
+  'reports.catalog.spendByPayee.description':
+    'Elenco di transazioni raggruppato per controparte, con subtotali e direzione.',
+  'reports.catalog.accountOperations.title': 'Operazioni conto',
+  'reports.catalog.accountOperations.description':
+    'Attività di uno o più conti con filtri e trasferimenti identificati a parte.',
   'reports.catalog.balances.title': 'Saldi e disponibilità',
   'reports.catalog.balances.description':
     'Saldo dei conti e valore del portafoglio a una data.',
@@ -2095,6 +2115,17 @@ export const en: Record<TranslationKey, string> = {
     'No rate for at least one currency: the converted totals are partial.',
   'reports.activity.subtotals': 'Currency subtotals (unconverted)',
   'reports.activity.empty.title': 'No activity in the period',
+  'reports.activity.share': 'Share',
+  'reports.spendlist.empty': 'No movements with these filters',
+  'reports.spendlist.direction': 'Direction',
+  'reports.spendlist.direction.all': 'All',
+  'reports.spendlist.direction.income': 'In',
+  'reports.spendlist.direction.expense': 'Out',
+  'reports.spendlist.accounts': 'Accounts',
+  'reports.spendlist.allAccounts': 'All accounts',
+  'reports.spendlist.transfers': 'of which {n} transfers',
+  'reports.spendlist.truncated':
+    'Limit of {limit} rows per account: some rows are not shown.',
   'reports.asof': 'As of',
   'reports.position.incomplete':
     'No rate on the requested date for at least one account: the converted balances are partial.',
@@ -2106,12 +2137,21 @@ export const en: Record<TranslationKey, string> = {
   'reports.group.availability': 'Availability',
   'reports.group.monthly': 'Monthly statements',
   'reports.group.favorites': 'Favorites',
-  'reports.catalog.spendingCategory.title': 'Spending by category',
-  'reports.catalog.spendingCategory.description':
-    'Last-12-month flows folded by category.',
-  'reports.catalog.spendingPayee.title': 'Spending by payee',
-  'reports.catalog.spendingPayee.description':
-    'Last-12-month flows folded by payee.',
+  'reports.catalog.destinations.title': 'Spending destinations',
+  'reports.catalog.destinations.description':
+    'Period expenses folded by category, with share of the total and per-entry detail.',
+  'reports.catalog.breakdown.title': 'Spending breakdown',
+  'reports.catalog.breakdown.description':
+    'Compares the period totals by payee.',
+  'reports.catalog.spendByCategory.title': 'Expenses split by category',
+  'reports.catalog.spendByCategory.description':
+    'Transaction list grouped by category, with subtotals and hierarchy.',
+  'reports.catalog.spendByPayee.title': 'Expenses split by payee',
+  'reports.catalog.spendByPayee.description':
+    'Transaction list grouped by payee, with subtotals and direction.',
+  'reports.catalog.accountOperations.title': 'Account operations',
+  'reports.catalog.accountOperations.description':
+    'Activity of one or more accounts with filters and transfers identified separately.',
   'reports.catalog.balances.title': 'Balances & availability',
   'reports.catalog.balances.description':
     'Account balances and portfolio value at a date.',

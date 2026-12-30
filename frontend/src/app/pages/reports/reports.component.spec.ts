@@ -14,6 +14,8 @@ import {
   OwnedCategory,
   OwnedCurrency,
   OwnedPayee,
+  OwnedTransaction,
+  OwnedTransactionPage,
   ReportAccountBalances,
   ReportAccountHistory,
   ReportActivity,
@@ -23,11 +25,17 @@ import {
   ReportNetWorth,
   ReportNetWorthHistory,
   ReportNetWorthRow,
+  TransactionSplit,
 } from '../../core/models';
 import { entryOf, type FavoriteReport, type PeriodPreset } from '../../core/report-catalog';
 import { shiftPeriod, statementMonthOf } from '../../core/statement';
 import { shiftMonths } from '../../core/period';
+import { type SpendingDirection } from '../../core/spending-list';
 import { type ChartSeries } from '../../ui/line-chart.component';
+import {
+  DETAIL_PAGE_SIZE,
+  DETAIL_ROW_LIMIT,
+} from './statement-detail-dialog.component';
 import {
   type AccountDetailColumn,
   type AccountDetailSort,
@@ -106,6 +114,93 @@ const PAYEES: OwnedPayee[] = [
   payee({ id: 22, name: 'Datore di lavoro' }),
 ];
 
+// --- The register fold behind the spendlist views (issue #22) ------------------
+
+const TX_URL = '/api/v1/owned/transactions';
+
+function tx(id: number, overrides: Partial<OwnedTransaction> = {}): OwnedTransaction {
+  return {
+    id,
+    source_id: null,
+    account_id: 1,
+    account_name: 'Conto test',
+    currency_iso: 'EUR',
+    category_id: 12,
+    category_name: 'Alimentari',
+    payee_id: 21,
+    payee_name: 'Supermercato',
+    date: '2026-01-15',
+    amount: -50,
+    vat: null,
+    memo: null,
+    status: 'uncleared',
+    transfer: null,
+    classification_1_id: null,
+    classification_2_id: null,
+    ...overrides,
+  };
+}
+
+function txPage(rows: OwnedTransaction[], total = rows.length): OwnedTransactionPage {
+  return { transactions: rows, total, limit: DETAIL_ROW_LIMIT, offset: 0 };
+}
+
+function split(
+  id: number,
+  transactionId: number,
+  overrides: Partial<TransactionSplit> = {},
+): TransactionSplit {
+  return {
+    id,
+    transaction_id: transactionId,
+    category_id: 12,
+    category_name: 'Alimentari',
+    amount: -25,
+    memo: null,
+    ...overrides,
+  };
+}
+
+/** The default ledger: two Alimentari expenses, one Stipendio income
+ * on a SECOND account and one uncategorised transfer leg — the null
+ * bucket and the transfer identification in a single fixture. */
+const TX_ROWS: OwnedTransaction[] = [
+  tx(1, { date: '2026-01-20', amount: -80, memo: 'Spesa settimanale' }),
+  tx(2, { date: '2026-01-10', amount: -30 }),
+  tx(3, {
+    date: '2026-01-05',
+    amount: 2000,
+    account_id: 3,
+    account_name: 'Titoli',
+    category_id: 7,
+    category_name: 'Stipendio',
+    payee_id: 22,
+    payee_name: 'Datore di lavoro',
+  }),
+  tx(4, {
+    date: '2026-01-25',
+    amount: -15,
+    category_id: null,
+    category_name: null,
+    payee_id: null,
+    payee_name: null,
+    transfer: { transaction_id: 99, account_name: 'Titoli' },
+  }),
+];
+
+/** The per-page splits requests (the #26 dialog's helper, mirrored):
+ * `match` splices them out of `open` so the throwing `verify()` stays
+ * honest. */
+function drainSplits(
+  http: HttpTestingController,
+  byId: ReadonlyMap<number, readonly TransactionSplit[]> = new Map(),
+): void {
+  for (const req of http.match((r) => r.url.includes('/splits'))) {
+    const id = Number(req.request.url.split('/').at(-2));
+    req.flush(byId.get(id) ?? []);
+  }
+}
+
 function activityRow(overrides: Partial<ReportActivityRow>): ReportActivityRow {
   return {
     period: null,
@@ -166,6 +261,34 @@ const ACTIVITY_BY_CATEGORY: ReportActivity = {
   income: 2000,
   expenses: -110,
   net: 1890,
+  operations: 3,
+  undated_operations: 0,
+  transfer_operations: 0,
+  complete: true,
+  currency_subtotals: [],
+};
+
+/** The same ledger grouped by payee over the same window (the
+ * «Suddivisione spese» entry's fold). */
+const ACTIVITY_BY_PAYEE: ReportActivity = {
+  group_by: 'payee',
+  from: '2026-01-01',
+  to: '2026-01-31',
+  base_currency_id: null,
+  rows: [
+    activityRow({
+      payee_id: 21,
+      payee_name: 'Supermercato',
+      income: 0,
+      expenses: -110,
+      net: -110,
+      operations: 2,
+    }),
+    activityRow({ income: 0, expenses: -15, net: -15, operations: 1 }),
+  ],
+  income: 0,
+  expenses: -125,
+  net: -125,
   operations: 3,
   undated_operations: 0,
   transfer_operations: 0,
@@ -697,6 +820,15 @@ type ReportsInternal = ReportsComponent & {
   closeSave(): void;
   saveFavorite(): void;
   removeFavorite(favorite: FavoriteReport): void;
+  // -- The spendlist views (issue #22) --------------------------------------
+  spendAccounts: WritableSignal<number[]>;
+  spendDirection: WritableSignal<SpendingDirection>;
+  applySpendList(): void;
+  toggleSpendAccount(id: number, checked: boolean): void;
+  setSpendDirection(direction: SpendingDirection): void;
+  nextSpendPage(): void;
+  shareText(row: ReportActivityRow, report: ReportActivity): string;
+  totalShareText(report: ReportActivity): string;
 };
 
 interface BaseOverrides {
@@ -716,6 +848,11 @@ interface RenderOptions extends BaseOverrides {
   acctHistory?: ReportAccountHistory;
   breakdownPrev?: ReportActivity;
   breakdownCurr?: ReportActivity;
+  /** The spendlist views' register fold (issue #22): the default
+   * TX_ROWS ledger. */
+  transactions?: OwnedTransactionPage;
+  /** The per-row splits of the fold (keyed by transaction id). */
+  splitsById?: ReadonlyMap<number, readonly TransactionSplit[]>;
 }
 
 describe('ReportsComponent', () => {
@@ -826,6 +963,12 @@ describe('ReportsComponent', () => {
       http
         .expectOne((r) => r.url === ACCT_HISTORY_URL)
         .flush(options.acctHistory ?? ACCT_HISTORY);
+    } else if (entry.view === 'spendlist') {
+      // The register fold: ONE request while no account is selected
+      // (the endpoint's own «every account»), then the per-page
+      // splits requests (one per rendered row).
+      http.expectOne((r) => r.url === TX_URL).flush(options.transactions ?? txPage(TX_ROWS));
+      drainSplits(http, options.splitsById);
     }
     // 'accdetails' reads the loaded accounts list — no request.
     fixture.detectChanges();
@@ -1349,18 +1492,26 @@ describe('ReportsComponent', () => {
     expect(root.querySelector('[data-group="availability"]')).toBeTruthy();
     expect(root.querySelector('[data-group="monthly"]')).toBeTruthy();
     expect(root.querySelector('[data-group="favorites"]')).toBeNull();
-    // Ten registry entries (the seven of issue #18/#20 plus the three
-    // account reports of issue #21), the default one active.
+    // Thirteen registry entries (the seven of issue #18/#20, the three
+    // account reports of issue #21 and the three grouped spending lists
+    // of issue #22), the default one active.
     const entries = root.querySelectorAll('[data-entry]');
-    expect(entries.length).toBe(10);
-    for (const id of ['account-balances', 'account-history', 'account-details']) {
+    expect(entries.length).toBe(13);
+    for (const id of [
+      'account-balances',
+      'account-history',
+      'account-details',
+      'spend-by-category',
+      'spend-by-payee',
+      'account-operations',
+    ]) {
       expect(root.querySelector(`[data-entry="${id}"]`)).toBeTruthy();
     }
     const active = root.querySelector('[data-entry="annual"]');
     expect(active?.classList.contains('catalog__item--active')).toBe(true);
     // Every entry carries its concise description.
     expect(root.querySelector('[data-entry="spending-category"]')?.textContent).toContain(
-      'ripiegati per categoria',
+      'ripiegate per categoria',
     );
   });
 
@@ -1380,7 +1531,7 @@ describe('ReportsComponent', () => {
 
     const root = fixture.nativeElement as HTMLElement;
     expect(root.querySelector('[data-testid="view-title"]')?.textContent).toContain(
-      'Spese per categoria',
+      'Destinazioni di spesa',
     );
     expect(root.querySelector('[data-entry="spending-category"]')?.classList.contains('catalog__item--active')).toBe(true);
   });
@@ -2171,5 +2322,289 @@ describe('ReportsComponent', () => {
     // The invoker's element holds the focus again (the connected
     // guard skips a re-rendered invoker — this row is still there).
     expect(document.activeElement).toBe(row);
+  });
+
+  // --- The grouped spending lists (issue #22 / T05) --------------------------
+
+  it('renders the grouped spending list with headings and subtotals', () => {
+    const { root } = render('spend-by-category');
+
+    const groups = root.querySelectorAll('[data-testid="spend-group"]');
+    expect(groups.length).toBe(3);
+    // The headings follow the LEDGER order (date descending): the
+    // transfer leg (01-25) opens the list with the null bucket, then
+    // Alimentari (01-20 / 01-10), then Stipendio (01-05) — the group
+    // list orders membership, the register orders the runs.
+    expect(groups[0]?.textContent).toContain('Senza categoria');
+    expect(groups[0]?.textContent).toContain('Operazioni: 1');
+    expect(groups[1]?.textContent).toContain('Alimentari');
+    expect(groups[1]?.textContent).toContain('Operazioni: 2');
+    expect(groups[1]?.textContent).toContain('-110,00');
+    expect(groups[2]?.textContent).toContain('Stipendio');
+    // The regrouped apostrophe (the ADR-017 idiom): 2.000,00 -> 2'000,00.
+    expect(groups[2]?.textContent).toContain("2'000,00");
+
+    const rows = root.querySelectorAll('[data-testid="spend-row"]');
+    expect(rows.length).toBe(4);
+    // The register order: date descending (the 01-25 leg first).
+    expect(rows[0]?.getAttribute('data-id')).toBe('4');
+
+    // The grand total over the WHOLE merged ledger: net = -80 - 30 +
+    // 2000 - 15 = 1875 (Money's raw-sign convention).
+    expect(root.querySelector('[data-testid="spend-total"]')?.textContent).toContain(
+      "1'875,00",
+    );
+    expect(root.querySelector('[data-testid="spend-sign-note"]')).toBeTruthy();
+  });
+
+  it('lists the flat account-operations view without group headings', () => {
+    const { root } = render('account-operations');
+    expect(root.querySelectorAll('[data-testid="spend-group"]').length).toBe(0);
+    expect(root.querySelectorAll('[data-testid="spend-row"]').length).toBe(4);
+    expect(root.querySelector('[data-testid="spend-table"]')).toBeTruthy();
+  });
+
+  it('groups by payee with the null bucket last in its run', () => {
+    const { root } = render('spend-by-payee');
+    const groups = root.querySelectorAll('[data-testid="spend-group"]');
+    expect(groups.length).toBe(3);
+    // Same ledger order: the uncategorised leg (01-25) first, then
+    // Supermercato (01-20 / 01-10), then Datore di lavoro (01-05).
+    expect(groups[0]?.textContent).toContain('Senza controparte');
+    expect(groups[1]?.textContent).toContain('Supermercato');
+    expect(groups[2]?.textContent).toContain('Datore di lavoro');
+  });
+
+  it('filters by direction client-side, never refetching', () => {
+    const { fixture, root, internal } = render('spend-by-category');
+
+    internal.setSpendDirection('expense');
+    drainSplits(http);
+    fixture.detectChanges();
+
+    // The income row is gone; the two expense groups remain.
+    expect(root.querySelectorAll('[data-testid="spend-row"]').length).toBe(3);
+    const groups = root.querySelectorAll('[data-testid="spend-group"]');
+    expect(groups.length).toBe(2);
+    expect(groups[1]?.textContent).toContain('Alimentari');
+    // No new register request: the direction filter is a computed.
+    expect(http.match(() => true)).toHaveLength(0);
+
+    internal.setSpendDirection('income');
+    drainSplits(http);
+    fixture.detectChanges();
+    expect(root.querySelectorAll('[data-testid="spend-row"]').length).toBe(1);
+    expect(root.querySelector('[data-testid="spend-group"]')?.textContent).toContain(
+      'Stipendio',
+    );
+    expect(http.match(() => true)).toHaveLength(0);
+  });
+
+  it('merges one register request per selected account', () => {
+    const { fixture, root, internal } = render('account-operations');
+
+    internal.toggleSpendAccount(1, true);
+    const one = http.expectOne((r) => r.url === TX_URL && r.params.get('account') === '1');
+    one.flush(txPage([tx(1)]));
+    drainSplits(http);
+
+    // Both accounts selected: TWO requests, one per account.
+    internal.toggleSpendAccount(3, true);
+    const pair = http.match((r) => r.url === TX_URL);
+    expect(pair.length).toBe(2);
+    expect(
+      pair.map((r) => r.request.params.get('account')).sort(),
+    ).toEqual(['1', '3']);
+    pair
+      .sort((a, b) =>
+        (a.request.params.get('account') ?? '').localeCompare(
+          b.request.params.get('account') ?? '',
+        ),
+      )
+      .forEach((request, index) =>
+        request.flush(
+          txPage([
+            index === 0
+              ? tx(1, { date: '2026-01-20', amount: -80 })
+              : tx(3, {
+                  date: '2026-01-05',
+                  account_id: 3,
+                  account_name: 'Titoli',
+                  category_id: 7,
+                  category_name: 'Stipendio',
+                  payee_id: 22,
+                  payee_name: 'Datore di lavoro',
+                  amount: 2000,
+                }),
+          ]),
+        ),
+      );
+    drainSplits(http);
+    fixture.detectChanges();
+
+    // The merged list keeps the register order (date descending) and
+    // each row keeps its own account name.
+    const rows = root.querySelectorAll('[data-testid="spend-row"]');
+    expect(rows.length).toBe(2);
+    expect(rows[0]?.getAttribute('data-id')).toBe('1');
+    expect(rows[0]?.textContent).toContain('Conto test');
+    expect(rows[1]?.textContent).toContain('Titoli');
+  });
+
+  it('identifies transfers separately from spending', () => {
+    const { root } = render('spend-by-category');
+    expect(root.querySelector('[data-testid="spend-transfers"]')?.textContent).toContain(
+      'di cui 1 trasferimenti',
+    );
+    // The transfer leg carries the counterpart badge.
+    const row4 = root.querySelector('[data-testid="spend-row"][data-id="4"]');
+    expect(row4?.querySelector('.sl-transfer')).toBeTruthy();
+  });
+
+  it('shows the honest empty state for no spending', () => {
+    const { root } = render('spend-by-category', { transactions: txPage([]) });
+    expect(root.querySelector('[data-testid="spend-empty"]')).toBeTruthy();
+    expect(root.querySelector('[data-testid="spend-table"]')).toBeNull();
+    // Zero rows fire zero splits requests.
+    expect(http.match(() => true)).toHaveLength(0);
+  });
+
+  it('pages the merged list client-side', () => {
+    const many = Array.from({ length: DETAIL_PAGE_SIZE + 1 }, (_, index) => tx(100 + index));
+    const { fixture, root, internal } = render('account-operations', {
+      transactions: txPage(many),
+    });
+
+    expect(root.querySelectorAll('[data-testid="spend-row"]').length).toBe(DETAIL_PAGE_SIZE);
+    const prev = () =>
+      root.querySelector('[data-testid="spend-page-prev"]') as HTMLButtonElement;
+    expect(prev().disabled).toBe(true);
+
+    internal.nextSpendPage();
+    drainSplits(http);
+    fixture.detectChanges();
+
+    const page2 = root.querySelectorAll('[data-testid="spend-row"]');
+    expect(page2.length).toBe(1);
+    // Every row shares the fixture date: the id tie-break (descending)
+    // puts the lowest id on the last page.
+    expect(page2[0]?.getAttribute('data-id')).toBe('100');
+    expect(prev().disabled).toBe(false);
+  });
+
+  it('computes the share column with a defined denominator', () => {
+    const { root } = render('spending-category', { activity: ACTIVITY_BY_CATEGORY });
+    const shares = root.querySelectorAll('[data-testid="activity-share"]');
+    expect(shares.length).toBe(2);
+    // Stipendio: 0 of -110 -> 0,0 % (the -0 normalisation).
+    expect(shares[0]?.textContent?.trim()).toBe('0,0%');
+    // The uncategorised bucket: -110 of -110 -> 100,0 %.
+    expect(shares[1]?.textContent?.trim()).toBe('100,0%');
+    // The total row reconciles the column at 100,0 %.
+    expect(root.querySelector('[data-testid="activity-total"]')?.textContent).toContain(
+      '100,0%',
+    );
+  });
+
+  it('renders the em dash when the denominator is zero', () => {
+    const zero: ReportActivity = {
+      ...ACTIVITY_BY_CATEGORY,
+      income: 0,
+      expenses: 0,
+      net: 0,
+      rows: [
+        activityRow({ category_id: 7, category_name: 'Stipendio', income: 0, operations: 1 }),
+      ],
+    };
+    const { internal } = render('spending-category', { activity: zero });
+    expect(internal.shareText(zero.rows[0], zero)).toBe('—');
+    expect(internal.totalShareText(zero)).toBe('—');
+  });
+
+  it('opens the exact contributing detail from a category row', () => {
+    const { fixture, root, internal } = render('spending-category', {
+      activity: ACTIVITY_BY_CATEGORY,
+    });
+    internal.activityFrom.set('2026-01-01');
+    internal.activityTo.set('2026-01-31');
+
+    const trigger = root.querySelector('[data-testid="activity-detail"]') as HTMLElement;
+    expect(trigger.textContent).toContain('Stipendio');
+    trigger.click();
+    fixture.detectChanges();
+
+    // The dialog folds by the clicked axis: the category param, the
+    // shared window and the row cap.
+    const req = http.expectOne((r) => r.url === TX_URL && r.params.get('category') === '7');
+    expect(req.request.params.get('from')).toBe('2026-01-01');
+    expect(req.request.params.get('to')).toBe('2026-01-31');
+    req.flush(
+      txPage([
+        tx(5, {
+          category_id: 7,
+          category_name: 'Stipendio',
+          payee_id: 22,
+          payee_name: 'Datore di lavoro',
+          amount: 2000,
+        }),
+      ]),
+    );
+    drainSplits(http);
+    fixture.detectChanges();
+
+    expect(
+      document.querySelector('[data-testid="statement-detail-title"]')?.textContent,
+    ).toContain('Stipendio');
+    expect(document.querySelector('[data-testid="sd-window"]')?.textContent).toContain(
+      '2026-01-01',
+    );
+  });
+
+  it('opens the payee fold from a payee-axis row', () => {
+    const { fixture, root } = render('spending-payee', { activity: ACTIVITY_BY_PAYEE });
+    const trigger = root.querySelector('[data-testid="activity-detail"]') as HTMLElement;
+    expect(trigger.textContent).toContain('Supermercato');
+    trigger.click();
+    fixture.detectChanges();
+
+    // The payee axis switches the fold's param key.
+    const req = http.expectOne((r) => r.url === TX_URL && r.params.get('payee') === '21');
+    req.flush(txPage([tx(6)]));
+    drainSplits(http);
+    fixture.detectChanges();
+    expect(
+      document.querySelector('[data-testid="statement-detail-title"]')?.textContent,
+    ).toContain('Supermercato');
+  });
+
+  it('reveals the split portions per row', () => {
+    const { fixture, root } = render('spend-by-category', {
+      splitsById: new Map([
+        [
+          1,
+          [
+            split(11, 1, { category_name: 'Alimentari', amount: -50 }),
+            split(12, 1, { category_name: 'Trasporti', amount: -30 }),
+          ],
+        ],
+      ]),
+    });
+
+    // The marker only renders for rows WITH splits.
+    const toggle = () =>
+      root.querySelector('[data-testid="spend-split-toggle"]') as HTMLElement;
+    expect(root.querySelectorAll('[data-testid="spend-split-toggle"]').length).toBe(1);
+    toggle().click();
+    fixture.detectChanges();
+
+    const portions = root.querySelectorAll('[data-testid="spend-split-portion"]');
+    expect(portions.length).toBe(2);
+    expect(portions[0]?.textContent).toContain('Alimentari');
+    expect(portions[1]?.textContent).toContain('-30,00');
+
+    // Re-query through a closure: the expansion re-rendered the row.
+    toggle().click();
+    fixture.detectChanges();
+    expect(root.querySelectorAll('[data-testid="spend-split-portion"]').length).toBe(0);
   });
 });

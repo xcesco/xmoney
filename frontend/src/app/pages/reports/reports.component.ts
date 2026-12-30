@@ -1,4 +1,4 @@
-import { ActivatedRoute, RouterLink } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -46,7 +46,21 @@ import {
   ReportNetWorthHistory,
   ReportNetWorthHistoryParams,
   ReportNetWorthParams,
+  OwnedTransaction,
+  OwnedTransactionParams,
+  TransactionSplit,
 } from '../../core/models';
+import {
+  buildSpendingGroups,
+  filterByDirection,
+  interleaveGroups,
+  sharePercent,
+  sumTotals,
+  transferCount,
+  type SpendingAxis,
+  type SpendingBlock,
+  type SpendingDirection,
+} from '../../core/spending-list';
 import {
   DEFAULT_ENTRY_ID,
   buildCatalogGroups,
@@ -92,6 +106,10 @@ import { ChartColor, ChartSeries, LineChartComponent } from '../../ui/line-chart
 import { PieChartComponent, type PieSliceInput } from '../../ui/pie-chart.component';
 import {
   StatementDetailDialogComponent,
+  DEFAULT_DETAIL_SORT,
+  DETAIL_ROW_LIMIT,
+  DETAIL_PAGE_SIZE,
+  sortDetailRows,
   type StatementDetailCategory,
   type StatementDetailScope,
 } from './statement-detail-dialog.component';
@@ -294,6 +312,7 @@ export class ReportsComponent {
   protected readonly settings = inject(SettingsService);
   private readonly api = inject(ApiService);
   private readonly route = inject(ActivatedRoute);
+  private readonly router = inject(Router);
   private readonly snackbar = inject(MatSnackBar);
   private readonly confirm = inject(ConfirmService);
   private readonly dialog = inject(MatDialog);
@@ -416,6 +435,86 @@ export class ReportsComponent {
   protected readonly breakdownCurr = signal<ReportActivity | null>(null);
   protected readonly breakdownLoading = signal(false);
   protected readonly breakdownError = signal<string | null>(null);
+
+  // -- Issue #22's grouped spending lists (T05) --------------------------------
+  // The register rows behind the «Spese personali» grouped lists:
+  // one request per selected account (empty selection = the
+  // endpoint's own «every account», a single request), merged and sorted in
+  // the register's order by the #26 pure helpers, then direction-
+  // filtered and grouped by the spending-list module. The account
+  // selection is ephemeral (the acchistory checkbox precedent — a
+  // favourite's single-account snapshot does not carry over).
+
+  /** The merged, register-ordered rows (the direction filter and the
+   * grouping are computeds over this — a direction change never
+   * re-fetches). */
+  protected readonly spendMerged = signal<readonly OwnedTransaction[]>([]);
+  protected readonly spendAccounts = signal<number[]>([]);
+  protected readonly spendDirection = signal<SpendingDirection>('all');
+  protected readonly spendLoading = signal(false);
+  protected readonly spendError = signal<string | null>(null);
+  protected readonly spendTruncated = signal(false);
+  protected readonly spendSplitsByTx = signal<
+    ReadonlyMap<number, readonly TransactionSplit[]>
+  >(new Map());
+  protected readonly spendSplitsLoading = signal(false);
+  protected readonly spendExpandedSplitId = signal<number | null>(null);
+  protected readonly spendPage = signal(0);
+
+  /** The grouping axis of the spendlist entry (`undefined` = the
+   * flat «Operazioni conto» list — the entry carries no groupBy). */
+  protected readonly spendAxis = computed<SpendingAxis | undefined>(() => {
+    const groupBy = this.activeEntry().groupBy;
+    return groupBy === 'category' || groupBy === 'payee' ? groupBy : undefined;
+  });
+
+  protected readonly spendRows = computed(() =>
+    filterByDirection(this.spendMerged(), this.spendDirection()),
+  );
+
+  protected readonly spendGroups = computed(() => {
+    const axis = this.spendAxis();
+    if (axis === undefined) return [];
+    const nullLabel = this.settings.t(
+      axis === 'category' ? 'reports.bucket.category' : 'reports.bucket.payee',
+    );
+    return buildSpendingGroups(this.spendRows(), axis, this.categories(), nullLabel);
+  });
+
+  protected readonly spendPageRows = computed(() => {
+    const start = this.spendPage() * DETAIL_PAGE_SIZE;
+    return this.spendRows().slice(start, start + DETAIL_PAGE_SIZE);
+  });
+
+  /** The page's render blocks: group headings + rows (flat list:
+   * rows only). */
+  protected readonly spendBlocks = computed<readonly SpendingBlock[]>(() => {
+    const axis = this.spendAxis();
+    const rows = this.spendPageRows();
+    if (axis === undefined) {
+      return rows.map((row) => ({ kind: 'row', row }) as const);
+    }
+    return interleaveGroups(rows, this.spendGroups(), axis);
+  });
+
+  protected readonly spendPageCount = computed(() =>
+    Math.max(1, Math.ceil(this.spendRows().length / DETAIL_PAGE_SIZE)),
+  );
+  protected readonly spendPageNumberLabel = computed(() => (this.spendPage() + 1).toString());
+  protected readonly spendPageCountLabel = computed(() => this.spendPageCount().toString());
+  protected readonly spendTotals = computed(() => sumTotals(this.spendRows()));
+  /** The grand total's currency (the single-currency rule — mixed
+   * rows format as plain decimals, the #26 dialog's rule). */
+  protected readonly spendTotalIso = computed(() => {
+    const isos = new Set(this.spendRows().map((row) => row.currency_iso));
+    return isos.size === 1 ? (isos.values().next().value ?? null) : null;
+  });
+  protected readonly spendTransferCount = computed(() =>
+    transferCount(this.spendRows()),
+  );
+  /** The truncation note's limit (a template-readable string —
+   * `String(...)` is not a template global). */
+  protected readonly spendLimitLabel = DETAIL_ROW_LIMIT.toString();
 
   // -- Issue #21's ephemeral controls (the #31 family: a reload resets
   // them — only the selection itself persists through `lastEntry`).
@@ -849,6 +948,7 @@ export class ReportsComponent {
     const view = this.activeView();
     if (view === 'activity') this.applyActivity();
     else if (view === 'statement') this.applyStatement();
+    else if (view === 'spendlist') this.applySpendList();
     else if (view === 'position') this.applyBalances();
     else if (view === 'networth') this.applyNetWorth();
     else if (view === 'nwhistory') this.applyHistory();
@@ -901,7 +1001,10 @@ export class ReportsComponent {
       this.activityFrom.set(window.from);
       this.activityTo.set(window.to);
     }
-    this.applyActivity();
+    // The window controls are shared by the activity AND the
+    // spendlist views (issue #22's shared filters): the reload
+    // dispatches through the active view.
+    this.refreshActive();
   }
 
   /** A manual date edit flips the preset to `custom` (the window is
@@ -925,19 +1028,22 @@ export class ReportsComponent {
     this.applyActivity();
   }
 
+  // The three filters feed the activity fold AND the spendlist
+  // lists (the shared-filter clause): every dispatch goes through
+  // the active view.
   protected setAccountFilter(id: number | null): void {
     this.accountFilter.set(id);
-    this.applyActivity();
+    this.refreshActive();
   }
 
   protected setCategoryFilter(id: number | null): void {
     this.categoryFilter.set(id);
-    this.applyActivity();
+    this.refreshActive();
   }
 
   protected setPayeeFilter(id: number | null): void {
     this.payeeFilter.set(id);
-    this.applyActivity();
+    this.refreshActive();
   }
 
   protected clearFilters(): void {
@@ -1369,6 +1475,255 @@ export class ReportsComponent {
       this.accounts().some((candidate) => candidate.id === account)
       ? account
       : null;
+  }
+
+  // -- The grouped spending lists (issue #22 / T05) ---------------------------
+
+  /** Re-runs the register fold behind the spendlist view: one request
+   * per selected account (or the endpoint's own «every account» when
+   * none is selected), merged in the register's order by the #26
+   * pure helpers. The direction filter and the grouping are computeds
+   * over the merged rows — they never re-fetch. */
+  protected applySpendList(): void {
+    const params: OwnedTransactionParams = {};
+    const from = this.activityFrom().trim();
+    const to = this.activityTo().trim();
+    if (from) params.from = from;
+    if (to) params.to = to;
+    const category = this.categoryFilter();
+    if (
+      category !== null &&
+      this.categories().some((candidate) => candidate.id === category)
+    ) {
+      params.category = category;
+    }
+    const payee = this.payeeFilter();
+    if (payee !== null && this.payees().some((candidate) => candidate.id === payee)) {
+      params.payee = payee;
+    }
+    const selected = this.spendAccounts().filter((id) =>
+      this.accounts().some((candidate) => candidate.id === id),
+    );
+    this.spendLoading.set(true);
+    this.spendError.set(null);
+    const requests =
+      selected.length === 0
+        ? [this.api.ownedTransactions(params)]
+        : selected.map((id) =>
+            this.api.ownedTransactions({ ...params, account: id }),
+          );
+    forkJoin(requests)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (pages) => {
+          const merged = pages.flatMap((page) => page.transactions);
+          this.spendMerged.set(sortDetailRows(merged, DEFAULT_DETAIL_SORT));
+          this.spendTruncated.set(
+            pages.some(
+              (page) =>
+                page.total > DETAIL_ROW_LIMIT ||
+                page.transactions.length >= DETAIL_ROW_LIMIT,
+            ),
+          );
+          this.spendPage.set(0);
+          this.spendExpandedSplitId.set(null);
+          this.spendLoading.set(false);
+          this.loadSpendPageSplits();
+        },
+        error: (err: unknown) => {
+          this.spendError.set(apiErrorMessage(err));
+          this.spendLoading.set(false);
+        },
+      });
+  }
+
+  /** The account checkbox selection (empty = every account — the
+   * acchistory precedent). */
+  protected toggleSpendAccount(id: number, checked: boolean): void {
+    this.spendAccounts.update((list) =>
+      checked
+        ? list.includes(id)
+          ? list
+          : [...list, id]
+        : list.filter((candidate) => candidate !== id),
+    );
+    this.applySpendList();
+  }
+
+  /** The direction filter: client-side (the computeds re-filter the
+   * merged rows — no re-fetch); the page and the splits reload with
+   * it (imperative, the ADR-017 family). */
+  protected setSpendDirection(direction: SpendingDirection): void {
+    this.spendDirection.set(direction);
+    this.spendPage.set(0);
+    this.spendExpandedSplitId.set(null);
+    this.loadSpendPageSplits();
+  }
+
+  protected prevSpendPage(): void {
+    if (this.spendPage() > 0) this.goToSpendPage(this.spendPage() - 1);
+  }
+
+  protected nextSpendPage(): void {
+    if (this.spendPage() < this.spendPageCount() - 1) {
+      this.goToSpendPage(this.spendPage() + 1);
+    }
+  }
+
+  private goToSpendPage(index: number): void {
+    this.spendPage.set(index);
+    this.spendExpandedSplitId.set(null);
+    this.loadSpendPageSplits();
+  }
+
+  /** The current page's splits (one request per row — the #26
+   * dialog's honest-empty rule: a failure leaves the markers absent,
+   * never the list broken). Imperative call sites: the load, every
+   * page change and the direction filter. */
+  protected loadSpendPageSplits(): void {
+    const rows = this.spendPageRows();
+    if (rows.length === 0) {
+      this.spendSplitsByTx.set(new Map());
+      this.spendSplitsLoading.set(false);
+      return;
+    }
+    this.spendSplitsLoading.set(true);
+    forkJoin(
+      rows.map((row) => this.api.transactionSplits(row.id)),
+    )
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (splits) => {
+          const map = new Map<number, readonly TransactionSplit[]>();
+          splits.forEach((list, index) => {
+            map.set(rows[index].id, list);
+          });
+          this.spendSplitsByTx.set(map);
+          this.spendSplitsLoading.set(false);
+        },
+        error: () => {
+          this.spendSplitsByTx.set(new Map());
+          this.spendSplitsLoading.set(false);
+        },
+      });
+  }
+
+  /** The splits of one transaction (empty when none — no marker). */
+  protected spendSplitsOf(id: number): readonly TransactionSplit[] {
+    return this.spendSplitsByTx().get(id) ?? [];
+  }
+
+  protected toggleSpendSplits(id: number): void {
+    this.spendExpandedSplitId.update((current) => (current === id ? null : id));
+  }
+
+  /** A row opens the original register entry (the #26 dialog's rule —
+   * the row's account plus its own date; the undated sentinel keeps
+   * the window). */
+  protected openSpendRegister(row: OwnedTransaction): void {
+    const query: Record<string, string> = {
+      account: row.account_id.toString(),
+      from: row.date ?? this.activityFrom().trim(),
+      to: row.date ?? this.activityTo().trim(),
+    };
+    void this.router.navigate(['/transactions'], { queryParams: query });
+  }
+
+  /** The group heading's amounts in the group's own single currency
+   * (the `singleCurrencyIso` rule of the spending-list module — mixed
+   * groups fall back to the plain decimal). */
+  protected fmtGroupAmount(value: number, iso: string | null): string {
+    const locale = this.settings.language() === 'it' ? 'it-IT' : 'en-GB';
+    if (iso !== null) {
+      try {
+        return regroup(
+          new Intl.NumberFormat(locale, {
+            style: 'currency',
+            currency: iso,
+            useGrouping: true,
+          }).format(value),
+          locale,
+        );
+      } catch {
+        // Non-ISO code: fall through to the plain decimal.
+      }
+    }
+    return regroup(
+      new Intl.NumberFormat(locale, {
+        style: 'decimal',
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+        useGrouping: true,
+      }).format(value),
+      locale,
+    );
+  }
+
+  /** The activity table's share column (issue #22): the row's expense
+   * magnitude over the report's total expense — a DEFINED denominator
+   * (the acceptance's clause): both sums are ≤ 0, so the ratio is
+   * positive; a zero denominator yields «—». */
+  protected shareText(row: ReportActivityRow, report: ReportActivity): string {
+    return this.fmtShare(sharePercent(row.expenses, report.expenses));
+  }
+
+  /** The total row's share (always 100 % when the denominator is
+   * defined — the column's own reconciliation). */
+  protected totalShareText(report: ReportActivity): string {
+    return this.fmtShare(sharePercent(report.expenses, report.expenses));
+  }
+
+  private fmtShare(share: number | null): string {
+    if (share === null) return '—';
+    const locale = this.settings.language() === 'it' ? 'it-IT' : 'en-GB';
+    return new Intl.NumberFormat(locale, {
+      style: 'percent',
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1,
+    }).format(share);
+  }
+
+  /** The active axis of the flow report: the category/payee entries
+   * open their exact contributing rows in the T09 dialog (the
+   * acceptance's clause); any other axis leaves the rows plain. */
+  protected activityRowAxis(): 'category' | 'payee' | null {
+    const axis = this.groupBy();
+    return axis === 'category' || axis === 'payee' ? axis : null;
+  }
+
+  /** Opens the T09 «Elenco operazioni» dialog for one activity row:
+   * the exact period window and the clicked group (the fold's own
+   * name for a group that vanished from the loaded lists). The focus/
+   * scroll restoration is the #26 rule. */
+  protected openActivityDetail(row: ReportActivityRow, report: ReportActivity): void {
+    const axis = this.groupBy();
+    if (axis !== 'category' && axis !== 'payee') return;
+    const id = axis === 'category' ? row.category_id : row.payee_id;
+    const label = this.groupLabel(row);
+    const from = this.activityFrom().trim();
+    const to = this.activityTo().trim();
+    const preset = this.preset();
+    const option = PRESET_OPTIONS.find((candidate) => candidate.key === preset);
+    const period = option ? this.settings.t(option.label) : '';
+    const scope: StatementDetailScope = {
+      title: label,
+      period,
+      from,
+      to,
+      account: this.detailAccount(),
+      categories: [{ id, label }],
+      axis,
+    };
+    const trigger = document.activeElement;
+    const scrollY = window.scrollY;
+    const ref = this.dialog.open(StatementDetailDialogComponent, {
+      width: 'min(720px, 92vw)',
+      data: scope,
+    });
+    ref.afterClosed().subscribe(() => {
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus();
+      window.scrollTo(0, scrollY);
+    });
   }
 
   /** The observation sentence's percentage suffix (` (+12,5 %)` or

@@ -1008,4 +1008,51 @@ schema version 15 · version 0.1.0 · initial bundle 750.31 kB
 (warn-only) · `reports.component.scss` 7.93 kB compiled (warn-only,
 under the 8 kB error line — the freeze held).
 
-Next: **#22** → #23.
+### Wave 3 — #22 complete (2026-12-30); the personal spending entries are in (T05)
+
+- **Issue #22 — Personal spending (T05), frontend-only
+  (ADR-044)**: the catalogue's «Spese personali» group grows from
+  one entry to **five** — `spending-category` («Destinazioni di
+  spesa», the #19 fold `group_by=category` + the share column),
+  `spending-payee` («Suddivisione spese», `group_by=payee`),
+  `spend-by-category`/`spend-by-payee` (the new `spendlist` view,
+  grouped transaction lists) and `account-operations` (same view,
+  flat). The `spending` group id is unchanged (#13's deep link).
+- **One pure module carries the list maths**
+  (`core/spending-list.ts`, 20 unit tests, no TestBed): direction
+  filter, totals, transfer count, group building (the category
+  hierarchy; the null buckets «Senza categoria»/«Senza
+  controparte»), the ledger-order group interleaving and
+  `sharePercent` (null denominator → «—»; zero numerator
+  normalised to +0 — V8 renders «-0,0 %»).
+- **The shared controls**: the preset window, a **client-side**
+  direction select (a computed over the page rows — zero extra
+  requests), category/payee filters and a multi-account checkbox
+  picker (empty = every account). `applySpendList()` merges ONE
+  register request per selected account (selection order = series
+  order), pages client-side under the 500-row cap with the
+  truncation note, loads per-page splits (honest-empty on error)
+  and identifies transfers separately (row badge + «di cui N
+  trasferimenti»); the total footer carries the sign/currency
+  notes. The detail dialog is **axis-generalised** (`data.axis ??
+  'category'`): each activity row's `activity-detail` link opens
+  the #26 dialog scoped to the clicked group with the shared
+  window and account; focus/scroll restoration reused as-is.
+
+Tests: vitest 534 → **569** (38 files — the new spending-list
+spec 20, reports spec 50 → **63**, dialog spec 20 → **22**, the
+catalog spec repinned) · e2e 74 → **76** (the catalogue listing +
+the spend-list fold/direction/flat-view/detail-dialog) · smoke
+**128** · cargo workspace **283** · desktop **6** · commands
+**105** · schema version **15** — unchanged (frontend-only) ·
+version 0.1.0 · initial bundle **754.19 kB** (warn-only — the new
+i18n keys; the 1 MB error budget holds) · `reports.component.scss`
+**7.93 kB** frozen (the new rules went to `styles.scss`).
+Synthetic data only per the acceptance.
+
+**Post-#22 baseline**: cargo workspace 283 · desktop 6 · vitest
+569 (38 files) · e2e 76 · smoke 128 · desktop commands 105 ·
+schema version 15 · version 0.1.0 · initial bundle 754.19 kB
+(warn-only) · `reports.component.scss` 7.93 kB compiled (frozen).
+
+Next: **#23**.

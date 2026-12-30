@@ -2139,3 +2139,43 @@ stay deferred).
   styles under the 4 kB component-style warn line ·
   `reports.component.scss` **7.93 kB** frozen (the one new rule,
   `.statement-pie-total`, went to `styles.scss`).
+
+## Frontend pitfalls (issue #22 — personal spending lists, ADR-044)
+
+- **Group headings follow LEDGER order, not tree order**:
+  `interleaveGroups` emits a heading before the FIRST row of each
+  contiguous run of the date-descending page rows — a spec that
+  expects tree order fails on the first run's row order (the
+  fixture's «Senza categoria» run heads the list because its row
+  is the newest).
+- **`sharePercent` normalises a zero numerator to +0**: V8's
+  `Intl.NumberFormat('it-IT', {style:'percent'}).format(-0)`
+  renders «-0,0 %» (the sign survives), so `part === 0 ? 0 :
+  part / whole` — pinned with `Object.is` in the module spec.
+- **`http.match(pred)`'s predicate receives the `HttpRequest`**
+  (`.params.get(...)` works) but the RETURNED `TestRequest[]`
+  elements expose `.request.params` — bare `.params` on a match
+  result is TS2339 (the #26 `.request` family, new instance).
+- **Merged per-account rows tie-break by id descending on equal
+  dates**: a spec flushing two accounts' rows without explicit
+  dates gets the wrong first row («expected '3' to be '1'») —
+  give each flushed row its own date.
+- **The catalogue title rename moved two pins**: the favourites
+  hint expectation (`reports.catalog.spendingCategory.title` →
+  `reports.catalog.destinations.title`) and the active-entry
+  table (now FIVE spending entries) in `report-catalog.spec.ts`.
+  A catalogue edit shifts both — grep the spec for the old key.
+- **The direction filter must assert ZERO extra requests**
+  (`http.match(() => true)).toHaveLength(0)` after the toggle,
+  both directions): it is a computed over the page rows — a
+  refetch would break the «client-side, never refetching» clause
+  and the forkJoin handles.
+- Baselines after #22: vitest **569** (38 files — new
+  spending-list spec **20**, reports spec 50 → **63**, dialog
+  spec 20 → **22**, catalog spec repinned) · e2e **76** (+2: the
+  catalogue listing and the spend-list fold) · smoke **128** ·
+  cargo workspace **283** · desktop **6** · commands **105** ·
+  schema **15** (frontend-only) · initial bundle **754.19 kB**
+  (warn-only vs 600 kB — the new i18n keys; the 1 MB error budget
+  holds) · `reports.component.scss` **7.93 kB** frozen (the new
+  rules went to `styles.scss`).

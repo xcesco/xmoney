@@ -350,3 +350,109 @@ body {
   font-size: inherit;
   text-decoration: underline dotted;
 }
+
+// -- Issue #22: the grouped spending lists (T05) ------------------------------
+// reports.component.scss is frozen at its 8 kB error line, so the
+// spendlist rules live here (the #25/#26 precedent).
+
+// The activity table's clickable row label (the T09 dialog's
+// trigger on the category/payee axes): keep the cell's typography,
+// mark the affordance (the observation-link pattern).
+.row-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  text-decoration: underline dotted;
+  cursor: pointer;
+}
+
+.sl-group-row td {
+  background: var(--xmoney-surface-2);
+  border-bottom: 1px solid var(--xmoney-border);
+}
+
+.sl-group__label {
+  font-weight: var(--xmoney-weight-semibold, 600);
+}
+
+.sl-group__crumb {
+  margin-left: var(--xmoney-space-2);
+  color: var(--xmoney-text-muted);
+  font-size: var(--xmoney-text-sm-size);
+}
+
+.sl-group__totals {
+  display: block;
+  margin-top: 0.125rem;
+  color: var(--xmoney-text-muted);
+  font-size: var(--xmoney-text-sm-size);
+  font-variant-numeric: tabular-nums;
+}
+
+.sl-account {
+  display: flex;
+  align-items: baseline;
+  gap: 0.375rem;
+}
+
+.sl-transfer {
+  display: inline-flex;
+}
+
+.sl-actions {
+  width: 1%;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.sl-split-row td {
+  border-bottom: 1px solid var(--xmoney-border);
+}
+
+.sl-split-caption {
+  color: var(--xmoney-text-muted);
+  font-size: var(--xmoney-text-sm-size);
+}
+
+.sl-split-list {
+  margin: 0.25rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sl-split-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  padding: 0.125rem 0;
+  font-size: var(--xmoney-text-sm-size);
+}
+
+.sl-split-memo {
+  color: var(--xmoney-text-muted);
+}
+
+// The pager and the grand total (the #26 dialog's shapes, page-side
+// class names).
+.sl-pager {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+  font-size: var(--xmoney-text-sm-size);
+  font-variant-numeric: tabular-nums;
+}
+
+.sl-pager__spacer {
+  flex: 1;
+}
+
+.sl-total {
+  margin: 0.5rem 0 0;
+  font-weight: 600;
+  font-size: var(--xmoney-text-md-size);
+  font-variant-numeric: tabular-nums;
+}

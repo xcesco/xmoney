@@ -1801,7 +1801,7 @@ test.describe('Reports (Task 009, issue #18)', () => {
 
     // The Home deep links (#13/#16) open a specific report directly.
     await page.goto('/reports?report=spending-category');
-    await expect(page.getByTestId('view-title')).toContainText('Spese per categoria');
+    await expect(page.getByTestId('view-title')).toContainText('Destinazioni di spesa');
     await expect(page.locator('[data-entry="spending-category"]')).toHaveClass(
       /catalog__item--active/,
     );
@@ -2220,6 +2220,86 @@ test.describe('Reports (Task 009, issue #18)', () => {
       .poll(async () => (await page.getByTestId('pie-fig-prev').count()))
       .toBe(0);
     await expect(page.getByTestId('pie-fig-curr')).toBeVisible();
+  });
+
+  // -- The «Spese personali» catalogue (issue #22) ---------------------------
+
+  test('lists the five «Spese personali» entries', async ({ page }) => {
+    // The catalogue is static: no ETL needed, the five entries and
+    // their titles are always listed under the spending group.
+    await page.goto('/reports');
+    const spending = page.locator('[data-group="spending"]');
+    await expect(spending.locator('[data-entry]')).toHaveCount(5);
+    const titles: ReadonlyArray<readonly [string, RegExp]> = [
+      ['spending-category', /Destinazioni di spesa/],
+      ['spending-payee', /Suddivisione spese/],
+      ['spend-by-category', /Spese suddivise per categoria/],
+      ['spend-by-payee', /Spese suddivise per beneficiario/],
+      ['account-operations', /Operazioni conto/],
+    ];
+    for (const [id, title] of titles) {
+      await expect(spending.locator(`[data-entry="${id}"]`)).toContainText(title);
+    }
+  });
+
+  test('folds the ledger into the grouped spending lists', async ({ page }) => {
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+
+    await page.goto('/reports?report=spend-by-category');
+    await expect(page.getByTestId('view-title')).toContainText(
+      'Spese suddivise per categoria',
+    );
+    // Groups + rows, shape-based (the e2e volume accumulates; both
+    // the real source and the fixture carry ledger rows).
+    await expect
+      .poll(() => page.getByTestId('spend-group').count())
+      .toBeGreaterThan(0);
+    await expect
+      .poll(() => page.getByTestId('spend-row').count())
+      .toBeGreaterThan(0);
+    await expect(page.getByTestId('spend-total')).toContainText(/\d/);
+
+    // The direction filter is client-side: «Uscente» keeps the
+    // expense rows and the table re-renders in place.
+    await page.getByTestId('spend-direction').click();
+    const outOption = page.locator('mat-option').filter({ hasText: /Uscente|Out/ });
+    await outOption.click();
+    await expect(outOption).toBeHidden();
+    await expect
+      .poll(() => page.getByTestId('spend-row').count())
+      .toBeGreaterThan(0);
+
+    // The account-operations entry folds the SAME ledger flat: rows
+    // with no group headings (transfers ride the row badges).
+    await page.locator('[data-entry="account-operations"]').click();
+    await expect(page.getByTestId('view-title')).toContainText('Operazioni conto');
+    await expect(page.getByTestId('spend-table')).toBeVisible();
+    await expect
+      .poll(() => page.getByTestId('spend-row').count())
+      .toBeGreaterThan(0);
+    await expect(page.getByTestId('spend-group')).toHaveCount(0);
+
+    // Each overview opens its exact contributing detail (T09): the
+    // destinations row opens the windowed detail dialog; the entry's
+    // preset window is empty (custom), so the dialog's own window
+    // line is not asserted here.
+    await page.locator('[data-entry="spending-category"]').click();
+    await expect
+      .poll(() => page.getByTestId('activity-row').count())
+      .toBeGreaterThan(0);
+    await page.getByTestId('activity-detail').first().click();
+    const dialogTitle = page.getByTestId('statement-detail-title');
+    await expect(dialogTitle).toBeVisible();
+    await expect
+      .poll(() =>
+        page.locator('[data-testid="sd-table"], [data-testid="sd-empty"]').count(),
+      )
+      .toBe(1);
+    await page.getByTestId('statement-detail-close').click();
+    await expect
+      .poll(async () => (await dialogTitle.count()))
+      .toBe(0);
   });
 
   test('the dashboard financial card summarises the latest year and links to the reports', async ({

@@ -2632,3 +2632,111 @@ in MiB and %) is measured in issue #12.
   per the acceptance (the unit/component fixtures; the e2e keeps
   the real-source baseline with shape assertions, the #21
   pattern).
+
+## ADR-044 — Personal spending: five catalogue entries over ONE fold module, a client-side direction filter and an axis-generalised detail dialog (issue #22)
+
+- **Status**: accepted (2026-12-30, issue #22, wave 3 — EPIC
+  Reports #27)
+- **Context**: #22 («Personal spending by category, payee and
+  account», T05) provides five entry points under «Spese
+  personali» with shared filters and the #19/T02 calculations:
+  **Destinazioni di spesa** (a category overview with amount and
+  share, linked from the home dashboard #13), **Suddivisione
+  spese** (period totals compared by payee), **Spese suddivise per
+  categoria** and **Spese suddivise per beneficiario** (grouped
+  transaction lists with subtotals, category hierarchy and payee
+  filters, payments to and receipts from a counterparty with clear
+  direction), and **Operazioni conto** (activity for one or more
+  accounts with date, category, payee and direction filters;
+  transfers in register views identified separately from spending).
+  Uncategorised entries, missing payees, refunds and splits must be
+  visible; each overview opens its exact contributing detail via
+  T09 (#26); percentages have a defined denominator and an empty
+  state for no spending; Web + installed Windows, it/en, light/dark;
+  synthetic data only.
+- **Decision**:
+  - **Frontend-only** (the #18/#24–#26 precedent): no new
+    endpoint, no migration, no schema bump, no desktop command —
+    the two overview entries reuse `ownedReportActivity` (#19's
+    fold, `group_by=category|payee`) and the three list entries
+    compose `ownedTransactions` (#26's fold contract) +
+    `transactionSplits`. Desktop commands stay **105**, schema
+    version **15**, cargo workspace **283**.
+  - **The catalogue grows from one spending entry to five**:
+    `spending-category` («Destinazioni di spesa», view `activity`,
+    `groupBy: category`) and `spending-payee` («Suddivisione
+    spese», `groupBy: payee`) replace the old single entry;
+    `spend-by-category`/`spend-by-payee` (view `spendlist`,
+    grouped) and `account-operations` (view `spendlist`, flat) are
+    new. The title keys follow the issue's own naming
+    (`reports.catalog.destinations.*`/`breakdown.*`/
+    `spendByCategory.*`/`spendByPayee.*`/`accountOperations.*`,
+    both dictionaries); the `spending` group id is unchanged, so
+    #13's deep link keeps working.
+  - **One pure module carries the list maths**
+    (`core/spending-list.ts`, unit-tested without TestBed — the
+    #26 `sortDetailRows` precedent): `filterByDirection`,
+    `sumTotals`, `transferCount`, `buildSpendingGroups` (category
+    hierarchy: a child row keeps its parent's group; the null
+    bucket is «Senza categoria»/«Senza controparte»),
+    `interleaveGroups` (a group heading renders before the FIRST
+    row of each contiguous run — heading order follows the
+    LEDGER's date-descending order, never tree order) and
+    `sharePercent` (null denominator → null → «—»; a zero
+    numerator is normalised to **+0** because V8's
+    `Intl.NumberFormat` renders `-0` as «-0,0 %»).
+  - **The shared controls are one control row**: the preset
+    window (from/to, shared with the activity entries), the
+    direction select — **client-side only** (a computed over the
+    page rows; changing it never refetches) — the category/payee
+    filters, and a multi-account checkbox picker (empty selection
+    = every account, the hint says so). `applySpendList()` merges
+    **one register request per selected account** (selection order
+    = series order), then pages the merged list client-side
+    (`DETAIL_PAGE_SIZE`, the #26 contract) under the
+    `DETAIL_ROW_LIMIT` cap with the truncation note; per-row
+    splits load per page (`loadSpendPageSplits`, honest-empty map
+    on error). Transfers are identified separately: a row badge
+    plus the «di cui N trasferimenti» note; the total footer
+    carries the sign and currency notes (the ledger's convention,
+    Money's sign).
+  - **The share column has a defined denominator**: each activity
+    row's share is its magnitude over the report's expense total
+    (`shareText`), the total row renders 100 %, and a zero
+    denominator renders the em dash (`fmtShare(null)` → «—») —
+    the acceptance's «defined denominator + empty state» clause.
+  - **The detail dialog is axis-generalised**: `openActivityDetail`
+    scopes the #26 dialog with the clicked group's label, the
+    shared window, the account and the axis (`category` | `payee`,
+    `data.axis ?? 'category'` keeps every pre-#22 consumer); the
+    null-bucket filter keys on `category_id` or `payee_id`
+    accordingly. Focus/scroll restoration is the #26 clause,
+    reused as-is.
+  - **Honesty rules**: refunds keep the ledger's sign (the sign
+    note explains the convention); uncategorised rows group under
+    the null bucket, never a guessed category; the empty state
+    («Nessun movimento con questi filtri») replaces the table, and
+    the zero-row scope issues NO splits requests (the
+    `forkJoin([])`-async guard, the #26 lesson).
+- **Consequences**: new pure module spec (**20** tests); reports
+  spec 50 → **63** (+13: the grouped list with ledger-order
+  headings and subtotals, the flat account-operations view, the
+  payee axis with its null bucket, the client-side direction
+  filter with zero extra requests, the per-account merge (params
+  in selection order), the transfers identification, the honest
+  empty state, client-side paging, the share denominator, the
+  em-dash, both dialog opens and the splits reveal); the dialog
+  spec 20 → **22** (the payee fold and the payee null-bucket
+  filter); the catalog spec repinned (13 entries; the five
+  spending entries' active-state table; the favourites hint key
+  follows the title rename). Vitest 534 → **569** (38 files).
+  e2e 74 → **76** (the catalogue listing + the spend-list fold
+  with direction, the flat view and the detail dialog). Smoke
+  **128**, cargo workspace **283**, desktop **6**, commands
+  **105**, schema **15**, version 0.1.0 unchanged. Initial bundle
+  750.31 → **754.19 kB** (warn-only against the 600 kB line — the
+  new i18n keys and the list code; the 1 MB error budget holds);
+  `reports.component.scss` stays **frozen at 7.93 kB** (the new
+  rules went to `styles.scss`). Synthetic data only per the
+  acceptance (the unit/component fixtures; the e2e keeps the
+  real-source baseline with shape assertions, the #21 pattern).

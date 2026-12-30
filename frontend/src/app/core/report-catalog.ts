@@ -28,6 +28,7 @@ export type ReportView =
   | 'annual'
   | 'activity'
   | 'statement'
+  | 'spendlist'
   | 'position'
   | 'networth'
   | 'nwhistory'
@@ -64,8 +65,8 @@ export const CATALOG: readonly CatalogEntry[] = [
     id: 'spending-category',
     group: 'spending',
     view: 'activity',
-    titleKey: 'reports.catalog.spendingCategory.title',
-    descriptionKey: 'reports.catalog.spendingCategory.description',
+    titleKey: 'reports.catalog.destinations.title',
+    descriptionKey: 'reports.catalog.destinations.description',
     icon: 'pie_chart',
     groupBy: 'category',
     preset: 'last12m',
@@ -74,11 +75,37 @@ export const CATALOG: readonly CatalogEntry[] = [
     id: 'spending-payee',
     group: 'spending',
     view: 'activity',
-    titleKey: 'reports.catalog.spendingPayee.title',
-    descriptionKey: 'reports.catalog.spendingPayee.description',
+    titleKey: 'reports.catalog.breakdown.title',
+    descriptionKey: 'reports.catalog.breakdown.description',
     icon: 'receipt_long',
     groupBy: 'payee',
     preset: 'last12m',
+  },
+  {
+    id: 'spend-by-category',
+    group: 'spending',
+    view: 'spendlist',
+    titleKey: 'reports.catalog.spendByCategory.title',
+    descriptionKey: 'reports.catalog.spendByCategory.description',
+    icon: 'category',
+    groupBy: 'category',
+  },
+  {
+    id: 'spend-by-payee',
+    group: 'spending',
+    view: 'spendlist',
+    titleKey: 'reports.catalog.spendByPayee.title',
+    descriptionKey: 'reports.catalog.spendByPayee.description',
+    icon: 'sell',
+    groupBy: 'payee',
+  },
+  {
+    id: 'account-operations',
+    group: 'spending',
+    view: 'spendlist',
+    titleKey: 'reports.catalog.accountOperations.title',
+    descriptionKey: 'reports.catalog.accountOperations.description',
+    icon: 'list_alt',
   },
   {
     id: 'balances',

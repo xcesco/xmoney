@@ -298,9 +298,10 @@ describe('buildCatalogGroups', () => {
   it('drops the empty favourites group (the acceptance clause)', () => {
     const groups = buildCatalogGroups(t, [], 'annual');
     expect(groups.map((group) => group.id)).toEqual(['spending', 'availability', 'monthly']);
-    expect(groups.flatMap((group) => group.items)).toHaveLength(10);
+    expect(groups.flatMap((group) => group.items)).toHaveLength(13);
     // The issue-#20 entries and the three issue-#21 account reports
-    // live under the availability heading.
+    // live under the availability heading; the three issue-#22
+    // grouped spending lists join the spending heading.
     const availability = groups.find((group) => group.id === 'availability');
     expect(availability?.items.map((item) => item.id)).toContain('net-worth');
     expect(availability?.items.map((item) => item.id)).toContain('net-worth-history');
@@ -321,15 +322,20 @@ describe('buildCatalogGroups', () => {
     expect(item?.isFavorite).toBe(true);
     // The hint interpolates the entry's translated title.
     expect(item?.description).toContain('reports.favorites.entryHint');
-    expect(item?.description).toContain('reports.catalog.spendingCategory.title');
+    expect(item?.description).toContain('reports.catalog.destinations.title');
   });
 
   it('marks the active item and keeps the static groups intact', () => {
     const groups = buildCatalogGroups(t, [fav()], 'spending-category');
     const spending = groups.find((group) => group.id === 'spending');
+    // The five «Spese personali» entries (issue #22): the two overview
+    // reports keep their ids, the three grouped lists join them.
     expect(spending?.items.map((item) => [item.id, item.active])).toEqual([
       ['spending-category', true],
       ['spending-payee', false],
+      ['spend-by-category', false],
+      ['spend-by-payee', false],
+      ['account-operations', false],
     ]);
   });
 });
