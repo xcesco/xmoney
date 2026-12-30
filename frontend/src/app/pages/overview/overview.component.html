@@ -70,6 +70,84 @@
         </mat-card-content>
       </mat-card>
 
+      <!-- Issue #16 (Situazione finanziaria corrente): the position
+           card — the #20 net-worth engine's snapshot at the local
+           today plus the month-end trend. ALL accounts (favorites
+           never scope it); the card keeps its own loading/error
+           states so a position failure never hides the dashboard. -->
+      <mat-card data-testid="position-card">
+        <mat-card-header>
+          <mat-card-title>{{ settings.t('overview.position.title') }}</mat-card-title>
+        </mat-card-header>
+        <mat-card-content>
+          @if (positionLoading()) {
+            <div class="position-state" data-testid="position-loading">
+              <mat-progress-spinner mode="indeterminate" diameter="24" />
+            </div>
+          } @else if (positionError(); as positionErrMsg) {
+            <div class="position-state" data-testid="position-error">
+              <p>
+                <strong>{{ settings.t('common.error') }}:</strong> {{ positionErrMsg }}
+              </p>
+              <button mat-stroked-button type="button" (click)="loadPosition()">
+                {{ settings.t('common.retry') }}
+              </button>
+            </div>
+          } @else if (position(); as snapshot) {
+            @if (snapshot.rows.length === 0) {
+              <p class="position-empty" data-testid="position-empty">
+                {{ settings.t('overview.position.empty') }}
+              </p>
+            } @else {
+              <dl class="info-list">
+                <div>
+                  <dt>{{ settings.t('reports.networth.assets') }}</dt>
+                  <dd data-testid="position-assets">
+                    <xm-amount [value]="snapshot.assets" [currency]="null" />
+                  </dd>
+                </div>
+                <div>
+                  <dt>{{ settings.t('reports.networth.liabilities') }}</dt>
+                  <dd data-testid="position-liabilities">
+                    <xm-amount [value]="snapshot.liabilities" [currency]="null" />
+                  </dd>
+                </div>
+                <div>
+                  <dt>{{ settings.t('reports.net') }}</dt>
+                  <dd class="position-headline" data-testid="position-net">
+                    <xm-amount [value]="snapshot.net_worth" [currency]="null" />
+                  </dd>
+                </div>
+                <div>
+                  <dt>{{ settings.t('reports.asof') }}</dt>
+                  <dd data-testid="position-asof">{{ snapshot.as_of }}</dd>
+                </div>
+              </dl>
+              @if (positionIncomplete()) {
+                <p class="position-note" data-testid="position-incomplete">
+                  {{ settings.t('overview.position.incomplete') }}
+                </p>
+              }
+              <div class="position-chart">
+                <xm-line-chart
+                  [series]="positionChartSeries()"
+                  [currency]="null"
+                  data-testid="position-chart"
+                />
+              </div>
+            }
+          }
+          <a
+            mat-stroked-button
+            routerLink="/reports"
+            [queryParams]="{ report: 'net-worth' }"
+            data-testid="position-report"
+          >
+            {{ settings.t('overview.position.report') }}
+          </a>
+        </mat-card-content>
+      </mat-card>
+
       <!-- Issue #14 (Conti preferiti): the favorite balances, one row
            per selected account. Favorites drive this list only — the
            financial card above never depends on them. -->

@@ -277,6 +277,36 @@ mat-card-content > button {
   }
 }
 
-mat-card-content > a {
+// --- Position card (issue #16) --------------------------------------
+
+.position-state {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  align-items: flex-start;
+
+  p {
+    margin: 0;
+    font-size: 0.9rem;
+  }
+}
+
+.position-empty {
+  margin: 0 0 0.75rem;
+  font-size: 0.9rem;
+  color: var(--xmoney-text-muted);
+}
+
+.position-note {
+  margin: 0.5rem 0 0;
+  font-size: 0.8rem;
+  color: var(--xmoney-text-muted);
+}
+
+.position-chart {
   margin-top: 0.75rem;
+}
+
+.position-headline {
+  font-weight: 600;
 }

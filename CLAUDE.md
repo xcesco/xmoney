@@ -2351,3 +2351,46 @@ stay deferred).
   new i18n keys; the 1 MB error budget holds) ·
   `overview.component.scss` + `schedule.component.scss` under
   the 4 kB warn line.
+
+## Frontend pitfalls (issue #16 — position card, ADR-049)
+
+- **The two net-worth URLs carry query params**: every spec grab
+  is the predicate form `(r) => r.url === '/api/v1/owned/reports/
+  net-worth'` (and `…/history`) — the T05 family; the string form
+  reads "found none" and the throwing `afterEach(http.verify())`
+  cascades. `flushAll`/`render` grew TWO position parameters
+  (defaults: empty snapshot + empty history) and a shared
+  `flushPosition()` helper — the four manual-handle tests
+  (degraded, first-run, error-card, reminders-error) call it too,
+  or their `http.verify()` fails on the two unflushed requests.
+- **The card's forkJoin cancels its own sibling**: the
+  error+retry test grabs BOTH handles first and flushes the
+  HISTORY before the failing snapshot (the cancelled-sibling
+  family, inside the card — the main page forkJoin is untouched).
+- **A single-observation series drew a zero-length invisible
+  path**: the line-chart now dots SPARSE series (≤ `SPARSE_DOT_MAX`
+  = 12 dates → one `circle.xm-chart__dot` per non-null
+  observation, `r=4` + a 2px surface ring); dense series stay a
+  pure line. Existing specs count PATHS, never circles — the
+  4-date SERIES fixture dots harmlessly.
+- **The reconciliation assertion is a string equality**: the
+  chart's `fmt(null currency)` and `xm-amount [currency]="null"`
+  are the SAME idiom (LOCALES + `regroup` + the same decimal
+  options) — trim BOTH sides (xm-amount wraps its interpolation in
+  whitespace; the chart's `<td>` too) and compare. The engine
+  guarantees the dates match: `month_grid` caps the last bar AT
+  `to` (`grid_as_of`), and the card passes `to = as_of =
+  localTodayIso()` → the last point IS the snapshot.
+- **The chart table twin's rows**: `chart-table tbody tr` →
+  `<th scope="row">` (formatted date) + one `<td>` per series;
+  the toggle is the `chart-view-toggle` BUTTON (click +
+  `fixture.detectChanges()` — zoneless).
+- Baselines after #16: vitest **637** (41 files — overview
+  spec 21 → 26, line-chart spec +1) · e2e **84** · smoke **128** ·
+  cargo workspace **283** / desktop **6** / commands **105** /
+  schema **15** unchanged (frontend-only) · initial bundle
+  **762.45 kB** (warn-only vs 600 kB — the 4×2 new i18n keys; the
+  1 MB error budget holds) · `line-chart.component.scss`
+  **4.50 kB** compiled (the dot rule — warn-only vs 4 kB, the
+  gallery/portfolio precedent accepts) · `overview.component.scss`
+  under the 4 kB warn line.

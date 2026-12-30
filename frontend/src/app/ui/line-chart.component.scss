@@ -132,6 +132,17 @@
     }
   }
 
+  &__dot {
+    stroke: var(--xmoney-surface); // the 2 px ring keeps it off the line
+    stroke-width: 2;
+
+    @each $slot in chart-1, chart-2, chart-3, chart-4 {
+      &[data-color='#{$slot}'] {
+        fill: var(--xmoney-#{$slot});
+      }
+    }
+  }
+
   &__marker {
     stroke: var(--xmoney-surface); // the 2 px ring keeps it off the line
     stroke-width: 2;

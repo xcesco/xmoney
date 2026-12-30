@@ -131,6 +131,13 @@ export const it = {
     'Nessun promemoria: nessuna scadenza in sospeso. Le occorrenze registrate o annullate restano sullo scadenzario.',
   'overview.reminders.viewSchedule': 'Vai allo scadenzario',
 
+  'overview.position.title': 'Situazione finanziaria corrente',
+  'overview.position.empty':
+    'Nessuna voce di patrimonio: il registro è vuoto oppure l\'importazione non è mai eseguita. Registra un conto o importa i dati.',
+  'overview.position.incomplete':
+    'Alcune valutazioni sono incomplete — prezzi o cambi mancanti alla data: i totali mostrati sono best-effort.',
+  'overview.position.report': 'Vedi il report completo',
+
   'overview.sourceAbsent.title': 'Nessun file Money',
   'overview.sourceAbsent.message':
     'XMoney non ha ancora un database Microsoft Money: i conti e i movimenti si inseriscono a mano, e l’import di un file .mny resta disponibile in ogni momento.',
@@ -1449,6 +1456,13 @@ export const en: Record<TranslationKey, string> = {
   'overview.reminders.empty':
     'No reminders: nothing pending. Recorded or cancelled occurrences stay on the schedule.',
   'overview.reminders.viewSchedule': 'Open the schedule',
+
+  'overview.position.title': 'Current financial position',
+  'overview.position.empty':
+    'No net-worth entries: the ledger is empty or the import never ran. Record an account or import your data.',
+  'overview.position.incomplete':
+    'Some valuations are incomplete — missing prices or exchange rates at the date: the totals shown are best-effort.',
+  'overview.position.report': 'See the full report',
 
   'overview.sourceAbsent.title': 'No Money file',
   'overview.sourceAbsent.message':

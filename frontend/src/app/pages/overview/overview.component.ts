@@ -21,6 +21,8 @@ import {
   HealthResponse,
   OwnedAccount,
   OwnedOccurrence,
+  ReportNetWorth,
+  ReportNetWorthHistory,
 } from '../../core/models';
 import {
   REMINDER_PREVIEW_LIMIT,
@@ -38,6 +40,7 @@ import {
   isQuickActionList,
 } from '../../core/quick-actions';
 import { AmountComponent } from '../../ui/amount.component';
+import { ChartSeries, LineChartComponent } from '../../ui/line-chart.component';
 import { XMoneyIconComponent } from '../../ui/xmoney-icon.component';
 import { QuickActionsDialogComponent } from './quick-actions-dialog.component';
 // The pure report helpers live with the reports page (single source of
@@ -75,6 +78,7 @@ export function formatBytes(bytes: number): string {
     MatTooltip,
     RouterLink,
     AmountComponent,
+    LineChartComponent,
     XMoneyIconComponent,
   ],
   templateUrl: './overview.component.html',
@@ -144,6 +148,54 @@ export class OverviewComponent {
     return group.items.slice(0, REMINDER_PREVIEW_LIMIT);
   }
 
+  // -- Current financial position (issue #16) ---------------------------------
+
+  /**
+   * The #20 net-worth engine's own answers at the LOCAL today: the
+   * snapshot (assets/liabilities/net worth, per-account rows — every
+   * account, favorites never scope it) plus the month-end history
+   * (the chart's payload). The card owns the request like the
+   * reminders card: a position failure must not hide the rest of the
+   * dashboard (the #17 independent-states clause).
+   */
+  protected readonly position = signal<ReportNetWorth | null>(null);
+  protected readonly positionHistory = signal<ReportNetWorthHistory | null>(null);
+  protected readonly positionLoading = signal(true);
+  protected readonly positionError = signal<string | null>(null);
+
+  /** The chart series: one net-worth point per month-end, dated by
+   * the point's own snapshot date (never backfilled — the engine's
+   * contract). The last point IS the snapshot's date, so it
+   * reconciles with the headline figure by construction. */
+  protected readonly positionChartSeries = computed<ChartSeries[]>(() => {
+    const history = this.positionHistory();
+    if (history === null || history.points.length === 0) return [];
+    return [
+      {
+        label: this.settings.t('reports.catalog.netWorth.title'),
+        color: 'chart-1',
+        points: history.points.map((point) => ({
+          date: point.as_of,
+          value: point.net_worth,
+        })),
+      },
+    ];
+  });
+
+  /** The incomplete-valuation flag: a row without a price or rate at
+   * the date, an unresolved conversion, or an incomplete history
+   * point — never a silent best-effort sum (the acceptance's clause). */
+  protected readonly positionIncomplete = computed(() => {
+    const report = this.position();
+    const history = this.positionHistory();
+    return (
+      (report !== null &&
+        (!report.complete ||
+          report.rows.some((row) => row.price_missing || row.fx_missing))) ||
+      (history !== null && !history.complete)
+    );
+  });
+
   // -- Frequent operations (issue #13) ---------------------------------------
 
   /**
@@ -179,6 +231,32 @@ export class OverviewComponent {
     // to this component's lifecycle.
     this.load();
     this.loadReminders();
+    this.loadPosition();
+  }
+
+  /** The position card's own request (independent loading/error):
+   * the snapshot and the history at the LOCAL today, one forkJoin —
+   * the card is one unit, and the retry re-runs both. */
+  loadPosition(): void {
+    this.positionLoading.set(true);
+    this.positionError.set(null);
+    const today = localTodayIso();
+    forkJoin({
+      snapshot: this.api.ownedReportNetWorth({ asOf: today }),
+      history: this.api.ownedReportNetWorthHistory({ to: today }),
+    })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ snapshot, history }) => {
+          this.position.set(snapshot);
+          this.positionHistory.set(history);
+          this.positionLoading.set(false);
+        },
+        error: (err: unknown) => {
+          this.positionError.set(err instanceof Error ? err.message : String(err));
+          this.positionLoading.set(false);
+        },
+      });
   }
 
   /** The reminders card's own request (independent loading/error). */

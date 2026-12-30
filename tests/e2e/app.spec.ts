@@ -246,6 +246,60 @@ test.describe('Dashboard', () => {
     await expect(page.getByTestId('reminders-loading')).toBeHidden();
     await expect(page.getByTestId('reminders-schedule')).toHaveAttribute('href', '/schedule');
   });
+
+  test('position card values the ledger and reconciles the chart (issue #16)', async ({
+    page,
+  }) => {
+    // Seed the ETL like the other Dashboard tests (the card values
+    // EVERY account — favorites never scope it).
+    const etl = await page.request.post('/api/v1/owned/etl', authHeaders());
+    expect(etl.ok()).toBeTruthy();
+    await page.goto('/dashboard');
+    await expect(page.getByTestId('position-card')).toBeVisible();
+    // Wait the card's own requests out (it has its loading state).
+    await expect(page.getByTestId('position-loading')).toBeHidden();
+    // Shape-based (the e2e volume accumulates; both sources seed the
+    // ledger): the headline figures or the honest empty state.
+    const empty = page.getByTestId('position-empty');
+    if (await empty.isVisible()) {
+      expect(await page.getByTestId('position-chart').count()).toBe(0);
+    } else {
+      await expect(page.getByTestId('position-assets')).toContainText(/\d/);
+      await expect(page.getByTestId('position-liabilities')).toContainText(/\d/);
+      await expect(page.getByTestId('position-net')).toContainText(/\d/);
+      const asOf = (await page.getByTestId('position-asof').textContent())!.trim();
+      expect(asOf).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      // The chart (or its honest empty note) renders on the card.
+      const chart = page.getByTestId('position-chart');
+      await expect(chart).toBeVisible();
+      await expect(
+        chart.locator('[data-testid="chart-svg"], [data-testid="chart-empty"]'),
+      ).toBeVisible();
+      // Reconciliation: the chart's table twin's most recent point IS
+      // the displayed total — the month-end grid caps its last bar at
+      // `to` = today = the snapshot's as_of (same engine, same
+      // null-currency formatting idiom → identical strings).
+      await chart.locator('[data-testid="chart-view-toggle"]').click();
+      const cell = (
+        await chart.locator('[data-testid="chart-table"] tbody tr').last().locator('td').textContent()
+      )!.trim();
+      const net = (await page.getByTestId('position-net').textContent())!.trim();
+      expect(cell).toBe(net);
+    }
+    // The deep link to the full report is always on the card.
+    await expect(page.getByTestId('position-report')).toHaveAttribute(
+      'href',
+      /\/reports\?report=net-worth/,
+    );
+    // The minimum Windows window: no horizontal page scrolling (the
+    // #17 responsiveness clause).
+    await page.setViewportSize({ width: 900, height: 600 });
+    await expect
+      .poll(() =>
+        page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+      )
+      .toBe(true);
+  });
 });
 
 test.describe('Database Explorer', () => {

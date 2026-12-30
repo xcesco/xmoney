@@ -182,6 +182,43 @@ describe('xm-line-chart (EPIC #3 / issue #9)', () => {
     expect(cell?.textContent).not.toContain('TEST');
   });
 
+  it('dots a sparse series so a single observation stays visible', () => {
+    const fixture = TestBed.createComponent(LineChartComponent);
+    // Issue #16's single-observation case: a zero-length path is
+    // invisible — the dot carries the observation.
+    fixture.componentRef.setInput('series', [
+      { label: 'Net worth', color: 'chart-1', points: [{ date: '2026-06-30', value: 1234.5 }] },
+    ]);
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    const dots = root.querySelectorAll('circle.xm-chart__dot');
+    expect(dots).toHaveLength(1);
+    expect(dots[0].getAttribute('data-color')).toBe('chart-1');
+
+    // The null gap never dots (an honest hole, not a zero).
+    fixture.componentRef.setInput('series', [
+      {
+        label: 'Net worth',
+        color: 'chart-1',
+        points: [
+          { date: '2026-05-31', value: 1000 },
+          { date: '2026-06-30', value: null },
+        ],
+      },
+    ]);
+    fixture.detectChanges();
+    expect(root.querySelectorAll('circle.xm-chart__dot')).toHaveLength(1);
+
+    // A dense series stays a pure line.
+    const dense = Array.from({ length: 13 }, (_, i) => ({
+      date: `2026-${String(i + 1).padStart(2, '0')}-01`,
+      value: 1000 + i,
+    }));
+    fixture.componentRef.setInput('series', [{ label: 'Net worth', color: 'chart-1', points: dense }]);
+    fixture.detectChanges();
+    expect(root.querySelectorAll('circle.xm-chart__dot')).toHaveLength(0);
+  });
+
   it('renders the optional gap note when a page passes one', () => {
     const fixture = TestBed.createComponent(LineChartComponent);
     fixture.componentRef.setInput('series', SERIES);

@@ -2,7 +2,13 @@ import { HttpClientTestingModule, HttpTestingController } from '@angular/common/
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 
-import { AnnualReport, OwnedAccount, OwnedOccurrence } from '../../core/models';
+import {
+  AnnualReport,
+  OwnedAccount,
+  OwnedOccurrence,
+  ReportNetWorth,
+  ReportNetWorthHistory,
+} from '../../core/models';
 import { localTodayIso } from '../../core/reminders';
 import { formatBytes, OverviewComponent } from './overview.component';
 
@@ -71,12 +77,120 @@ describe('OverviewComponent', () => {
     },
   ];
 
-  /** Flushes the five GETs the page fires (health, info, annual,
-   *  accounts, occurrences — issue #15's card owns the last one). */
+  // -- Issue #16: the position card's own fixtures --------------------------
+
+  const POSITION_EMPTY: ReportNetWorth = {
+    as_of: '2026-12-30',
+    base_currency_id: null,
+    complete: true,
+    rows: [],
+    assets: 0,
+    liabilities: 0,
+    net_worth: 0,
+  };
+
+  const POSITION_HISTORY_EMPTY: ReportNetWorthHistory = {
+    from: '2026-12-01',
+    to: '2026-12-30',
+    base_currency_id: null,
+    complete: true,
+    points: [],
+  };
+
+  const POSITION_FULL: ReportNetWorth = {
+    as_of: '2026-12-30',
+    base_currency_id: null,
+    complete: true,
+    rows: [
+      {
+        account_id: 1,
+        account_name: 'Conto Corrente',
+        account_kind: 'bank',
+        currency_id: 43,
+        currency_iso: 'EUR',
+        closed: false,
+        cash: 12_500.75,
+        securities: 0,
+        price_missing: false,
+        fx_missing: false,
+        assets: 12_500.75,
+        liabilities: 0,
+        value: 12_500.75,
+        value_base: null,
+      },
+      {
+        account_id: 2,
+        account_name: 'Mutuo',
+        account_kind: 'credit',
+        currency_id: 43,
+        currency_iso: 'EUR',
+        closed: false,
+        cash: -8_000,
+        securities: 0,
+        price_missing: false,
+        fx_missing: false,
+        assets: 0,
+        liabilities: 8_000,
+        value: -8_000,
+        value_base: null,
+      },
+    ],
+    assets: 12_500.75,
+    liabilities: 8_000,
+    net_worth: 4_500.75,
+  };
+
+  /** The month-end series; its LAST point is the snapshot's own date
+   * and figure (the reconciliation the acceptance pins). */
+  const POSITION_HISTORY_FULL: ReportNetWorthHistory = {
+    from: '2026-11-01',
+    to: '2026-12-30',
+    base_currency_id: null,
+    complete: true,
+    points: [
+      {
+        period: '2026-11',
+        as_of: '2026-11-30',
+        assets: 11_000,
+        liabilities: 8_000,
+        net_worth: 3_000,
+        complete: true,
+      },
+      {
+        period: '2026-12',
+        as_of: '2026-12-30',
+        assets: 12_500.75,
+        liabilities: 8_000,
+        net_worth: 4_500.75,
+        complete: true,
+      },
+    ],
+  };
+
+  /** Flushes the position card's own pair (issue #16). The URLs carry
+   *  query params — the predicate form matches on `url` alone (the
+   *  T05 family; the string form would read "found none"). */
+  function flushPosition(
+    position: ReportNetWorth = POSITION_EMPTY,
+    positionHistory: ReportNetWorthHistory = POSITION_HISTORY_EMPTY,
+  ): void {
+    http
+      .expectOne((r) => r.url === '/api/v1/owned/reports/net-worth')
+      .flush(position);
+    http
+      .expectOne((r) => r.url === '/api/v1/owned/reports/net-worth/history')
+      .flush(positionHistory);
+  }
+
+  /** Flushes the seven GETs the page fires (health, info, annual,
+   *  accounts, occurrences — issue #15 — and the position card's
+   *  snapshot + history — issue #16, the last two). */
   function flushAll(
     annual: AnnualReport[] = [],
     accounts: OwnedAccount[] = [],
     occurrences: OwnedOccurrence[] = [],
+    position: ReportNetWorth = POSITION_EMPTY,
+    positionHistory: ReportNetWorthHistory = POSITION_HISTORY_EMPTY,
   ): void {
     http.expectOne('/api/v1/health').flush({
       status: 'ok',
@@ -86,15 +200,18 @@ describe('OverviewComponent', () => {
     http.expectOne('/api/v1/owned/reports/annual').flush(annual);
     http.expectOne('/api/v1/owned/accounts').flush(accounts);
     http.expectOne('/api/v1/owned/occurrences').flush(occurrences);
+    flushPosition(position, positionHistory);
   }
 
   function render(
     annual: AnnualReport[] = [],
     accounts: OwnedAccount[] = [],
     occurrences: OwnedOccurrence[] = [],
+    position: ReportNetWorth = POSITION_EMPTY,
+    positionHistory: ReportNetWorthHistory = POSITION_HISTORY_EMPTY,
   ): HTMLElement {
     const fixture = TestBed.createComponent(OverviewComponent);
-    flushAll(annual, accounts, occurrences);
+    flushAll(annual, accounts, occurrences, position, positionHistory);
     fixture.detectChanges();
     return fixture.nativeElement as HTMLElement;
   }
@@ -130,6 +247,7 @@ describe('OverviewComponent', () => {
     http.expectOne('/api/v1/owned/reports/annual').flush([]);
     http.expectOne('/api/v1/owned/accounts').flush([]);
     http.expectOne('/api/v1/owned/occurrences').flush([]);
+    flushPosition();
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
     expect(root.querySelector('[data-testid="backend-status"]')?.textContent).toContain(
@@ -181,6 +299,7 @@ describe('OverviewComponent', () => {
     annualReq.flush([]);
     accountsReq.flush([]);
     occReq.flush([]);
+    flushPosition();
     infoReq.flush(
       { error: { code: 'source_missing', message: 'no Money source database' } },
       { status: 409, statusText: 'Conflict' },
@@ -214,6 +333,7 @@ describe('OverviewComponent', () => {
     annualReq.flush([]);
     accountsReq.flush([]);
     occReq.flush([]);
+    flushPosition();
     healthReq.flush('boom', { status: 500, statusText: 'Server Error' });
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
@@ -486,6 +606,7 @@ describe('OverviewComponent', () => {
     annualReq.flush(ANNUAL);
     accountsReq.flush(ACCOUNTS);
     occReq.flush('boom', { status: 500, statusText: 'Server Error' });
+    flushPosition();
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
     expect(root.querySelector('[data-testid="reminders-error"]')).toBeTruthy();
@@ -498,5 +619,139 @@ describe('OverviewComponent', () => {
     fixture.detectChanges();
     expect(root.querySelector('[data-testid="reminders-empty"]')).toBeTruthy();
     expect(root.querySelector('[data-testid="reminders-error"]')).toBeNull();
+  });
+
+  // --- Issue #16: Situazione finanziaria corrente ---------------------------
+
+  it('reconciles the headline total with the chart table twin', () => {
+    const fixture = TestBed.createComponent(OverviewComponent);
+    flushAll(ANNUAL, ACCOUNTS, [], POSITION_FULL, POSITION_HISTORY_FULL);
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    // The loading state is gone and the headline figures render (the
+    // unconverted sums — null currency, the annual/portfolio precedent)
+    // with the valuation date.
+    expect(root.querySelector('[data-testid="position-loading"]')).toBeNull();
+    expect(root.querySelector('[data-testid="position-assets"]')?.textContent).toContain(
+      "12'500,75",
+    );
+    expect(root.querySelector('[data-testid="position-liabilities"]')?.textContent).toContain(
+      "8'000,00",
+    );
+    expect(root.querySelector('[data-testid="position-net"]')?.textContent).toContain(
+      "4'500,75",
+    );
+    expect(root.querySelector('[data-testid="position-asof"]')?.textContent?.trim()).toBe(
+      '2026-12-30',
+    );
+    // A complete snapshot stays silent about gaps.
+    expect(root.querySelector('[data-testid="position-incomplete"]')).toBeNull();
+    // The chart renders the month-end series …
+    const chart = root.querySelector('[data-testid="position-chart"]')!;
+    expect(chart.querySelector('[data-testid="chart-svg"]')).toBeTruthy();
+    // … and its TABLE TWIN (the accessible equivalent) reconciles:
+    // the most recent point is the displayed total for the same date
+    // and scope (the acceptance clause — both go through the same
+    // null-currency formatting idiom, so the strings must be equal).
+    (chart.querySelector('[data-testid="chart-view-toggle"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    const rows = chart.querySelectorAll('[data-testid="chart-table"] tbody tr');
+    expect(rows.length).toBe(2);
+    const lastRow = rows[rows.length - 1];
+    expect(lastRow.querySelector('th')?.textContent).toContain('2026');
+    expect(lastRow.querySelector('td')?.textContent?.trim()).toBe(
+      (root.querySelector('[data-testid="position-net"]')?.textContent ?? '').trim(),
+    );
+    // The detailed-report deep link is always there.
+    expect(root.querySelector('[data-testid="position-report"]')?.getAttribute('href')).toContain(
+      'report=net-worth',
+    );
+  });
+
+  it('flags incomplete valuations and stays silent when complete', () => {
+    // A price-less position at the date: the note renders …
+    const gapped: ReportNetWorth = {
+      ...POSITION_FULL,
+      rows: [{ ...POSITION_FULL.rows[0], price_missing: true }, POSITION_FULL.rows[1]],
+    };
+    const root = render(ANNUAL, ACCOUNTS, [], gapped, POSITION_HISTORY_FULL);
+    expect(root.querySelector('[data-testid="position-incomplete"]')).toBeTruthy();
+    // … or a history the engine flagged incomplete.
+    const root2 = render(
+      ANNUAL,
+      ACCOUNTS,
+      [],
+      POSITION_FULL,
+      { ...POSITION_HISTORY_FULL, complete: false },
+    );
+    expect(root2.querySelector('[data-testid="position-incomplete"]')).toBeTruthy();
+    // The complete pair stays silent (asserted in the reconciliation
+    // test above — same fixtures, no gap flags).
+  });
+
+  it('shows the empty state on an empty ledger and keeps the report link', () => {
+    // The default fixtures: an empty snapshot and an empty history.
+    const root = render();
+    expect(root.querySelector('[data-testid="position-empty"]')).toBeTruthy();
+    expect(root.querySelector('[data-testid="position-chart"]')).toBeNull();
+    expect(root.querySelector('[data-testid="position-assets"]')).toBeNull();
+    // The deep link survives the empty state.
+    expect(root.querySelector('[data-testid="position-report"]')?.getAttribute('href')).toContain(
+      'report=net-worth',
+    );
+  });
+
+  it('owns its error state and retries without touching the page', () => {
+    const fixture = TestBed.createComponent(OverviewComponent);
+    // The position pair is SEPARATE from the page forkJoin: the main
+    // five stay healthy while the snapshot fails. The card's own
+    // forkJoin cancels its pending sibling once one errors — grab both
+    // handles first and flush the HISTORY before the failing snapshot.
+    const infoReq = http.expectOne('/api/v1/database/info');
+    const healthReq = http.expectOne('/api/v1/health');
+    const annualReq = http.expectOne('/api/v1/owned/reports/annual');
+    const accountsReq = http.expectOne('/api/v1/owned/accounts');
+    const occReq = http.expectOne('/api/v1/owned/occurrences');
+    const histReq = http.expectOne((r) => r.url === '/api/v1/owned/reports/net-worth/history');
+    const snapReq = http.expectOne((r) => r.url === '/api/v1/owned/reports/net-worth');
+    healthReq.flush({
+      status: 'ok',
+      checks: [{ name: 'database_file', ok: true, detail: '61440 bytes' }],
+    });
+    infoReq.flush(INFO);
+    annualReq.flush(ANNUAL);
+    accountsReq.flush(ACCOUNTS);
+    occReq.flush([]);
+    histReq.flush(POSITION_HISTORY_FULL);
+    snapReq.flush('boom', { status: 500, statusText: 'Server Error' });
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('[data-testid="position-error"]')).toBeTruthy();
+    // The independent areas rendered regardless (the #17 clause).
+    expect(root.querySelector('[data-testid="financial-year"]')).toBeTruthy();
+    expect(root.querySelector('[data-testid="backend-status"]')).toBeTruthy();
+    // Retry re-fires the card's own pair only.
+    (root.querySelector('[data-testid="position-error"] button') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    flushPosition();
+    fixture.detectChanges();
+    expect(root.querySelector('[data-testid="position-error"]')).toBeNull();
+    expect(root.querySelector('[data-testid="position-empty"]')).toBeTruthy();
+  });
+
+  it('renders a single-observation history with the sparse dot', () => {
+    // One month-end point: the line would be zero-length (invisible),
+    // so the chart dots sparse series — the acceptance's
+    // single-observation case.
+    const single: ReportNetWorthHistory = {
+      from: '2026-12-01',
+      to: '2026-12-30',
+      base_currency_id: null,
+      complete: true,
+      points: [POSITION_HISTORY_FULL.points[1]],
+    };
+    const root = render(ANNUAL, ACCOUNTS, [], POSITION_FULL, single);
+    const chart = root.querySelector('[data-testid="position-chart"]')!;
+    expect(chart.querySelectorAll('circle.xm-chart__dot').length).toBe(1);
   });
 });

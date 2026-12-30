@@ -41,6 +41,11 @@ export interface ChartMarker {
 
 const LOCALES: Readonly<Record<'it' | 'en', string>> = { it: 'it-IT', en: 'en-GB' };
 
+/** A series with at most this many dates is SPARSE: the dots render
+ * per observation. A single point would otherwise draw a zero-length
+ * path (invisible) — issue #16's single-observation case. */
+const SPARSE_DOT_MAX = 12;
+
 // The chart viewport (SVG user units). The right pad carries the
 // direct end-labels (swatch + name) the dataviz method requires for
 // ≥ 2 series; the component scales to the container width and the
@@ -174,6 +179,15 @@ function niceStep(raw: number): number {
               }
               @for (p of paths(); track p.label) {
                 <path class="xm-chart__line" [attr.d]="p.d" [attr.data-color]="p.color" />
+              }
+              @for (d of sparseDots(); track d.key) {
+                <circle
+                  class="xm-chart__dot"
+                  [attr.cx]="d.x.toFixed(1)"
+                  [attr.cy]="d.y.toFixed(1)"
+                  r="4"
+                  [attr.data-color]="d.color"
+                />
               }
               @for (m of markerMarks(); track m.date + m.kind) {
                 <path
@@ -312,6 +326,26 @@ export class LineChartComponent {
   readonly paths = computed(() =>
     this.series().map((s) => ({ label: s.label, color: s.color, d: this.buildPath(s.points) })),
   );
+
+  /** One dot per observation of a sparse series (≤ `SPARSE_DOT_MAX`
+   * dates): a single point stays visible, a handful of month-ends
+   * reads as dots. A dense series is a pure line (issue #16). */
+  readonly sparseDots = computed(() => {
+    if (this.dates().length === 0 || this.dates().length > SPARSE_DOT_MAX) return [];
+    const out: { x: number; y: number; color: ChartColor; key: string }[] = [];
+    for (const s of this.series()) {
+      for (const p of s.points) {
+        if (p.value === null) continue;
+        out.push({
+          x: this.xFor(p.date),
+          y: this.yFor(p.value),
+          color: s.color,
+          key: `${s.label}:${p.date}`,
+        });
+      }
+    }
+    return out;
+  });
 
   private buildPath(points: ChartPoint[]): string {
     const runs: string[] = [];

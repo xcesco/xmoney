@@ -3095,3 +3095,88 @@ in MiB and %) is measured in issue #12.
   `overview.component.scss` and `schedule.component.scss` stay
   under the 4 kB warn line. Synthetic data only per the
   acceptance (the e2e asserts shapes, never figures).
+
+## ADR-049 — Current financial position: the #20 net-worth engine on the dashboard, a card-owned request pair, sparse chart dots and the always-present report deep link (issue #16)
+
+- **Status**: accepted (2026-12-30, wave 4)
+- **Context**: the Home epic (#17) asks for «Situazione
+  finanziaria corrente» on /dashboard next to the existing annual
+  summary: assets, liabilities, net worth and valuation date over
+  ALL accounts (favorites never scope it), a net-worth line over
+  time with dates and formatted amounts plus an accessible text or
+  table equivalent, historical points reconstructed from balances
+  and valuations available at each date, incomplete prices/rates
+  flagged (never silently summed or fabricated), the empty-ledger
+  and single-observation cases handled, the most recent chart point
+  reconciling with the displayed total for the same date and scope,
+  and access to the detailed reports. Verified on Web and Windows
+  (Tauri), it/en, both themes, synthetic data only.
+- **Decision** (frontend-only — no migration, no endpoint, no
+  desktop command: the two `ownedReportNetWorth*` commands have
+  existed since #20 and the command count stays 105):
+  - **The #20 engine, consumed verbatim**: the card reads
+    `GET /owned/reports/net-worth?as_of=<local today>` (the
+    snapshot: assets/liabilities/net worth + per-account rows with
+    `price_missing`/`fx_missing`) and
+    `GET /owned/reports/net-worth/history?to=<local today>` (the
+    month-end points). No base currency anywhere → **unconverted
+    sums** (`xm-amount [currency]="null"` — the annual/portfolio
+    precedent); the engine's row IS the per-account value (the cash
+    leg = the balances replay, the securities leg = the holdings
+    replay — ADR-039's no-double-counting clause holds by
+    construction, and transfers never enter a snapshot).
+  - **Reconciliation by construction**: `month_grid` caps its last
+    bar AT `to` (`grid_as_of`), so the history's most recent point
+    has `as_of === the snapshot's as_of` and both call
+    `net_worth_at(today)` — the same engine, the same date, the
+    same figures. Pinned twice: vitest asserts the chart TABLE
+    TWIN's last row equals the headline (both go through the same
+    null-currency formatting idiom → identical strings), and the
+    e2e asserts the same string equality on the live stack.
+  - **The accessible twin is the chart's own table view**: the
+    single-series `xm-line-chart` (`[currency]="null"`,
+    `chart-1`) ships the `chart-view-toggle` → `chart-table`
+    switch (EPIC #3 / issue #9 machinery) — the acceptance's
+    «accessible text or table equivalent» is that toggle, not a
+    second rendering. Keyboard nav and the crosshair come with it.
+  - **Sparse dots (new line-chart feature)**: a series with at
+    most `SPARSE_DOT_MAX` = 12 dates renders one
+    `circle.xm-chart__dot` per non-null observation; a dense
+    series stays a pure line. A SINGLE point previously drew a
+    zero-length path — invisible — which is exactly the
+    acceptance's single-observation case; a handful of month-ends
+    now reads as dots. Null gaps never dot.
+  - **Incomplete flags, never silence**: a computed over
+    (any row `price_missing` ∨ `fx_missing`) ∨ `!snapshot.complete`
+    ∨ `!history.complete` renders the «best-effort» note; the
+    unconverted totals are the deliberate no-conversion decision
+    (the annual precedent), so a gap is FLAGGED, never papered
+    over with a fabricated currency or an invented history.
+  - **Independent states + the always-present link**: the card
+    owns its `forkJoin` (`loadPosition()` with its own
+    loading/error/retry signals — the #17 clause, the #15
+    `loadReminders()` pattern). An empty ledger
+    (`rows.length === 0`) renders the empty state; the
+    «Vedi il report completo» deep link
+    (`/reports?report=net-worth`, the #18 catalog entry) is
+    OUTSIDE the state chain — visible in loading, error and empty
+    alike.
+- **Consequences**: vitest 631 → **637** (41 files — overview
+  spec 21 → **26**: the headline + reconciliation via the table
+  twin, the incomplete flag (price gap AND incomplete history),
+  the empty ledger with the surviving deep link, the card-local
+  error + retry with the page untouched, the single-observation
+  dot; line-chart spec +1: sparse dots). e2e 83 → **84**
+  (shape-based on both sources; the reconciliation string equality;
+  the 900×600 no-horizontal-scroll probe — the #17 minimum
+  window). Smoke **128**, cargo workspace **283**, desktop **6**,
+  commands **105**, schema **15**, version 0.1.0 unchanged.
+  Initial bundle 761.65 → **762.45 kB** (warn-only against the
+  600 kB line — the 4×2 new i18n keys; the 1 MB error budget
+  holds); `line-chart.component.scss` **4.50 kB** compiled (the
+  dot rule — warn-only vs 4 kB, the gallery/portfolio precedent
+  accepts); `overview.component.scss` stays under the 4 kB warn
+  line. Tauri: the same component over the same two commands
+  (the desktop overrides exist since #20); both themes ride the
+  `--xmoney-chart-*` tokens (ADR-032). Synthetic data only per
+  the acceptance (the e2e asserts shapes, never figures).

@@ -1255,3 +1255,55 @@ schema version 15 · version 0.1.0 · initial bundle 761.65 kB
 (warn-only).
 
 Wave 4 continues: next **#16 — Current financial position**.
+
+### Wave 4 — #16 complete (2026-12-30); Situazione finanziaria corrente is in (Home T05)
+
+- **Issue #16 — Current financial position, frontend-only
+  (ADR-049)**: the dashboard gains the «Situazione finanziaria
+  corrente» card over the #20 net-worth engine, consumed
+  verbatim: `GET /owned/reports/net-worth?as_of=<local today>`
+  (assets/liabilities/net worth + the valuation date + per-account
+  rows with `price_missing`/`fx_missing`) and
+  `GET /owned/reports/net-worth/history?to=<local today>` (the
+  month-end points). **ALL accounts** — favorites never scope it;
+  no base currency → unconverted sums (`xm-amount [currency]="null"`,
+  the annual/portfolio precedent). The reconciliation is by
+  construction: `month_grid` caps its last bar AT `to`, so the
+  history's most recent point IS the snapshot's date and figure
+  (same `net_worth_at(today)` engine) — pinned in vitest through
+  the chart's table twin (the accessible equivalent) and in e2e
+  through string equality of the two formatted figures.
+- **The card owns its request pair** (separate `loadPosition()` +
+  its own loading/error/retry): the #17 independent-states clause,
+  the #15 pattern. Incomplete valuations are FLAGGED (a computed
+  over the row gaps ∨ `!complete` → the «best-effort» note),
+  never silently summed or fabricated; an empty ledger renders
+  the empty state; the «Vedi il report completo» deep link
+  (`/reports?report=net-worth`) is outside the state chain —
+  always visible.
+- **New line-chart feature — sparse dots**: a series with at
+  most 12 dates renders one dot per observation
+  (`SPARSE_DOT_MAX`); a single point previously drew a
+  zero-length invisible path (the acceptance's
+  single-observation case). Dense series stay a pure line; null
+  gaps never dot.
+
+Tests: vitest 631 → **637** (41 files — overview spec 21 →
+**26**, line-chart spec +1) · e2e 83 → **84** (clean volumes:
+shape-based on both sources, the reconciliation string equality,
+the 900×600 no-horizontal-scroll probe) · smoke **128** · cargo
+workspace **283** · desktop **6** · commands **105** · schema
+version **15** — unchanged (frontend-only) · version 0.1.0 ·
+initial bundle **762.45 kB** (warn-only — the 4×2 new i18n keys;
+the 1 MB error budget holds) · `line-chart.component.scss`
+**4.50 kB** compiled (the dot rule — warn-only vs 4 kB, the
+gallery/portfolio precedent) · `overview.component.scss` under
+the 4 kB warn line. Synthetic data only per the acceptance.
+
+**Post-#16 baseline**: cargo workspace 283 · desktop 6 · vitest
+637 (41 files) · e2e 84 · smoke 128 · desktop commands 105 ·
+schema version 15 · version 0.1.0 · initial bundle 762.45 kB
+(warn-only).
+
+**Wave 4 (EPIC Home #17) is COMPLETE** — #14 → #13 → #15 → #16,
+all `ai:verified`. Next: **wave 5 — #29 → #35 → #32 → #33 → #34**.
